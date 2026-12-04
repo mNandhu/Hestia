@@ -64,17 +64,25 @@ Only Services with a real driver can be woken or put to sleep.
 success (for `status`: running). Start must return once the service is launched
 in the background. Commands should be idempotent.
 
-**Readiness** — when a starting Service counts as `ready`: its health probe
-passes; or, with `health_path: null`, its start command exited 0 (and `status`,
-if given, says running).
+**Readiness** — when a starting Service counts as `ready`, by mode: `http`
+(health probe passes), `tcp` (port accepts connections; default with
+`health_path: null`), `command` (`status` exit 0), `none` (assumed once start exits 0).
 
-**Lifecycle state** — `cold → starting → ready → stopping → cold`, plus `failed`.
-One owner object per Service holds the state and lock.
+**Observation** — one look at whether a Service is up: `running`, `stopped` or
+`unknown`. Only a definite answer counts: connection refused or a `status` exit
+in `stopped_exit_codes` (default 3) is `stopped`; timeouts, 5xx, ssh failures are `unknown`.
+
+**Lease** — a request's claim on a `ready` Service, taken under the service lock
+and released exactly once. A stop can only be claimed when no leases are held.
+
+**Lifecycle state** — `cold → starting → ready → stopping → cold`, plus `failed`
+and `unknown` (last observation undecided). One owner object per Service instance
+holds the state and lock.
 
 **Wake** — starting a cold Service because a request arrived; requests wait
-(bounded by **start timeout**) until a health probe passes.
+(bounded by **start timeout**) until readiness passes.
 
 **Idle timeout** — a Service with a driver is stopped once *idle for* exceeds it.
 
-**Stopped** — stop command exited 0 *and* a short check confirms the Service is
-down (probe fails or `status` says not running); otherwise `failed` with `stop_unconfirmed`.
+**Stopped** — stop command exited 0 *and* a short check observes `stopped`;
+otherwise the Service goes to `unknown`.

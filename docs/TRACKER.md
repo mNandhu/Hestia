@@ -1,6 +1,6 @@
 # Hestia tracker
 
-Status of every piece of work in the redesign. Reasoning, decisions (D1–D15) and
+Status of every piece of work in the redesign. Reasoning, decisions (D1–D25) and
 the per-phase design live in `redesign-plan.md`; terms in `../CONTEXT.md`.
 
 Legend: `[ ]` open, `[x]` done (commit hash), `[-]` dropped (reason). Phase 1 shipped
@@ -34,43 +34,51 @@ New items get the next free ID; never reuse one.
 ## Phase 2 — Lifecycle, `command` driver, idle shutdown
 
 - [ ] **P2.1** Registry fields: `driver` (`none` | `command`), `idle_timeout_s`, `start_timeout_s`, `max_waiting`, driver options; reject driver options on `none`; `health_path: null` allowed (D14)
-- [ ] **P2.2** `ServiceLifecycle` per Service: states `cold → starting → ready → stopping → cold` + `failed`, one `asyncio.Lock`, waiters on an Event
+- [ ] **P2.2** `ServiceLifecycle` per Service instance: states `cold → starting → ready → stopping → cold` + `failed`, `unknown`; one `asyncio.Lock`; one result per operation (D19, D21)
 - [ ] **P2.3** Single-flight wake: concurrent requests to a cold Service trigger exactly one start
-- [ ] **P2.4** Ready only after readiness passes within `start_timeout_s` (health probe; or start exit 0 + `status` when `health_path: null`); failure wakes every waiter → 503 `start_failed`
-- [ ] **P2.5** Bounded wait per Service (`max_waiting`) → 503 `queue_full`
+- [ ] **P2.4** Ready only after readiness passes within `start_timeout_s` (D22); failure wakes every waiter → 503 `start_failed`
+- [ ] **P2.5** Bounded wait per Service (`max_waiting`) → 503 `queue_full`; total wait bounded by `start_timeout_s`; slot freed on success/failure/timeout/disconnect without reading the body (D21)
 - [ ] **P2.6** Driver interface (`start`, `stop`, optional `is_running`) + `none` driver (probe only; Hestia never starts/stops it)
 - [-] **P2.7** ~~`semaphore` driver~~ — dropped 2026-12-04 (D7): replaced by P2.14
 - [ ] **P2.8** Idle monitor: one asyncio task; stop when `idle_for() > idle_timeout_s` and `in_flight == 0`; driver services only
 - [ ] **P2.9** Request arriving during `stopping` waits for stop, then wakes again
-- [ ] **P2.10** Startup reconciliation: probe (or run `status`) for every Service on boot to set initial state
-- [ ] **P2.11** Lifecycle state + last error in `/api/v1/services` views
+- [ ] **P2.10** Startup reconciliation: observe every Service concurrently on boot without blocking startup; adopt running ones; undecidable → `unknown` (D24)
+- [ ] **P2.11** Service views: lifecycle state, last observation, readiness mode (incl. *assumed*), last operation error kind/exit code; output tail only on authenticated views (D16, D18)
 - [-] **P2.12** ~~Fake Semaphore tests~~ — dropped 2026-12-04 (D7): replaced by P2.18
 - [-] **P2.13** ~~Live check via real Semaphore~~ — dropped 2026-12-04 (D7): replaced by P2.19
-- [ ] **P2.14** `command` driver: `start`/`stop`/optional `status` argv lists, no shell, `command_timeout_s`, exit 0 = success, stdout/stderr tail kept as last error (D10)
-- [ ] **P2.15** Stop confirmation: after stop exits 0, confirm down via probe or `status` within a short window; else `failed` / `stop_unconfirmed` (D11)
-- [ ] **P2.16** Child env: minimal base (`PATH`, `HOME`, `LANG`, `SSH_AUTH_SOCK`) + per-service `env:` passthrough names; never Hestia's own secrets (D12)
+- [ ] **P2.14** `command` driver: `start`/`stop`/optional `status` argv lists, no shell, `command_timeout_s`, exit 0 = success; runner per D20 (process group, TERM→KILL, stdin null, cwd, 16 KiB output tail, typed errors)
+- [ ] **P2.15** Stop confirmation: after stop exits 0, observe `stopped` within a short window; else `unknown` (D11, D18)
+- [ ] **P2.16** Child env: minimal base (`PATH`, `HOME`, `LANG`) + per-service `env:` passthrough names (unknown name = config error); `SSH_AUTH_SOCK` only with `ssh_agent: true`; never Hestia's own secrets (D12, D16)
 - [ ] **P2.17** Missing executable: detected at load and in `hestia check`; service shows `executable_not_found` + install hint (ansible-playbook, ssh, docker, …); other services unaffected (D13)
-- [ ] **P2.18** Tests with real tiny scripts as commands: success, non-zero exit, timeout, missing executable, concurrent wake, request during stop, idle stop skipped while streaming, no-health-check mode
+- [ ] **P2.18** Tests with real tiny scripts as commands: success, non-zero exit, timeout + group kill, missing executable, concurrent wake, both sides of the lease/stop race, request during stop, idle stop skipped while streaming, unconfirmed stop → `unknown`, `tcp` readiness; real-socket cold POST with streamed body and disconnect while waiting
 - [ ] **P2.19** Live check: a homelab service via `command` over SSH (systemd or docker) — cold start on request, stop after idle; plus one via `ansible-playbook`
+- [ ] **P2.20** Request leases: admission and stop claim decided atomically under the service lock; lease released exactly once incl. cancellation before the response starts (D17)
+- [ ] **P2.21** Observation: tri-state `running`/`stopped`/`unknown` for HTTP probe and `status` (`stopped_exit_codes`, default `[3]`); `health_ok_status`; no start/stop from `unknown` without a fresh observation (D18)
+- [ ] **P2.22** Readiness modes `http` / `tcp` / `command` / `none` (D22); `/health` view when probing is off
+- [ ] **P2.23** Global command concurrency cap (default 4) with a slot reserved for stops (D20)
+- [ ] **P2.24** Failed-start backoff: exponential cooldown → 503 `start_cooldown` (D24)
 
 ## Phase 3 — Control API + auth
 
-- [ ] **P3.1** `POST /api/v1/services/{id}/start | stop | restart` (driver services only; 409 for `none`)
-- [ ] **P3.2** `HESTIA_API_KEY` required on control/config routes; proxy stays open on the tailnet (D3)
+- [ ] **P3.1** `POST /api/v1/services/{id}/start | stop | restart` (driver services only; 409 for `none`); stop drains unless `force=true`; returns the operation's final result (D23, D24)
+- [ ] **P3.2** `HESTIA_API_KEY` required on management routes; dashboard exchanges it for an HttpOnly `SameSite=Strict` cookie; proxy stays open on the tailnet (D3, D16)
 - [ ] **P3.3** `GET /api/v1/config` (no secrets in output)
-- [ ] **P3.4** `PUT /api/v1/config`: validate → atomic write → hot-swap Registry; Services in flight keep working (D4, D5)
+- [ ] **P3.4** `PUT /api/v1/config`: validate → atomic write (temp + rename in config dir) → hot-swap under D19 (409 for lifecycle changes on a busy service; removed services relinquished); command edits allowed unless `HESTIA_COMMAND_EDITS=false` (D4, D5, D16)
 - [ ] **P3.5** Access log as pure ASGI middleware (never `BaseHTTPMiddleware`)
 - [ ] **P3.6** Basic metrics: requests, errors by kind, wake count and duration per Service
 - [ ] **P3.7** API contract: declared response + error models, stable `operationId`s; `openapi.json` exported by a `just` recipe, CI fails if stale (D15)
-- [ ] **P3.8** `GET /api/v1/events` SSE: lifecycle transitions, wake/stop results, in-flight changes (D15)
+- [ ] **P3.8** `GET /api/v1/events` SSE: snapshot on every connect, typed versioned deltas with `seq`, heartbeat, slow-consumer close, cookie or header auth (D23)
+- [ ] **P3.9** Separate listeners: proxy port and management port (`HESTIA_ADMIN_PORT`) (D3, D16)
+- [ ] **P3.10** Bounded history: config changes and recent operations per service (in memory, last 50) (D16, D23)
+- [ ] **P3.11** Tests: config auth, command-edit lock, hot-swap of a busy service, SSE reconnect gets a fresh snapshot
 
 ## Phase 4 — Dashboard
 
 - [ ] **P4.1** pnpm workspace; `packages/frontend` (React, react-router, TanStack Query, Tailwind); builds into the backend package; Vite proxies `/api` in dev; API types generated from `openapi.json`
-- [ ] **P4.2** Serve built UI from the backend on the same port (mounted last; must not shadow `/services` or `/api`)
+- [ ] **P4.2** Serve built UI from the backend on the management port (mounted last; must not shadow `/api`)
 - [ ] **P4.3** Services page: state, in-flight, idle time, health, last error, recent start/stop history (live via SSE); start/stop/restart
 - [ ] **P4.4** Config editor (validates server-side, shows errors per service)
-- [ ] **P4.5** API key entry for the dashboard
+- [ ] **P4.5** Login: API key entry exchanged for the session cookie; key never stored in JS
 - [ ] **P4.6** `packages/e2e`: Playwright against a fake upstream + script-based `command` drivers; CI job
 
 ## Phase 5 — Websockets
@@ -84,20 +92,23 @@ New items get the next free ID; never reuse one.
 - [ ] **L2** `http` driver: configured request for start/stop; auth headers from env
 - [ ] **L3** `process` driver: Hestia owns a local child process (llama-swap style)
 - [ ] **L4** Machine power: wake-on-LAN, suspend/shutdown
+- [ ] **L5** "Keep off" hold: a manually stopped service doesn't wake until resumed (D24)
+- [ ] **L6** Host-based routing (`<id>.hestia`) for browser apps that can't live under a sub-path (D25)
 
 ## Deployment
 
-- [ ] **X1** Dockerfile: frontend build stage → uv runtime, slim; healthcheck on `/health`
-- [ ] **X2** Compose with Tailscale sidecar (legacy `docker-compose-tailscale.yml` pattern), `hestia.yml` and SSH key mounted read-only
-- [ ] **X3** Deploy on the tailnet (`hestia:8080`); route Ollama and ComfyUI through it
-- [ ] **X4** `-ansible` image variant (`ansible-core` + `openssh-client`) (D13)
+- [ ] **X1** Dockerfile: frontend build stage → uv runtime, slim + `openssh-client`; healthcheck on `/health`
+- [ ] **X2** Compose with Tailscale sidecar (legacy `docker-compose-tailscale.yml` pattern); config directory mounted writable; SSH key + `known_hosts` read-only, `BatchMode=yes`
+- [ ] **X3** Deploy on the tailnet (`hestia:8080`); route Ollama through it (ComfyUI after P5.2)
+- [ ] **X5** Docs: bare-metal bind to the tailnet address; restricted SSH user / `authorized_keys` `command=`; remote-shell quoting with `ssh`
+- [ ] **X4** `-ansible` image variant (adds `ansible-core`) (D13)
 
 ## Bugs found later
 
-- [x] **B1** Shared upstream client kept a cookie jar: one caller's upstream `Set-Cookie` was replayed on other callers' requests (session leak). Jar now rejects all cookies; cookies pass through as headers only. Regression test in `test_proxy_integration.py`
+- [x] **B1** Shared upstream client kept a cookie jar: one caller's upstream `Set-Cookie` was replayed on other callers' requests (session leak). Jar now rejects all cookies; cookies pass through as headers only. Regression test in `test_proxy_integration.py` (64ffc50)
 
 ## Open questions
 
 - [x] **Q1** Repo naming: legacy → `Hestia-Legacy-v2` (private); rebuild takes `Hestia` (see H3, H6)
-- [ ] **Q2** Keep `/services/<id>` as the proxy prefix, or also accept bare `/<id>`? (Legacy README used `/services/ollama`; keeping it.)
+- [x] **Q2** Proxy prefix stays `/services/<id>`; no bare `/<id>`. Apps that can't live under a sub-path get host-based routing later (L6, D25)
 - [x] **Q3** Drivers: `none` + `command` in phase 2; `docker`, `http`, `process`, machine power later (L1–L4). Semaphore dropped (D7, 2026-12-04)
