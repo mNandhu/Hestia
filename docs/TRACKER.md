@@ -40,19 +40,19 @@ New items get the next free ID; never reuse one.
 - [x] **P2.5** Bounded wait per Service (`max_waiting`) → 503 `queue_full`; total wait bounded by `start_timeout_s`; slot freed on success/failure/timeout/disconnect without reading the body (D21) (9c41f89)
 - [x] **P2.6** Driver interface (`start`, `stop`, optional `is_running`) + `none` driver (probe only; Hestia never starts/stops it) (70fe55a)
 - [-] **P2.7** ~~`semaphore` driver~~ — dropped 2026-12-04 (D7): replaced by P2.14
-- [x] **P2.8** Idle monitor: one asyncio task; stop when `idle_for() > idle_timeout_s` and `in_flight == 0`; driver services only (wiring commit, "Wire the service lifecycle into the app")
+- [x] **P2.8** Idle monitor: one asyncio task; stop when `idle_for() > idle_timeout_s` and `in_flight == 0`; driver services only (1255bdb)
 - [x] **P2.9** Request arriving during `stopping` waits for stop, then wakes again (9c41f89)
-- [x] **P2.10** Startup reconciliation: observe every Service concurrently on boot without blocking startup; adopt running ones; undecidable → `unknown` (D24) (wiring commit, "Wire the service lifecycle into the app")
-- [x] **P2.11** Service views: lifecycle state, last observation, readiness mode (incl. *assumed*), last operation error kind/exit code; output tail only on authenticated views (D16, D18) (wiring commit, "Wire the service lifecycle into the app")
+- [x] **P2.10** Startup reconciliation: observe every Service concurrently on boot without blocking startup; adopt running ones; undecidable → `unknown` (D24) (1255bdb)
+- [x] **P2.11** Service views: lifecycle state, last observation, readiness mode (incl. *assumed*), last operation error kind/exit code; output tail only on authenticated views (D16, D18) (1255bdb)
 - [-] **P2.12** ~~Fake Semaphore tests~~ — dropped 2026-12-04 (D7): replaced by P2.18
 - [-] **P2.13** ~~Live check via real Semaphore~~ — dropped 2026-12-04 (D7): replaced by P2.19
 - [x] **P2.14** `command` driver: `start`/`stop`/optional `status` argv lists, no shell, `command_timeout_s`, exit 0 = success; runner per D20 (process group, TERM→KILL, stdin null, cwd, 16 KiB output tail, typed errors) (70fe55a)
 - [x] **P2.15** Stop confirmation: after stop exits 0, observe `stopped` within a short window; else `unknown` (D11, D18) (9c41f89)
 - [x] **P2.16** Child env: minimal base (`PATH`, `HOME`, `LANG`) + per-service `env:` passthrough names (unknown name = config error); `SSH_AUTH_SOCK` only with `ssh_agent: true`; never Hestia's own secrets (D12, D16) (70fe55a)
 - [x] **P2.17** Missing executable: detected at load and in `hestia check`; service shows `executable_not_found` + install hint (ansible-playbook, ssh, docker, …); other services unaffected (D13) (70fe55a)
-- [x] **P2.18** Tests with real tiny scripts as commands: success, non-zero exit, timeout + group kill, missing executable, concurrent wake, both sides of the lease/stop race, request during stop, idle stop skipped while streaming, unconfirmed stop → `unknown`, `tcp` readiness; real-socket cold POST with streamed body and disconnect while waiting (wiring commit, "Wire the service lifecycle into the app")
-- [ ] **P2.19** Live check: a homelab service via `command` over SSH (systemd or docker) — cold start on request, stop after idle; plus one via `ansible-playbook`
-- [x] **P2.20** Request leases: admission and stop claim decided atomically under the service lock; lease released exactly once incl. cancellation before the response starts (D17) (wiring commit, "Wire the service lifecycle into the app")
+- [x] **P2.18** Tests with real tiny scripts as commands: success, non-zero exit, timeout + group kill, missing executable, concurrent wake, both sides of the lease/stop race, request during stop, idle stop skipped while streaming, unconfirmed stop → `unknown`, `tcp` readiness; real-socket cold POST with streamed body and disconnect while waiting (1255bdb)
+- [x] **P2.19** Live check: a homelab service via `command` over SSH (systemd or docker) — cold start on request, stop after idle; plus one via `ansible-playbook` — done 2026-12-04 against a throwaway Docker container on a shared VM (ssh and `examples/ansible/docker-container.yml`)
+- [x] **P2.20** Request leases: admission and stop claim decided atomically under the service lock; lease released exactly once incl. cancellation before the response starts (D17) (1255bdb)
 - [x] **P2.21** Observation: tri-state `running`/`stopped`/`unknown` for HTTP probe and `status` (`stopped_exit_codes`, default `[3]`); `health_ok_status`; no start/stop from `unknown` without a fresh observation (D18) (9c41f89)
 - [x] **P2.22** Readiness modes `http` / `tcp` / `command` / `none` (D22); `/health` view when probing is off (9c41f89)
 - [x] **P2.23** Global command concurrency cap (default 4) with a slot reserved for stops (D20) (70fe55a)

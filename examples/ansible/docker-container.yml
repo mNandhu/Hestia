@@ -1,0 +1,24 @@
+# Start or stop an existing Docker container on a remote host: a Hestia
+# `command` driver example. Needs only the docker CLI on the target (no
+# Ansible collections). Use it from hestia.yml like:
+#
+#   start: [ansible-playbook, -i, "myhost,", /path/to/docker-container.yml,
+#           -e, target=myhost, -e, container=whoami, -e, action=start]
+#   stop:  [... same ..., -e, action=stop]
+#
+# `-i "myhost,"` is an inline inventory: the trailing comma makes it a host
+# list, and `myhost` resolves through ~/.ssh/config like plain ssh.
+
+- name: "{{ action }} container {{ container }}"
+  hosts: "{{ target }}"
+  gather_facts: false
+  tasks:
+    - name: Check the action
+      ansible.builtin.assert:
+        that: action in ['start', 'stop']
+        fail_msg: "action must be start or stop, got {{ action }}"
+
+    - name: "docker {{ action }}"
+      ansible.builtin.command:
+        argv: [docker, "{{ action }}", "{{ container }}"]
+      changed_when: true

@@ -29,3 +29,17 @@ services:
   #   stop_confirm_s: 15                 # after stop, wait this long to observe `stopped` (default 15)
   #   idle_timeout_s: 900                # stop after this long with nothing in flight; null = never (default 900)
   #   max_waiting: 100                   # requests waiting for a start; more get 503 queue_full (default 100)
+
+  # A Docker container on another host. Give it a `status`: if a firewall drops
+  # (rather than refuses) connections to a stopped port, the probe alone can't
+  # tell "stopped" from "unreachable", and every stop would end `unknown`.
+  # whoami:
+  #   upstream: http://dockerhost:18080
+  #   driver: command
+  #   start:  [ssh, -o, BatchMode=yes, dockerhost, docker, start, whoami]
+  #   stop:   [ssh, -o, BatchMode=yes, dockerhost, docker, stop, whoami]
+  #   status: [ssh, -o, BatchMode=yes, dockerhost,
+  #            'case "$(docker inspect -f "{{.State.Running}}" whoami 2>/dev/null)" in true) exit 0;; false) exit 3;; *) exit 1;; esac']
+  #   # Same via Ansible (relative paths resolve against this file's directory):
+  #   # start: [ansible-playbook, -i, "dockerhost,", examples/ansible/docker-container.yml,
+  #   #         -e, target=dockerhost, -e, container=whoami, -e, action=start]

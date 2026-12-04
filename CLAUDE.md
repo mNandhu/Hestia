@@ -54,6 +54,9 @@ Backend venv lives in `packages/backend/.venv`; run Python via
   commands around a marker file; use it for lifecycle tests through the app.
 - `httpx.ASGITransport` buffers the full response — streaming/disconnect behavior
   is only tested for real in the `test_*_live.py` files.
+- Manual live checks against remote hosts: reach Hestia via a non-loopback address
+  (e.g. the tailnet IP). Some networks drop requests with `X-Forwarded-For: 127.0.0.1`
+  and the upstream just looks like it disconnected (`RemoteProtocolError` → 502).
 - httpx adds its own `Connection: keep-alive` on the upstream hop; that's expected.
 - Node in non-interactive shells: nvm lazy-loader breaks; use
   `~/.nvm/versions/node/v24.15.0/bin` on PATH (frontend, phase 4).
