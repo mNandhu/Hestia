@@ -1,13 +1,17 @@
-"""Health probe: one GET to a Service's health_path. Never raises."""
+"""Health probe for the `/health` view: one observation of a Service. Never raises.
+
+Uses the same observation helpers as `ServiceHealth` (health_check.py), so the
+view and the lifecycle can't disagree about what counts as healthy.
+"""
 
 import time
 from dataclasses import dataclass
 
 import httpx
 
+from hestia.services.driver_base import Observation
+from hestia.services.health_check import PROBE_TIMEOUT_S, observe_endpoint
 from hestia.services.registry import Service
-
-PROBE_TIMEOUT_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -19,20 +23,12 @@ class ProbeResult:
 
 
 async def probe(client: httpx.AsyncClient, service: Service) -> ProbeResult:
+    """HTTP GET of `health_path`, or a TCP connect when `health_path` is null."""
     start = time.perf_counter()
-    if service.health_path is None:
-        return ProbeResult(
-            False, None, 0.0, "health probing disabled (health_path: null)"
-        )
-    try:
-        r = await client.get(
-            service.upstream_base + service.health_path, timeout=PROBE_TIMEOUT_S
-        )
-    except httpx.HTTPError as e:
-        return ProbeResult(
-            False, None, _ms(start), f"{e.__class__.__name__}: {e}".rstrip(": ")
-        )
-    return ProbeResult(r.is_success, r.status_code, _ms(start))
+    o = await observe_endpoint(client, service, PROBE_TIMEOUT_S)
+    latency = o.latency_ms if o.latency_ms is not None else _ms(start)
+    ok = o.state is Observation.RUNNING
+    return ProbeResult(ok, o.status_code, latency, None if ok else o.detail)
 
 
 def _ms(start: float) -> float:
