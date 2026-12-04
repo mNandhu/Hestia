@@ -41,7 +41,7 @@ dev = [
 
 [tool.ruff.lint.isort]
 known-first-party = ["hestia"]
-known-local-folder = ["conftest", "fake_upstream"]
+known-local-folder = ["command_service", "conftest", "fake_upstream"]
 
 [tool.pyright]
 venvPath = "."

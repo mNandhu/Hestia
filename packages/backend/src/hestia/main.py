@@ -1,4 +1,5 @@
-"""App factory. Wires Runtime, routers and the shared upstream HTTP client."""
+"""App factory. Wires Runtime, routers, the shared upstream HTTP client and the
+lifecycle background tasks (via Runtime.open / aclose)."""
 
 from contextlib import asynccontextmanager
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -39,11 +40,13 @@ def create_app(
             timeout=None,
             cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         ) as client:
-            runtime.client = client
+            # Builds service instances and starts the idle monitor and boot
+            # reconciliation in the background; serving doesn't wait for them.
+            await runtime.open(client)
             try:
                 yield
             finally:
-                runtime.client = None
+                await runtime.aclose()
 
     app = FastAPI(title="Hestia", version=__version__, lifespan=lifespan)
     app.state.runtime = runtime

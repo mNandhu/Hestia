@@ -6,7 +6,7 @@ from fake_upstream import FakeUpstream, Stream, read_timeout, refuse
 
 
 def activity(app, sid):
-    return app.state.runtime.activity.get(sid)
+    return app.state.runtime.instance(sid).lifecycle
 
 
 async def test_forwards_path_query_method_and_body(make_client):

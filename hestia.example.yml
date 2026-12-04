@@ -12,11 +12,20 @@ services:
       connect_s: 10                      # open TCP connection (default 10)
       read_s: 600                        # max gap between bytes; null = none (default 600)
 
-  # Phase 2 adds lifecycle (wake on request, sleep when idle), e.g.:
+  # A service Hestia wakes on request and stops when idle:
   # simple-fastapi:
   #   upstream: http://homelab:7123
-  #   health_path: /health
+  #   health_path: /health               # null = no HTTP probe (readiness then `tcp`)
   #   driver: command                    # runs argv lists, no shell; exit 0 = success
-  #   start: [ssh, homelab, systemctl, --user, start, simple-fastapi]
-  #   stop:  [ssh, homelab, systemctl, --user, stop, simple-fastapi]
-  #   idle_timeout_s: 60
+  #   start:  [ssh, homelab, systemctl, --user, start, simple-fastapi]  # must return once launched
+  #   stop:   [ssh, homelab, systemctl, --user, stop, simple-fastapi]
+  #   status: [ssh, homelab, systemctl, --user, is-active, --quiet, simple-fastapi]  # optional
+  #   stopped_exit_codes: [3]            # status exits meaning "stopped" (default [3]); others = unknown
+  #   readiness: http                    # http (default with health_path) | tcp | command | none
+  #   ssh_agent: true                    # pass SSH_AUTH_SOCK to commands (default false)
+  #   env: [HOMELAB_TOKEN]               # names only; values come from Hestia's environment
+  #   command_timeout_s: 60              # per command run (default 60)
+  #   start_timeout_s: 120               # max wait from a request's arrival until ready (default 120)
+  #   stop_confirm_s: 15                 # after stop, wait this long to observe `stopped` (default 15)
+  #   idle_timeout_s: 900                # stop after this long with nothing in flight; null = never (default 900)
+  #   max_waiting: 100                   # requests waiting for a start; more get 503 queue_full (default 100)

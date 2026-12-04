@@ -52,7 +52,7 @@ async def test_chunks_reach_client_before_upstream_finishes(serve):
         )
     )
     base, app = await serve(up)
-    activity = app.state.runtime.activity.get("ollama")
+    activity = app.state.runtime.instance("ollama").lifecycle
 
     async with httpx.AsyncClient(base_url=base, timeout=5) as c:
         async with c.stream("GET", "/services/ollama/api/chat") as r:
@@ -80,7 +80,7 @@ async def test_client_disconnect_releases_in_flight_and_closes_upstream(serve):
 
     stream = Stream(body())
     base, app = await serve(FakeUpstream(lambda r: httpx.Response(200, stream=stream)))
-    activity = app.state.runtime.activity.get("ollama")
+    activity = app.state.runtime.instance("ollama").lifecycle
 
     async with httpx.AsyncClient(base_url=base, timeout=5) as c:
         async with c.stream("GET", "/services/ollama/x") as r:

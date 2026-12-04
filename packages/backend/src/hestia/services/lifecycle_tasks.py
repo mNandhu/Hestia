@@ -1,0 +1,58 @@
+"""Background lifecycle work the app runs: the idle monitor (D8) and boot
+reconciliation (D24). Both only *claim* work on a lifecycle; the operations
+themselves run as lifecycle-owned tasks.
+"""
+
+import asyncio
+import logging
+from collections.abc import Callable, Iterable
+
+from hestia.services.service_instance import ServiceInstance
+
+log = logging.getLogger(__name__)
+
+
+async def idle_monitor(
+    instances: Callable[[], Iterable[ServiceInstance]], interval_s: float
+) -> None:
+    """Every `interval_s`, claim a stop for each idle service with a driver.
+
+    `stop_if_idle` only claims the stop under the lifecycle lock and returns; the
+    stop runs as the lifecycle's own task. So a slow or hung stop never delays
+    checks for other services, and a sequential loop is enough.
+    """
+    while True:
+        await asyncio.sleep(interval_s)
+        # Called every tick: the set of instances may change (reload, phase 3).
+        for inst in list(instances()):
+            timeout = inst.service.idle_timeout_s
+            if not inst.service.has_driver or timeout is None:
+                continue
+            try:
+                if await inst.lifecycle.stop_if_idle(timeout):
+                    log.info("%s: idle for %.0fs, stopping", inst.service.id, timeout)
+            except Exception:
+                # One broken service must not stop idle checks for the others.
+                log.exception("%s: idle check failed", inst.service.id)
+
+
+async def reconcile_at_boot(inst: ServiceInstance) -> None:
+    """Adopt whatever state the service is in now (D24). Logs the outcome."""
+    sid = inst.service.id
+    try:
+        obs = await inst.lifecycle.reconcile()
+    except Exception:
+        log.exception("%s: boot reconciliation failed", sid)
+        return
+    if obs is None:
+        log.info("%s: boot reconciliation skipped (operation in progress)", sid)
+        return
+    detail = f" ({obs.detail})" if obs.detail else ""
+    log.info(
+        "%s: observed %s via %s%s at boot -> %s",
+        sid,
+        obs.state,
+        obs.source,
+        detail,
+        inst.lifecycle.state,
+    )

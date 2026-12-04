@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     # Max start/stop/status commands running at once, across all services. One
     # slot is kept for stops so a burst of wakes can't block shutdowns (D20).
     max_commands: int = Field(default=4, ge=2)
+    # How often the idle monitor looks for services to stop (D8).
+    idle_check_interval_s: float = Field(default=5.0, gt=0)
 
     @property
     def config_path(self) -> Path:

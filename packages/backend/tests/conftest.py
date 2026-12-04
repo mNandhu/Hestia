@@ -24,11 +24,14 @@ def upstream() -> FakeUpstream:
 
 @pytest.fixture
 def make_client(tmp_path):
-    """make_client(upstream) -> async context yielding (client, app)."""
+    """make_client(upstream, services?, **settings) -> async context yielding
+    (client, app)."""
 
     @contextlib.asynccontextmanager
-    async def _make(up: FakeUpstream, services: dict = SERVICES):
-        app = create_app(Settings(home=tmp_path), Registry.from_dict(services), up)
+    async def _make(up: FakeUpstream, services: dict = SERVICES, **settings):
+        app = create_app(
+            Settings(home=tmp_path, **settings), Registry.from_dict(services), up
+        )
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app, client=("10.0.0.7", 5555))
             async with httpx.AsyncClient(

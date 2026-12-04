@@ -1,22 +1,37 @@
-"""Transparent reverse proxy: forward one request to a Service and stream the reply back.
+"""Transparent reverse proxy: admit one request to a Service, forward it, and
+stream the reply back.
 
 Invariants:
-- Bodies are never buffered in either direction (LLM tokens / SSE must flow as produced).
-- Every accepted request is in flight in ActivityTracker until the upstream response
-  is closed, whatever way the stream ends.
+- Bodies are never buffered in either direction (LLM tokens / SSE must flow as
+  produced), and the request body is not read before admission (D21).
+- Every admitted request holds a lifecycle `Lease` until the upstream response
+  is closed, and releases it exactly once however the exchange ends (D17).
 - Transport failures become UpstreamUnreachable / UpstreamTimeout before any byte is
   sent; failures mid-stream abort the client connection (never a silent truncation).
+
+Admission, forwarding and relaying all run inside `ProxyResponse.__call__`, so
+one frame owns the lease from grant to release. Starlette can drop a
+`StreamingResponse` without ever iterating its body (a disconnect noticed before
+the first chunk), so cleanup can't live only in the body generator.
 """
 
+import asyncio
 import logging
+from collections.abc import Callable
 
 import anyio
 import httpx
 from starlette.requests import Request
-from starlette.responses import StreamingResponse
+from starlette.responses import Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from hestia.core.config import PROXY_PREFIX
-from hestia.services.activity import ActivityTracker
+from hestia.services.lifecycle_service import (
+    AdmissionError,
+    Lease,
+    LifecycleState,
+    ServiceLifecycle,
+)
 from hestia.services.registry import Service
 
 log = logging.getLogger(__name__)
@@ -50,6 +65,9 @@ class UpstreamUnreachable(UpstreamError):
 class UpstreamTimeout(UpstreamError):
     kind = "upstream_timeout"
     status_code = 504
+
+
+ErrorRenderer = Callable[[AdmissionError | UpstreamError], Response]
 
 
 def strip_hop_by_hop(raw: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
@@ -96,13 +114,128 @@ def upstream_url(service: Service, path: str, query: str) -> str:
     return f"{url}?{query}" if query else url
 
 
-async def forward(
-    client: httpx.AsyncClient,
-    service: Service,
-    path: str,
-    request: Request,
-    activity: ActivityTracker,
-) -> StreamingResponse:
+class ProxyResponse(Response):
+    """A lazy response: nothing happens until the server calls it. If it is
+    never called, no lease was taken; once called, the lease is released and the
+    upstream closed on every path out of `__call__`."""
+
+    def __init__(
+        self,
+        lifecycle: ServiceLifecycle,
+        client: httpx.AsyncClient,
+        service: Service,
+        path: str,
+        request: Request,
+        render_error: ErrorRenderer,
+    ):
+        self.background = None  # FastAPI may set it; nothing here schedules any
+        self._lifecycle = lifecycle
+        self._client = client
+        self._service = service
+        self._path = path
+        self._request = request
+        self._render_error = render_error
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            lease = await admit(self._lifecycle, self._request, receive)
+        except AdmissionError as e:
+            await self._render_error(e)(scope, receive, send)
+            return
+        if lease is None:
+            return  # client left while waiting for a start; nobody to answer
+        with lease:  # released on any exit, cancellation included
+            try:
+                upstream = await open_upstream(
+                    self._client, self._service, self._path, self._request
+                )
+            except UpstreamError as e:
+                lease.release()
+                await self._render_error(e)(scope, receive, send)
+                return
+            try:
+                response = StreamingResponse(
+                    _relay(upstream, self._service.id, lease),
+                    status_code=upstream.status_code,
+                )
+                # Raw list keeps repeated headers (Set-Cookie) and the upstream's own
+                # content-length / content-encoding, which match the raw bytes we relay.
+                response.raw_headers = strip_hop_by_hop(upstream.headers.raw)
+                await response(scope, receive, send)
+            finally:
+                # Also covers a body generator that was never started. Close
+                # first: the service isn't idle until the upstream hop is gone.
+                try:
+                    await _close(upstream)
+                finally:
+                    lease.release()
+
+
+async def admit(
+    lifecycle: ServiceLifecycle, request: Request, receive: Receive
+) -> Lease | None:
+    """Take a lease, waiting for a start if needed. Returns None if the client
+    disconnected first, so its waiter slot is freed (D21). Raises AdmissionError.
+
+    Servers don't cancel a handler when its client leaves; only `receive()` says
+    so. Watching it is only safe for bodyless requests: with a body, `receive()`
+    would read the body before admission. Those wait out the start (bounded by
+    `start_timeout_s`) even if the client has gone.
+    """
+    if (
+        not lifecycle.manages_lifecycle
+        or lifecycle.state is LifecycleState.READY
+        or _has_body(request)
+    ):
+        # Fast path: granted (or refused) without waiting in the common case.
+        return await lifecycle.acquire()
+    acquiring = asyncio.ensure_future(lifecycle.acquire())
+    watcher = asyncio.ensure_future(_until_disconnect(receive))
+    try:
+        await asyncio.wait([acquiring, watcher], return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+        watcher.cancel()
+        _abandon(acquiring)
+        raise
+    # Both may finish in the same loop turn: a disconnect already seen wins,
+    # so an abandoned request is never forwarded.
+    disconnected = watcher.done()
+    watcher.cancel()
+    if acquiring.done() and not disconnected:
+        return acquiring.result()
+    _abandon(acquiring)  # frees the waiter slot (acquire's `finally`)
+    log.info("%s: client left while waiting for start", lifecycle.service.id)
+    return None
+
+
+def _abandon(acquiring: asyncio.Future) -> None:
+    """Cancel an acquire nobody will use; a lease it got anyway goes back."""
+    acquiring.cancel()
+
+    def release(task: asyncio.Future) -> None:
+        if not task.cancelled() and task.exception() is None:
+            task.result().release()
+
+    # Also runs (soon) if the task is already done.
+    acquiring.add_done_callback(release)
+
+
+async def _until_disconnect(receive: Receive) -> None:
+    # For a bodyless request the first message is an empty `http.request`;
+    # the next one only comes when the client is gone. A failing receive()
+    # also means there's no client to answer.
+    try:
+        while (await receive())["type"] != "http.disconnect":
+            pass
+    except Exception as e:
+        log.debug("receive() failed while waiting for admission: %r", e)
+
+
+async def open_upstream(
+    client: httpx.AsyncClient, service: Service, path: str, request: Request
+) -> httpx.Response:
+    """Send the request upstream and return the response with its body unread.
+    Raises UpstreamUnreachable / UpstreamTimeout."""
     t = service.timeouts
     upstream_req = client.build_request(
         request.method,
@@ -113,34 +246,25 @@ async def forward(
             connect=t.connect_s, read=t.read_s, write=t.read_s, pool=t.connect_s
         ),
     )
-
-    activity.begin(service.id)
     try:
-        upstream = await client.send(upstream_req, stream=True)
-    except BaseException as e:
-        activity.end(service.id)
-        if isinstance(e, httpx.TimeoutException) and not isinstance(
-            e, httpx.ConnectTimeout
-        ):
+        return await client.send(upstream_req, stream=True)
+    except httpx.TimeoutException as e:
+        if not isinstance(e, httpx.ConnectTimeout):
             raise UpstreamTimeout(
                 f"{service.id}: upstream timed out ({e.__class__.__name__})"
             ) from e
-        if isinstance(e, httpx.TransportError):
-            raise UpstreamUnreachable(
-                f"{service.id}: cannot reach {service.upstream_base} ({e.__class__.__name__})"
-            ) from e
-        raise
+        raise _unreachable(service, e) from e
+    except httpx.TransportError as e:
+        raise _unreachable(service, e) from e
 
-    response = StreamingResponse(
-        _relay(upstream, service.id, activity), status_code=upstream.status_code
+
+def _unreachable(service: Service, e: Exception) -> UpstreamUnreachable:
+    return UpstreamUnreachable(
+        f"{service.id}: cannot reach {service.upstream_base} ({e.__class__.__name__})"
     )
-    # Raw list keeps repeated headers (Set-Cookie) and the upstream's own
-    # content-length / content-encoding, which match the raw bytes we relay.
-    response.raw_headers = strip_hop_by_hop(upstream.headers.raw)
-    return response
 
 
-async def _relay(upstream: httpx.Response, service_id: str, activity: ActivityTracker):
+async def _relay(upstream: httpx.Response, service_id: str, lease: Lease):
     try:
         async for chunk in upstream.aiter_raw():
             yield chunk
@@ -148,8 +272,17 @@ async def _relay(upstream: httpx.Response, service_id: str, activity: ActivityTr
         log.warning("%s: upstream stream broke mid-response: %r", service_id, e)
         raise
     finally:
-        activity.end(service_id)
-        # Shield: on client disconnect we're inside a cancelled scope, and an
-        # unshielded await here would be cancelled too, leaking the connection.
-        with anyio.CancelScope(shield=True):
-            await upstream.aclose()
+        # Release as soon as the stream (and its upstream hop) ends, so the
+        # idle clock starts here; never before the upstream is closed.
+        try:
+            await _close(upstream)
+        finally:
+            lease.release()
+
+
+async def _close(upstream: httpx.Response) -> None:
+    # Shield: on client disconnect we're inside a cancelled scope, and an
+    # unshielded await here would be cancelled too, leaking the connection.
+    # Idempotent (httpx skips an already-closed response).
+    with anyio.CancelScope(shield=True):
+        await upstream.aclose()

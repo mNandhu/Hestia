@@ -22,14 +22,16 @@ Backend venv lives in `packages/backend/.venv`; run Python via
 - `core/` — settings, logging.
 - `main.py` — `create_app(settings, registry, transport)`; the last two are test injection points.
 - Tests in `packages/backend/tests/`: `test_<module>.py` unit,
-  `test_<x>_integration.py` through the ASGI app, `test_streaming_live.py` through real uvicorn.
+  `test_<x>_integration.py` through the ASGI app, `test_*_live.py` through real uvicorn.
 
 ## Invariants
 
 - **Never buffer proxied bodies** (`services/proxy_stream.py`). No
   `BaseHTTPMiddleware` anywhere — it breaks streaming. Write pure ASGI middleware if needed.
-- **Every accepted proxy request must reach `activity.end()` exactly once**,
-  however it ends (success, upstream error, client disconnect). Idle shutdown trusts this.
+- **Every admitted proxy request holds a lifecycle `Lease` released exactly once**,
+  however it ends (success, upstream error, client disconnect, a response body never
+  iterated). `ProxyResponse.__call__` owns it from grant to release; idle stop trusts
+  this. Never read the request body before admission.
 - **Close upstream responses inside a shielded cancel scope** — on client
   disconnect the relay runs in a cancelled scope.
 - **No secrets in `hestia.yml`** or anything the API writes to it; secrets come from env.
@@ -48,8 +50,10 @@ Backend venv lives in `packages/backend/.venv`; run Python via
 
 - `httpx.MockTransport` and `httpx.Response(text=/json=)` pre-read bodies, so
   streaming can't be tested with them; use `tests/fake_upstream.py` (`FakeUpstream`, `Stream`).
+- `tests/command_service.py` (`Marker`): a `command` service run by real tiny shell
+  commands around a marker file; use it for lifecycle tests through the app.
 - `httpx.ASGITransport` buffers the full response — streaming/disconnect behavior
-  is only tested for real in `test_streaming_live.py`.
+  is only tested for real in the `test_*_live.py` files.
 - httpx adds its own `Connection: keep-alive` on the upstream hop; that's expected.
 - Node in non-interactive shells: nvm lazy-loader breaks; use
   `~/.nvm/versions/node/v24.15.0/bin` on PATH (frontend, phase 4).
