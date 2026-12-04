@@ -13,7 +13,7 @@ router = APIRouter(prefix="/services", tags=["services"])
 class ServiceView(BaseModel):
     id: str
     upstream: str
-    health_path: str
+    health_path: str | None
     in_flight: int
     idle_s: float
 

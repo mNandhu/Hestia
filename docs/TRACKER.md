@@ -1,6 +1,6 @@
 # Hestia tracker
 
-Status of every piece of work in the redesign. Reasoning, decisions (D1–D25) and
+Status of every piece of work in the redesign. Reasoning, decisions (D1–D26) and
 the per-phase design live in `redesign-plan.md`; terms in `../CONTEXT.md`.
 
 Legend: `[ ]` open, `[x]` done (commit hash), `[-]` dropped (reason). Phase 1 shipped
@@ -61,7 +61,7 @@ New items get the next free ID; never reuse one.
 ## Phase 3 — Control API + auth
 
 - [ ] **P3.1** `POST /api/v1/services/{id}/start | stop | restart` (driver services only; 409 for `none`); stop drains unless `force=true`; returns the operation's final result (D23, D24)
-- [ ] **P3.2** `HESTIA_API_KEY` required on management routes; dashboard exchanges it for an HttpOnly `SameSite=Strict` cookie; proxy stays open on the tailnet (D3, D16)
+- [ ] **P3.2** `HESTIA_API_KEY` required on management routes: bearer header or signed session cookie (`POST`/`DELETE /api/v1/session`, rate-limited login); origin + JSON content-type check on every mutating request; `__Host-` cookie over HTTPS; proxy stays open on the tailnet (D3, D16, D26)
 - [ ] **P3.3** `GET /api/v1/config` (no secrets in output)
 - [ ] **P3.4** `PUT /api/v1/config`: validate → atomic write (temp + rename in config dir) → hot-swap under D19 (409 for lifecycle changes on a busy service; removed services relinquished); command edits allowed unless `HESTIA_COMMAND_EDITS=false` (D4, D5, D16)
 - [ ] **P3.5** Access log as pure ASGI middleware (never `BaseHTTPMiddleware`)
@@ -70,7 +70,7 @@ New items get the next free ID; never reuse one.
 - [ ] **P3.8** `GET /api/v1/events` SSE: snapshot on every connect, typed versioned deltas with `seq`, heartbeat, slow-consumer close, cookie or header auth (D23)
 - [ ] **P3.9** Separate listeners: proxy port and management port (`HESTIA_ADMIN_PORT`) (D3, D16)
 - [ ] **P3.10** Bounded history: config changes and recent operations per service (in memory, last 50) (D16, D23)
-- [ ] **P3.11** Tests: config auth, command-edit lock, hot-swap of a busy service, SSE reconnect gets a fresh snapshot
+- [ ] **P3.11** Tests: config auth, cross-origin/form POST rejected, session expiry and key rotation, command-edit lock, hot-swap of a busy service, SSE reconnect gets a fresh snapshot
 
 ## Phase 4 — Dashboard
 
@@ -78,7 +78,7 @@ New items get the next free ID; never reuse one.
 - [ ] **P4.2** Serve built UI from the backend on the management port (mounted last; must not shadow `/api`)
 - [ ] **P4.3** Services page: state, in-flight, idle time, health, last error, recent start/stop history (live via SSE); start/stop/restart
 - [ ] **P4.4** Config editor (validates server-side, shows errors per service)
-- [ ] **P4.5** Login: API key entry exchanged for the session cookie; key never stored in JS
+- [ ] **P4.5** Login/logout: API key entry exchanged for the session cookie; key never stored in JS; all mutations sent as JSON (D26)
 - [ ] **P4.6** `packages/e2e`: Playwright against a fake upstream + script-based `command` drivers; CI job
 
 ## Phase 5 — Websockets
@@ -100,7 +100,7 @@ New items get the next free ID; never reuse one.
 - [ ] **X1** Dockerfile: frontend build stage → uv runtime, slim + `openssh-client`; healthcheck on `/health`
 - [ ] **X2** Compose with Tailscale sidecar (legacy `docker-compose-tailscale.yml` pattern); config directory mounted writable; SSH key + `known_hosts` read-only, `BatchMode=yes`
 - [ ] **X3** Deploy on the tailnet (`hestia:8080`); route Ollama through it (ComfyUI after P5.2)
-- [ ] **X5** Docs: bare-metal bind to the tailnet address; restricted SSH user / `authorized_keys` `command=`; remote-shell quoting with `ssh`
+- [ ] **X5** Docs: HTTPS via `tailscale serve`; proxied apps share one origin (cookies/storage); bare-metal bind to the tailnet address; restricted SSH user / `authorized_keys` `command=`; remote-shell quoting with `ssh`
 - [ ] **X4** `-ansible` image variant (adds `ansible-core`) (D13)
 
 ## Bugs found later

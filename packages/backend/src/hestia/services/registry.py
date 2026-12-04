@@ -1,11 +1,14 @@
 """Service registry: the declarative list of Services, loaded from YAML.
 
-The YAML never holds secrets. Phase 2 adds lifecycle fields (driver, idle timeout);
-until then a Service is just an upstream Hestia proxies to.
+The YAML never holds secrets: `env:` lists the *names* of variables passed to
+commands, whose values come from Hestia's own environment (D12).
 """
 
+import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal, Self
 
 import yaml
 from pydantic import (
@@ -15,9 +18,33 @@ from pydantic import (
     HttpUrl,
     ValidationError,
     field_validator,
+    model_validator,
 )
 
 SERVICE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+DriverKind = Literal["none", "command"]
+ReadinessMode = Literal["http", "tcp", "command", "none"]
+Argv = list[str]
+
+# Fields that only mean something when Hestia starts/stops the service. Setting
+# any of them on a `driver: none` service is a config error (likely a typo'd driver).
+DRIVER_OPTIONS = frozenset(
+    {
+        "start",
+        "stop",
+        "status",
+        "command_timeout_s",
+        "env",
+        "ssh_agent",
+        "stopped_exit_codes",
+        "idle_timeout_s",
+        "start_timeout_s",
+        "stop_confirm_s",
+        "max_waiting",
+    }
+)
 
 
 class RegistryError(Exception):
@@ -34,20 +61,128 @@ class Timeouts(BaseModel):
     read_s: float | None = Field(default=600.0, gt=0)
 
 
+def _argv(v: Argv | None) -> Argv | None:
+    if v is not None and (not v or not all(isinstance(a, str) and a for a in v)):
+        raise ValueError("must be a non-empty list of non-empty strings")
+    return v
+
+
 class Service(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
     # Base URL requests are forwarded to; the path after /services/<id> is appended.
     upstream: HttpUrl
-    # Path on the upstream that answers 2xx when the service is ready.
-    health_path: str = "/"
+    # Path on the upstream that answers when the service is ready. null disables
+    # HTTP probing (readiness then defaults to `tcp`, D14/D22).
+    health_path: str | None = "/"
+    # Status codes counting as healthy. None = any 2xx (D18).
+    health_ok_status: list[int] | None = None
+    # How a starting service is judged ready (D22). None = `http` if health_path
+    # is set, else `tcp`. Resolved by `readiness_mode`.
+    readiness: ReadinessMode | None = None
     timeouts: Timeouts = Timeouts()
+
+    # --- lifecycle (D7, D10–D13, D20–D22) ---
+    driver: DriverKind = "none"
+    # argv lists, run without a shell. start must return once launched.
+    start: Argv | None = None
+    stop: Argv | None = None
+    # Optional: exit 0 = running, exit in stopped_exit_codes = stopped, else unknown.
+    status: Argv | None = None
+    stopped_exit_codes: list[int] = Field(default_factory=lambda: [3])
+    # Per command run; then SIGTERM the process group, 5 s grace, SIGKILL.
+    command_timeout_s: float = Field(default=60.0, gt=0)
+    # Names of env vars passed through to commands (values from Hestia's env).
+    env: list[str] = Field(default_factory=list)
+    # Pass SSH_AUTH_SOCK to commands (D16).
+    ssh_agent: bool = False
+    # Stop once idle for this long. None = never idle-stop.
+    idle_timeout_s: float | None = Field(default=900.0, gt=0)
+    # Max time from a request's arrival until the service is ready (D21).
+    start_timeout_s: float = Field(default=120.0, gt=0)
+    # After stop exits 0, how long to wait for an observation of `stopped` (D11).
+    stop_confirm_s: float = Field(default=15.0, gt=0)
+    # Max requests waiting for this service to become ready → else 503 queue_full.
+    max_waiting: int = Field(default=100, ge=1)
 
     @field_validator("health_path")
     @classmethod
-    def _leading_slash(cls, v: str) -> str:
+    def _leading_slash(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
         return v if v.startswith("/") else "/" + v
+
+    @field_validator("start", "stop", "status")
+    @classmethod
+    def _nonempty_argv(cls, v: Argv | None) -> Argv | None:
+        return _argv(v)
+
+    @field_validator("health_ok_status")
+    @classmethod
+    def _status_codes(cls, v: list[int] | None) -> list[int] | None:
+        if v is not None and (not v or any(not 100 <= c <= 599 for c in v)):
+            raise ValueError("must be a non-empty list of HTTP status codes")
+        return v
+
+    @field_validator("env")
+    @classmethod
+    def _env_names(cls, v: list[str]) -> list[str]:
+        for name in v:
+            if not ENV_NAME.match(name):
+                raise ValueError(f"invalid env var name {name!r}")
+            if name.upper().startswith("HESTIA_"):
+                raise ValueError(f"{name!r}: Hestia's own settings are never passed")
+            if name == "SSH_AUTH_SOCK":
+                raise ValueError("use `ssh_agent: true` instead of env SSH_AUTH_SOCK")
+        return v
+
+    @model_validator(mode="after")
+    def _driver_options(self) -> Self:
+        if self.driver == "none":
+            stray = sorted(DRIVER_OPTIONS & self.model_fields_set)
+            if stray:
+                raise ValueError(
+                    f"{', '.join(stray)} only apply with a driver (driver is 'none')"
+                )
+        elif self.driver == "command":
+            missing = [f for f in ("start", "stop") if getattr(self, f) is None]
+            if missing:
+                raise ValueError(f"driver 'command' needs {' and '.join(missing)}")
+        mode = self.readiness_mode
+        if mode == "http" and self.health_path is None:
+            raise ValueError("readiness 'http' needs a health_path")
+        if mode == "command" and self.status is None:
+            raise ValueError("readiness 'command' needs a status command")
+        if self.health_ok_status is not None and self.health_path is None:
+            raise ValueError("health_ok_status needs a health_path")
+        return self
+
+    @property
+    def readiness_mode(self) -> ReadinessMode:
+        if self.readiness is not None:
+            return self.readiness
+        return "http" if self.health_path is not None else "tcp"
+
+    @property
+    def has_driver(self) -> bool:
+        """True if Hestia can start/stop this service (wake + idle stop)."""
+        return self.driver != "none"
+
+    def lifecycle_key(self) -> tuple:
+        """Fields whose change makes a running instance stale (D19)."""
+        return (
+            self.upstream_base,
+            self.driver,
+            self.start,
+            self.stop,
+            self.status,
+            tuple(self.stopped_exit_codes),
+            tuple(self.env),
+            self.ssh_agent,
+            self.health_path,
+            self.readiness_mode,
+        )
 
     @property
     def upstream_base(self) -> str:
@@ -65,7 +200,11 @@ class Registry:
         return list(self._by_id.values())
 
     @classmethod
-    def from_dict(cls, data: dict | None) -> "Registry":
+    def from_dict(
+        cls, data: dict | None, environ: Mapping[str, str] | None = None
+    ) -> "Registry":
+        """`environ`: where `env:` names must exist; defaults to os.environ (D20)."""
+        environ = os.environ if environ is None else environ
         raw = (data or {}).get("services") or {}
         if not isinstance(raw, dict):
             raise RegistryError("`services` must be a mapping of id -> service")
@@ -78,11 +217,17 @@ class Registry:
             try:
                 services.append(Service.model_validate({**(body or {}), "id": sid}))
             except ValidationError as e:
-                raise RegistryError(f"service {sid!r}: {e}") from e
+                raise RegistryError(f"service {sid!r}: {_errors(e)}") from e
+            unset = [n for n in services[-1].env if n not in environ]
+            if unset:
+                raise RegistryError(
+                    f"service {sid!r}: env names not set in Hestia's environment: "
+                    + ", ".join(unset)
+                )
         return cls(services)
 
     @classmethod
-    def load(cls, path: Path) -> "Registry":
+    def load(cls, path: Path, environ: Mapping[str, str] | None = None) -> "Registry":
         if not path.exists():
             raise RegistryError(f"registry file not found: {path}")
         try:
@@ -91,4 +236,14 @@ class Registry:
             raise RegistryError(f"{path}: invalid YAML: {e}") from e
         if data is not None and not isinstance(data, dict):
             raise RegistryError(f"{path}: top level must be a mapping")
-        return cls.from_dict(data)
+        return cls.from_dict(data, environ)
+
+
+def _errors(e: ValidationError) -> str:
+    """Compact, user-facing validation messages: `field: message; ...`."""
+    parts = []
+    for err in e.errors():
+        loc = ".".join(str(p) for p in err["loc"])
+        msg = err["msg"].removeprefix("Value error, ")
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    return "; ".join(parts)

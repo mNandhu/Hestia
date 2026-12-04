@@ -1,0 +1,275 @@
+"""Run lifecycle commands with bounded concurrency, output and cleanup."""
+
+import asyncio
+import os
+import shutil
+import signal
+import stat
+import time
+from collections.abc import Callable, Sequence
+from contextlib import nullcontext, suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO, Literal
+
+from hestia.services.driver_base import OperationError
+
+CommandPurpose = Literal["start", "stop", "status"]
+
+_TAIL_BYTES = 16 * 1024
+_DRAIN_S = 0.5
+_INSTALL_HINTS = {
+    "ansible-playbook": "run uv tool install ansible-core or pipx install ansible-core",
+    "ssh": "install openssh-client",
+    "docker": "install the Docker CLI",
+    "systemctl": "install systemd",
+    "tmux": "install tmux",
+    "sshpass": "install sshpass",
+}
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    exit_code: int
+    output_tail: str
+    duration_ms: float
+
+
+def _missing(executable: str) -> OperationError:
+    hint = _INSTALL_HINTS.get(
+        Path(executable).name, "install the executable or check its path"
+    )
+    return OperationError(
+        "executable_not_found", f"executable {executable!r} not found", hint=hint
+    )
+
+
+def _resolve_executable(executable: str, env: dict[str, str], cwd: Path) -> str:
+    try:
+        cwd = cwd.absolute()
+        if "/" in executable:
+            path = os.path.join(cwd, executable)
+            if stat.S_ISREG(os.stat(path).st_mode) and os.access(path, os.X_OK):
+                return path
+            raise OperationError("exec_failed", f"cannot execute {executable!r}")
+
+        # Relative PATH entries (including empty components) are relative to
+        # the child's working directory.
+        search_path = env["PATH"]
+        if search_path:
+            search_path = os.pathsep.join(
+                os.path.join(cwd, entry) for entry in search_path.split(os.pathsep)
+            )
+        found = shutil.which(executable, path=search_path)
+        if found is not None:
+            return found
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except (OSError, ValueError) as exc:
+        raise OperationError("exec_failed", f"cannot execute {executable!r}") from exc
+    raise _missing(executable)
+
+
+def find_missing_executable(
+    argv: Sequence[str], env: dict[str, str], cwd: Path
+) -> OperationError | None:
+    """Report an executable that could not be found without running a probe."""
+    try:
+        _resolve_executable(argv[0], env, cwd)
+    except OperationError as exc:
+        if exc.kind == "executable_not_found":
+            return exc
+    return None
+
+
+class _OutputTail(asyncio.Protocol):
+    def __init__(self) -> None:
+        self._data = bytearray()
+        self._closed = asyncio.Event()
+
+    @property
+    def eof(self) -> bool:
+        return self._closed.is_set()
+
+    def data_received(self, data: bytes) -> None:
+        data = data[-_TAIL_BYTES:]
+        del self._data[: max(0, len(self._data) + len(data) - _TAIL_BYTES)]
+        self._data.extend(data)
+
+    on_lost: Callable[[], None] | None = None
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self._closed.set()
+        if self.on_lost is not None:
+            self.on_lost()
+
+    async def finish(self) -> str:
+        with suppress(TimeoutError):
+            async with asyncio.timeout(_DRAIN_S):
+                await self._closed.wait()
+        return self._data.decode(errors="replace")
+
+
+class CommandRunner:
+    def __init__(self, max_concurrent: int, *, kill_grace_s: float = 5.0) -> None:
+        if max_concurrent < 2:
+            raise ValueError("max_concurrent must leave one slot for stops")
+        self._all_slots = asyncio.Semaphore(max_concurrent)
+        self._non_stop_slots = asyncio.Semaphore(max_concurrent - 1)
+        self._kill_grace_s = kill_grace_s
+        # Read ends kept open after a command exited because a background child
+        # it launched still holds the write end (see `_run`).
+        self._lingering: set[asyncio.ReadTransport] = set()
+
+    def close(self) -> None:
+        """Close read ends still held for background children (shutdown)."""
+        for transport in list(self._lingering):
+            transport.close()
+        self._lingering.clear()
+
+    async def run(
+        self,
+        argv: Sequence[str],
+        *,
+        env: dict[str, str],
+        cwd: Path,
+        timeout_s: float,
+        purpose: CommandPurpose,
+    ) -> CommandResult:
+        non_stop_slot = nullcontext() if purpose == "stop" else self._non_stop_slots
+        async with non_stop_slot, self._all_slots:
+            return await self._run(argv, env, cwd, timeout_s)
+
+    async def _run(
+        self, argv: Sequence[str], env: dict[str, str], cwd: Path, timeout_s: float
+    ) -> CommandResult:
+        started = time.monotonic()
+        executable = _resolve_executable(argv[0], env, cwd)
+        # asyncio's subprocess wait can wait for its output pipes to close.
+        # Own the pipe separately so descendants cannot delay command exit.
+        output = _OutputTail()
+        transport: asyncio.ReadTransport | None = None
+        try:
+            read_fd, write_fd = os.pipe()
+            read_pipe = os.fdopen(read_fd, "rb")
+            try:
+                with os.fdopen(write_fd, "wb") as write_pipe:
+                    loop = asyncio.get_running_loop()
+                    transport, _ = await loop.connect_read_pipe(
+                        lambda: output, read_pipe
+                    )
+                    exit_code, tail = await self._execute(
+                        argv, executable, env, cwd, timeout_s, write_pipe, output
+                    )
+            finally:
+                self._release_pipe(read_pipe, transport, output)
+        except (OSError, ValueError) as exc:
+            raise OperationError("exec_failed", f"cannot execute {argv[0]!r}") from exc
+        return CommandResult(exit_code, tail, (time.monotonic() - started) * 1000)
+
+    def _release_pipe(
+        self,
+        read_pipe: BinaryIO,
+        transport: asyncio.ReadTransport | None,
+        output: _OutputTail,
+    ) -> None:
+        if transport is None:
+            read_pipe.close()
+        elif output.eof:
+            transport.close()
+        else:
+            # A background child (`srv &`, `nohup srv &`) inherited the write
+            # end. Closing the read end would SIGPIPE it on its next log line,
+            # killing the service we just started. Keep reading (into the
+            # bounded tail, then dropped) until it closes on its own.
+            self._lingering.add(transport)
+            output.on_lost = lambda: self._lingering.discard(transport)
+
+    async def _execute(
+        self,
+        argv: Sequence[str],
+        executable: str,
+        env: dict[str, str],
+        cwd: Path,
+        timeout_s: float,
+        write_pipe: BinaryIO,
+        output: _OutputTail,
+    ) -> tuple[int, str]:
+        spawn = asyncio.create_task(_spawn(argv, executable, env, cwd, write_pipe))
+        cleanup = None
+        try:
+            process = await asyncio.shield(spawn)
+            try:
+                async with asyncio.timeout(timeout_s):
+                    exit_code = await process.wait()
+            except TimeoutError:
+                cleanup = asyncio.create_task(self._terminate_group(process))
+                await asyncio.shield(cleanup)
+                raise OperationError(
+                    "command_timeout",
+                    "command timed out",
+                    output_tail=await output.finish(),
+                ) from None
+            return exit_code, await output.finish()
+        except asyncio.CancelledError:
+            if cleanup is None and _exited(spawn):
+                # The command already finished (we were in the output drain):
+                # its group now holds only what it launched. Leave that alone.
+                raise
+            # Keep track of the child even if cancellation arrived during spawn.
+            if cleanup is None:
+                cleanup = asyncio.create_task(self._terminate_after_spawn(spawn))
+            while not cleanup.done():
+                with suppress(asyncio.CancelledError):
+                    await asyncio.shield(cleanup)
+            cleanup.result()
+            raise
+
+    async def _terminate_after_spawn(
+        self, spawn: asyncio.Task[asyncio.subprocess.Process]
+    ) -> None:
+        try:
+            process = await spawn
+        except (OSError, ValueError):
+            return
+        await self._terminate_group(process)
+
+    async def _terminate_group(self, process: asyncio.subprocess.Process) -> None:
+        # The leader may exit during grace while descendants still need SIGKILL.
+        # PermissionError: every member left runs as another user; nothing we
+        # can do, and it must not mask the timeout or the cancellation.
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGTERM)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self._kill_grace_s
+            while (remaining := deadline - loop.time()) > 0:
+                os.killpg(process.pid, 0)
+                await asyncio.sleep(min(0.02, remaining))
+            os.killpg(process.pid, signal.SIGKILL)
+        await process.wait()
+
+
+def _exited(spawn: asyncio.Task[asyncio.subprocess.Process]) -> bool:
+    if not spawn.done() or spawn.cancelled() or spawn.exception() is not None:
+        return False
+    return spawn.result().returncode is not None
+
+
+async def _spawn(
+    argv: Sequence[str],
+    executable: str,
+    env: dict[str, str],
+    cwd: Path,
+    write_pipe: BinaryIO,
+) -> asyncio.subprocess.Process:
+    with write_pipe:
+        return await asyncio.create_subprocess_exec(
+            *argv,
+            executable=executable,
+            env=env,
+            cwd=cwd,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=write_pipe,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )

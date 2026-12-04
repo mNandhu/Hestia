@@ -79,6 +79,7 @@ niche is any service, any host, any start mechanism, behind one small proxy.
 | D23 | **SSE.** On every connect and reconnect the stream starts with a full `snapshot` event, then typed deltas with a monotonic `seq` and a schema version; no replay (`Last-Event-ID` answered with a fresh snapshot). Heartbeat every 15 s; a slow consumer's bounded queue overflowing closes the stream (client reconnects → snapshot). Auth via the dashboard cookie (`EventSource` can't send headers) or the API-key header. Control routes return the final result of the operation (bounded by its timeout) and emit it on SSE. Recent operations: in-memory ring per service (last 50), lost on restart | Snapshot-on-connect removes every gap/replay edge case at homelab scale |
 | D24 | **Owner policy.** Manual stop drains (closes admission, waits for leases) unless `force=true`; the next request wakes it again (a "keep off" hold is later, L5). Services found running at boot are adopted and idle-stopped — giving a service a driver is the opt-in; docs warn that traffic bypassing Hestia is invisible. Anyone on the tailnet may wake a service; failed starts back off (exponential cooldown, 503 `start_cooldown`) and wakes share the global command cap | Simple, predictable, matches homelab expectations |
 | D25 | Root-relative redirects and HTML are never rewritten; sub-path-unaware browser apps get host-based routing later (L6) | Rewriting is a bottomless pit |
+| D26 | **Management auth.** One principal, full access (no roles). Scripts send `Authorization: Bearer <key>` (constant-time compare). Dashboard: `POST /api/v1/session` exchanges the key for a stateless session cookie (HttpOnly, `SameSite=Strict`, expiry inside, HMAC-signed with a key derived from `HESTIA_API_KEY` — rotating the key ends all sessions); `DELETE` logs out; login attempts rate-limited. Cookies ignore ports, so the proxy port is the *same site*: every non-GET management request must be `application/json` **and** carry `Origin`/`Sec-Fetch-Site` matching the management origin, else 403 (pure ASGI middleware). Cookie named `__Host-hestia_session` when served over HTTPS (`tailscale serve` recommended). All proxied apps share one origin and can read each other's cookies/storage — documented; host-based routing (L6) is the fix | The port split stops proxied apps from *reading* management responses but not from *sending* requests with the cookie attached |
 
 ### Dropped from legacy (don't port)
 
@@ -140,8 +141,8 @@ comfyui:
 - `GET/PUT /api/v1/config`: validate → atomic write (temp file + rename in the
   config directory) → hot-swap Registry under D19; command edits allowed unless
   `HESTIA_COMMAND_EDITS=false`; bounded config change history.
-- API key (`HESTIA_API_KEY`) required on management routes; the dashboard exchanges
-  it for an HttpOnly cookie. Proxy stays open.
+- API key (`HESTIA_API_KEY`) required on management routes (bearer header or
+  session cookie); origin checks on every mutating request (D26). Proxy stays open.
 - Structured access log as pure ASGI middleware; basic metrics.
 - API contract (D15): declared response + error models, stable `operationId`s,
   `openapi.json` exported by a `just` recipe and checked in CI.
@@ -191,5 +192,6 @@ comfyui:
   management port + command edits as an explicit trust boundary (D16), request
   leases (D17), tri-state observation (D18), instance ownership on hot-swap (D19),
   command runner limits (D20), waiter semantics (D21), readiness modes (D22), SSE
-  contract (D23), owner policy (D24), sub-path scope (D25). Found and fixed B1
+  contract (D23), owner policy (D24), sub-path scope (D25). Auth model written up
+  as D26 (cookies ignore ports → origin checks on mutations). Found and fixed B1
   (shared upstream cookie jar leaked sessions between callers).

@@ -45,3 +45,56 @@ def test_non_mapping_top_level(tmp_path):
     f.write_text("- a\n")
     with pytest.raises(RegistryError, match="top level"):
         Registry.load(f)
+
+
+def _svc(body: dict, environ: dict | None = None):
+    return Registry.from_dict({"services": {"a": body}}, environ or {}).get("a")
+
+
+CMD = {"upstream": "http://h", "driver": "command", "start": ["s"], "stop": ["t"]}
+
+
+def test_none_driver_defaults():
+    s = _svc({"upstream": "http://h"})
+    assert s.driver == "none" and not s.has_driver
+    assert s.readiness_mode == "http"
+
+
+def test_command_driver_defaults():
+    s = _svc(CMD)
+    assert s.has_driver and s.stopped_exit_codes == [3]
+    assert s.idle_timeout_s == 900 and s.env == [] and s.ssh_agent is False
+
+
+def test_null_health_path_defaults_to_tcp_readiness():
+    s = _svc({**CMD, "health_path": None})
+    assert s.health_path is None and s.readiness_mode == "tcp"
+
+
+def test_env_names_must_be_set():
+    assert _svc({**CMD, "env": ["TOKEN"]}, {"TOKEN": "x"}).env == ["TOKEN"]
+    with pytest.raises(RegistryError, match="not set in Hestia's environment: TOKEN"):
+        _svc({**CMD, "env": ["TOKEN"]}, {})
+
+
+@pytest.mark.parametrize(
+    "body, match",
+    [
+        ({"upstream": "http://h", "start": ["x"]}, "only apply with a driver"),
+        ({"upstream": "http://h", "idle_timeout_s": 5}, "only apply with a driver"),
+        ({**CMD, "stop": None}, "needs stop"),
+        ({"upstream": "http://h", "driver": "command"}, "needs start and stop"),
+        ({**CMD, "start": []}, "non-empty list"),
+        ({**CMD, "start": ["ok", ""]}, "non-empty list"),
+        ({**CMD, "readiness": "command"}, "needs a status command"),
+        ({**CMD, "health_path": None, "readiness": "http"}, "needs a health_path"),
+        ({**CMD, "env": ["HESTIA_API_KEY"]}, "never passed"),
+        ({**CMD, "env": ["SSH_AUTH_SOCK"]}, "ssh_agent"),
+        ({**CMD, "env": ["1BAD"]}, "invalid env var name"),
+        ({**CMD, "driver": "semaphore"}, "driver"),
+        ({**CMD, "health_ok_status": [99]}, "status codes"),
+    ],
+)
+def test_rejects_invalid_lifecycle(body, match):
+    with pytest.raises(RegistryError, match=match):
+        _svc(body, {"HESTIA_API_KEY": "k", "SSH_AUTH_SOCK": "s"})

@@ -4,7 +4,38 @@ import argparse
 import sys
 
 from hestia.core.config import Settings
+from hestia.services.command_runner import CommandRunner
+from hestia.services.driver_command import CommandDriver
 from hestia.services.registry import Registry, RegistryError
+
+
+def _check(settings: Settings, registry: Registry) -> int:
+    runner = CommandRunner(settings.max_commands)
+    cwd = settings.config_path.parent
+    ok = []
+    failed = False
+    for service in registry.all():
+        missing = (
+            CommandDriver(service, runner, cwd=cwd).missing_executables()
+            if service.has_driver
+            else []
+        )
+        if missing:
+            failed = True
+            for purpose, error in missing:
+                print(
+                    f"service {service.id!r}: {purpose}: {error} — hint: {error.hint}",
+                    file=sys.stderr,
+                )
+        else:
+            ok.append(service.id)
+    if failed:
+        for service_id in ok:
+            print(f"service {service_id!r}: ok")
+        return 1
+    ids = ", ".join(ok) or "(none)"
+    print(f"{settings.config_path}: ok — services: {ids}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,9 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.cmd == "check":
-        ids = ", ".join(s.id for s in registry.all()) or "(none)"
-        print(f"{settings.config_path}: ok — services: {ids}")
-        return 0
+        return _check(settings, registry)
 
     import uvicorn
 

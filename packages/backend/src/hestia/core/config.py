@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     port: int = 8080
     # Root log level (DEBUG, INFO, WARNING, ...).
     log_level: str = "INFO"
+    # Max start/stop/status commands running at once, across all services. One
+    # slot is kept for stops so a burst of wakes can't block shutdowns (D20).
+    max_commands: int = Field(default=4, ge=2)
 
     @property
     def config_path(self) -> Path:
