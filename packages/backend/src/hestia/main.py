@@ -1,6 +1,7 @@
 """App factory. Wires Runtime, routers and the shared upstream HTTP client."""
 
 from contextlib import asynccontextmanager
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
 from fastapi import FastAPI
@@ -29,8 +30,14 @@ def create_app(
     async def lifespan(app: FastAPI):
         # trust_env=False: a gateway must not route through HTTP(S)_PROXY from its env.
         # timeout=None here; each proxied request sets its Service's own timeouts.
+        # cookies: the client is shared by all callers, so it must never store
+        # upstream Set-Cookie (it would replay one caller's session for another).
+        # Cookies still pass through as plain headers both ways.
         async with httpx.AsyncClient(
-            transport=transport, trust_env=False, timeout=None
+            transport=transport,
+            trust_env=False,
+            timeout=None,
+            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         ) as client:
             runtime.client = client
             try:

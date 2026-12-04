@@ -94,7 +94,7 @@ New items get the next free ID; never reuse one.
 
 ## Bugs found later
 
-_(none yet)_
+- [x] **B1** Shared upstream client kept a cookie jar: one caller's upstream `Set-Cookie` was replayed on other callers' requests (session leak). Jar now rejects all cookies; cookies pass through as headers only. Regression test in `test_proxy_integration.py`
 
 ## Open questions
 

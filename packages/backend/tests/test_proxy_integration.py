@@ -133,3 +133,22 @@ async def test_upstream_error_mid_stream_does_not_look_complete(make_client):
         await asyncio.sleep(0)
         assert activity(app, "ollama").in_flight == 0
         assert stream.closed
+
+
+async def test_upstream_cookies_are_not_shared_between_clients(make_client):
+    # The upstream client is shared by every proxied request; a cookie jar on it
+    # would replay one client's session cookie on another client's request.
+    def handler(r):
+        if r.url.path == "/login":
+            return httpx.Response(200, headers={"set-cookie": "session=alice; Path=/"})
+        return httpx.Response(200)
+
+    up = FakeUpstream(handler)
+    async with make_client(up) as (c, _):
+        r = await c.get("/services/ollama/login")
+        c.cookies.clear()  # the second request comes from a different client
+        await c.get("/services/ollama/me")
+        await c.get("/services/ollama/me", headers={"cookie": "session=bob"})
+    assert r.headers["set-cookie"] == "session=alice; Path=/"
+    assert "cookie" not in up.requests[1].headers
+    assert up.requests[2].headers["cookie"] == "session=bob"
