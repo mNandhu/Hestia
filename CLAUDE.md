@@ -1,10 +1,11 @@
 # Hestia
 
-Personal on-demand service gateway: proxies `/services/<id>/...` to home-lab
-services on the tailnet; phase 2 adds wake-on-request and sleep-when-idle.
+On-demand service gateway for home labs: proxies `/services/<id>/...` to any HTTP
+service on the tailnet; phase 2 adds wake-on-request and sleep-when-idle via drivers
+(`none`, `command`). Generic — Ollama/ComfyUI are test references, not the purpose.
 Glossary: `CONTEXT.md`. Plan: `docs/redesign-plan.md`. Work items:
 `docs/TRACKER.md` — tick the item (with commit hash) in the same commit as the work.
-Previous implementation: `../Hestia-legacy` (archive — don't port code from it
+Previous implementations: `Hestia-Legacy-v2` on GitHub, older generation cloned at `../Hestia-Legacy` (archives — don't port code from it
 without checking the plan's "dropped" list).
 
 ## Commands

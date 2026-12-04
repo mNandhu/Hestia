@@ -54,9 +54,19 @@ never turned into a clean (truncated) response.
 
 ## Coming in phase 2 (not in code yet)
 
-**Driver** — how a Service is started/stopped: `none` (proxy only; Hestia never
-starts or stops it — e.g. ollama), `semaphore` (Semaphore/Ansible task templates).
+**Driver** — how a Service is started/stopped. A driver only *initiates*
+start/stop; readiness is Hestia's call (health probe). `none`: proxy only, Hestia
+never starts or stops it. `command`: runs argv lists (`start`, `stop`, optional
+`status`) — SSH, systemd, docker CLI, tmux, `ansible-playbook`. Later: `docker`, `http`.
 Only Services with a real driver can be woken or put to sleep.
+
+**Start / stop / status command** — argv lists run without a shell. Exit 0 =
+success (for `status`: running). Start must return once the service is launched
+in the background. Commands should be idempotent.
+
+**Readiness** — when a starting Service counts as `ready`: its health probe
+passes; or, with `health_path: null`, its start command exited 0 (and `status`,
+if given, says running).
 
 **Lifecycle state** — `cold → starting → ready → stopping → cold`, plus `failed`.
 One owner object per Service holds the state and lock.
@@ -65,3 +75,6 @@ One owner object per Service holds the state and lock.
 (bounded by **start timeout**) until a health probe passes.
 
 **Idle timeout** — a Service with a driver is stopped once *idle for* exceeds it.
+
+**Stopped** — stop command exited 0 *and* a short check confirms the Service is
+down (probe fails or `status` says not running); otherwise `failed` with `stop_unconfirmed`.

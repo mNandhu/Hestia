@@ -16,5 +16,7 @@ services:
   # simple-fastapi:
   #   upstream: http://homelab:7123
   #   health_path: /health
-  #   driver: semaphore
+  #   driver: command                    # runs argv lists, no shell; exit 0 = success
+  #   start: [ssh, homelab, systemctl, --user, start, simple-fastapi]
+  #   stop:  [ssh, homelab, systemctl, --user, stop, simple-fastapi]
   #   idle_timeout_s: 60
