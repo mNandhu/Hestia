@@ -1,5 +1,18 @@
 import { expect, test } from './fixtures'
 
+test('copies the proxy URL for an unmanaged service', async ({ page, context, hestia, signIn }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await signIn('/services/passthrough')
+
+  await expect(page.getByText('Not managed', { exact: true })).toBeVisible()
+  await expect(page.getByText('Proxied only', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Starts and stops' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Copy URL' }).click()
+  await expect(page.getByText('Service URL copied', { exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe(`${hestia.proxyUrl}/services/passthrough`)
+})
+
 test('the service page starts its service with the s shortcut', async ({ page, signIn }) => {
   await signIn('/services/sleeper')
   await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeEnabled()

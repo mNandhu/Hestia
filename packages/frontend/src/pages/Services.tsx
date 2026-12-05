@@ -7,6 +7,7 @@ import { useHistories, type History } from '../api/history'
 import { useNow, useServices, type LiveService } from '../api/live'
 import { useConfig } from '../api/queries'
 import { ACTIONS, ActionIcon, title, useControl } from '../components/control'
+import { CopyServiceUrl } from '../components/CopyServiceUrl'
 import { useKeys } from '../components/keys'
 import { Idle, StateSprite, Strip, useServerStart } from '../components/pieces'
 import { stateSince } from '../lib/changes'
@@ -32,7 +33,7 @@ export default function Services() {
   const control = useControl()
   const now = useNow(1000)
   const since = useServerStart()
-  const config = useConfig().data?.services
+  const config = useConfig().data
 
   const all = services ?? []
   const q = query.trim().toLowerCase()
@@ -110,7 +111,8 @@ export default function Services() {
                 history={own(histories, s.id) ?? NO_HISTORY}
                 now={now}
                 since={since}
-                startTimeout={setting(own(config, s.id), 'start_timeout_s')}
+                startTimeout={setting(own(config?.services, s.id), 'start_timeout_s')}
+                proxyPort={config?.proxy_port}
                 control={control}
                 open={() => {
                   select(s.id)
@@ -133,12 +135,14 @@ type RowProps = {
   now: number
   since: number | null
   startTimeout: number
+  proxyPort: number | undefined
   control: ReturnType<typeof useControl>
   open: () => void
 }
 
-function Row({ s, selected, history, now, since, startTimeout, control, open }: RowProps) {
+function Row({ s, selected, history, now, since, startTimeout, proxyPort, control, open }: RowProps) {
   const upstream = s.upstream.replace(/^https?:\/\//, '')
+  const stateReason = reason(s, { now, since: stateSince(s), startTimeout })
   return (
     <tr className={selected ? 'sel' : ''} onClick={open} aria-selected={selected}>
       <td>
@@ -154,7 +158,7 @@ function Row({ s, selected, history, now, since, startTimeout, control, open }: 
       </td>
       <td>
         <span className={`state ${tone(s)}`}>{stateLabel(s)}</span>
-        <span className="note">{reason(s, { now, since: stateSince(s), startTimeout })}</span>
+        {stateReason && <span className="note">{stateReason}</span>}
       </td>
       <td className="c-strip">
         <Strip s={s} ops={history.ops} capped={history.capped} since={since} now={now} />
@@ -164,6 +168,7 @@ function Row({ s, selected, history, now, since, startTimeout, control, open }: 
       <td className="c-idle"><Idle s={s} ops={history.ops} now={now} /></td>
       <td>
         <div className="row-actions" onClick={e => e.stopPropagation()}>
+          <CopyServiceUrl id={s.id} port={proxyPort} iconOnly />
           {managed(s) &&
             ACTIONS.map(a => (
               <button

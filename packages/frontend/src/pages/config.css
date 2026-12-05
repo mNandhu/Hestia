@@ -17,7 +17,12 @@
 .config-errors { color: var(--fail-t); }
 .config-errors p { margin: 0; }
 .config-errors p + p { margin-top: 5px; }
-.config-form .config-driver-note { margin: 12px 0 0; }
+.config-driver-note { display: block; margin-top: 4px; }
+.config-field-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.config-edited { color: var(--change-t); font-size: 12px; font-weight: 600; }
+.config-form .field.edited :is(input, select, textarea):enabled {
+  background-color: color-mix(in srgb, var(--change) 10%, var(--surface));
+}
 
 .config-form .field textarea {
   width: 100%;
@@ -34,5 +39,5 @@
 .config-form .field textarea:disabled { background: var(--sunk); color: var(--ink-3); border-color: transparent; cursor: not-allowed; }
 .config-form .field.bad :is(select, textarea) { border-color: var(--fail); box-shadow: inset 0 0 0 1px var(--fail); }
 .config-form .field .err { overflow-wrap: anywhere; }
-.config-form .ffoot { flex-wrap: wrap; gap: 8px; }
-.config-actions { display: flex; gap: 6px; margin-left: auto; }
+.config-head .rev { flex-basis: 100%; color: var(--ink-3); font-size: 12.5px; }
+.config-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }

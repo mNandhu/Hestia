@@ -8,6 +8,7 @@ import { useHistory } from '../api/history'
 import { idleNow, useConnection, useNow, useServices, type LiveService } from '../api/live'
 import { useConfig, useMetrics } from '../api/queries'
 import { ACTIONS, ActionIcon, title, useControl } from '../components/control'
+import { CopyServiceUrl } from '../components/CopyServiceUrl'
 import { useKeys } from '../components/keys'
 import { Axis, Event, StateSprite, Strip, useServerStart } from '../components/pieces'
 import { stateSince } from '../lib/changes'
@@ -47,13 +48,15 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
   const now = useNow(1000)
   const since = useServerStart()
   const history = useHistory(s.id)
-  const raw = own(useConfig().data?.services, s.id)
+  const config = useConfig().data
+  const raw = own(config?.services, s.id)
   const metrics = own(useMetrics().data?.services, s.id)
   const startTimeout = setting(raw, 'start_timeout_s')
   const maxWaiting = setting(raw, 'max_waiting')
   const left = sleepsIn(s, now)
   const cooldown = cooldownNow(s, now)
   const isManaged = managed(s)
+  const stateReason = reason(s, { now, since: stateSince(s), startTimeout })
   const failedOp = history.ops.find(o => o.outcome === 'error')
   const starts = metrics ? metrics.wakes.count : history.ops.filter(o => o.kind === 'start').length
   const failed = metrics ? metrics.wakes.failed : history.ops.filter(o => o.kind === 'start' && o.outcome === 'error').length
@@ -75,39 +78,39 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
             <h1>{s.id}</h1>
             <div className="meta">
               <span className={`state ${tone(s)}`}>{stateLabel(s)}</span>
-              <span>{reason(s, { now, since: stateSince(s), startTimeout })}</span>
+              {stateReason && <span>{stateReason}</span>}
               <span className="mono">{s.upstream}</span>
-              <span className="tag">{s.driver}</span>
-              {isManaged && <span className="tag">ready: {s.readiness}</span>}
+              {isManaged && <>
+                <span className="tag">{s.driver}</span>
+                <span className="tag">ready: {s.readiness}</span>
+              </>}
             </div>
           </div>
           <div className="acts">
-            {isManaged ? (
+            <CopyServiceUrl id={s.id} port={config?.proxy_port} />
+            {isManaged &&
               ACTIONS.map(a => (
                 <button key={a} {...control.button(s, a, `btn notch${a === 'start' && can(s, 'start') ? ' ink' : ''}`)}>
                   <ActionIcon action={a} busy={control.running(s.id, a)} />
                   {title(a)}
                 </button>
-              ))
-            ) : (
-              <span className="tag">proxy only</span>
-            )}
+              ))}
           </div>
         </div>
-        <div className="dstrip">
+        {isManaged && <div className="dstrip">
           <div className="lbl">
             <span>Last 6 hours</span>
-            {!isManaged ? <span>Not managed: Hestia only forwards requests to it, so it has no wake or sleep history.</span> : <span className="legend" aria-hidden="true">
+            <span className="legend" aria-hidden="true">
               <span><i />awake</span>
               <span><i style={{ background: 'var(--change)' }} />waking</span>
               <span><i style={{ background: 'var(--fail)' }} />failed start</span>
               <span><i style={{ background: 'var(--cell)' }} />asleep</span>
               <span><i className="nohist" />no history</span>
-            </span>}
+            </span>
           </div>
           <Strip s={s} ops={history.ops} capped={history.capped} since={since} now={now} big />
           <Axis />
-        </div>
+        </div>}
       </section>
 
       {s.last_error && (
@@ -139,20 +142,18 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
         <div className="stat"><div className="k">Requests</div><div className="v">{metrics ? metrics.requests_total.toLocaleString('en') : '—'}</div></div>
       </div>
 
-      <div className="cols">
-        <section className="panel">
+      <div className={isManaged ? 'cols' : 'cols single'}>
+        {isManaged && <section className="panel">
           <div className="ch">
             <h2>Starts and stops</h2>
-            {isManaged && <span>{plural(starts, 'start')}{failed ? `, ${failed} failed` : ''}</span>}
+            <span>{plural(starts, 'start')}{failed ? `, ${failed} failed` : ''}</span>
           </div>
-          {!isManaged ? (
-            <p style={{ margin: 0, padding: '16px 20px', color: 'var(--ink-3)' }}>Hestia only proxies this service.</p>
-          ) : history.ops.length ? (
+          {history.ops.length ? (
             <ul className="events">{history.ops.map(o => <Event key={`${o.kind}:${o.started_at}`} o={o} now={now} />)}</ul>
           ) : (
             <p style={{ margin: 0, padding: '16px 20px', color: 'var(--ink-3)' }}>No starts or stops since Hestia started.</p>
           )}
-        </section>
+        </section>}
         <section className="panel">
           <div className="ch">
             <h2>Settings</h2>

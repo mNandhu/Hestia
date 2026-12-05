@@ -120,6 +120,10 @@
             "title": "Edit Level",
             "type": "string"
           },
+          "proxy_port": {
+            "title": "Proxy Port",
+            "type": "integer"
+          },
           "revision": {
             "description": "Revision of the config file on disk.",
             "title": "Revision",
@@ -164,6 +168,7 @@
           "revision",
           "running_revision",
           "edit_level",
+          "proxy_port",
           "tiers",
           "services"
         ],

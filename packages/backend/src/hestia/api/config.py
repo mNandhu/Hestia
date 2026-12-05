@@ -65,6 +65,7 @@ class ConfigView(BaseModel):
         description="Revision loaded by the gateway, or null if it did not load a file."
     )
     edit_level: EditLevel
+    proxy_port: int
     tiers: dict[str, EditTier] = Field(description="Edit tier for each service field.")
     services: dict[str, dict[str, Any]] = Field(
         description="Service definitions as written on disk, with environment variable values omitted."
@@ -87,6 +88,7 @@ def _view(rt: Runtime, f: ConfigFile, response: Response) -> ConfigView:
         revision=f.revision,
         running_revision=rt.registry.revision,
         edit_level=rt.settings.config_edits,
+        proxy_port=rt.proxy_port or rt.settings.port,
         tiers=FIELD_TIERS,
         services=config_store.disk_view(f.services),
     )

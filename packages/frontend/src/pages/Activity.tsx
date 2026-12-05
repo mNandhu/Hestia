@@ -30,7 +30,7 @@ export default function Activity() {
     )
   if (!ops.length)
     return (
-      <EmptyState>
+      <EmptyState speech="All quiet so far.">
         <h2>Nothing has woken up yet</h2>
         <p>Starts and stops show up here as they happen. Hestia keeps the last 50 per service until it restarts.</p>
       </EmptyState>

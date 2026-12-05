@@ -180,6 +180,8 @@ async def serve_listeners(
     if proxy_task.done():
         await proxy_task
         return
+    bound_socket = proxy_srv.servers[0].sockets[0]
+    app.state.runtime.proxy_port = bound_socket.getsockname()[1]
     admin_task = asyncio.create_task(admin_srv.serve())
     await asyncio.wait([proxy_task, admin_task], return_when=asyncio.FIRST_COMPLETED)
     events.close()

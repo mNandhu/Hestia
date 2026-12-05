@@ -11,10 +11,27 @@ test('saving one field changes exactly one line and preserves YAML comments', as
   const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
   await expect(idle).toHaveValue('300')
   await idle.fill('450')
-  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(idle).toHaveAccessibleDescription(/Edited/)
+  await idle.fill('300')
+  await expect(idle).not.toHaveAccessibleDescription(/Edited/)
+  await idle.fill('450')
+  const save = page.getByRole('button', { name: 'Save changes' })
+  await expect(save).toBeInViewport()
+  await save.click()
   await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await expect(idle).not.toHaveAccessibleDescription(/Edited/)
 
   expect(await readFile(hestia.configPath, 'utf8')).toBe(before.replace('idle_timeout_s: 300', 'idle_timeout_s: 450'))
+})
+
+test('explains why lifecycle fields are disabled for a proxy-only service', async ({ page, signIn }) => {
+  await signIn('/config/passthrough')
+  const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
+  await expect(idle).toBeDisabled()
+  await expect(idle).toHaveAccessibleDescription(/Sleep and lifecycle limits require the command driver/)
+  await page.getByLabel('Driver', { exact: true }).selectOption('command')
+  await expect(idle).toBeEnabled()
+  await expect(idle).not.toHaveAccessibleDescription(/require the command driver/)
 })
 
 test('a competing API write causes HTTP 412 and the changed-on-disk banner', async ({ page, signIn, hestia, request }) => {

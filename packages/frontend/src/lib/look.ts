@@ -36,7 +36,7 @@ export type ReasonCtx = {
 }
 
 /** The line under the state label: "Serving 2", "Idle 4m", "Wakes on the next request", ... */
-export function reason(s: LiveService, { now, since, startTimeout }: ReasonCtx): string {
+export function reason(s: LiveService, { now, since, startTimeout }: ReasonCtx): string | null {
   switch (s.state) {
     case 'ready':
       if (s.ready_assumed) return '*No readiness check, so assumed awake'
@@ -52,7 +52,7 @@ export function reason(s: LiveService, { now, since, startTimeout }: ReasonCtx):
     case 'unknown':
       return s.problems[0]?.message ?? s.last_observation?.detail ?? "Can't read its state"
     default:
-      return 'Proxied only'
+      return null
   }
 }
 

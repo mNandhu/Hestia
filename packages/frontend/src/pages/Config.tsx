@@ -298,7 +298,16 @@ function Editor({ selected, config, query, issues, setIssues }: {
         <form className="panel config-form" noValidate ref={form} onSubmit={event => void save(event)}>
           <header className="sec config-head">
             <h2>{selected ?? 'Add service'}</h2>
-            {selected && canRoute && !missing && <button type="button" className="btn quiet" disabled={!canRemove} onClick={() => void remove()}><Icon name="trash" /> Remove service</button>}
+            <div className="config-actions">
+              {selected && canRoute && !missing && <button type="button" className="btn quiet" disabled={!canRemove} onClick={() => void remove()}><Icon name="trash" /> Remove service</button>}
+              <button type="button" className="btn quiet" disabled={!dirty || pending} onClick={() => void discard()}>Discard</button>
+              <button type="submit" className="btn ink notch" disabled={!canSave}>{mutation.isPending ? 'Saving…' : 'Save changes'}</button>
+            </div>
+            {running && running !== base.revision && (
+              <span className="rev" title="The status line shows the running revision">
+                Form revision <span className="mono">{base.revision.slice(0, 8)}</span>, running <span className="mono">{running.slice(0, 8)}</span>
+              </span>
+            )}
           </header>
           {(missing || message || currentIssues.service.length > 0) && (
             <div className="sec config-errors" role="alert">
@@ -311,17 +320,6 @@ function Editor({ selected, config, query, issues, setIssues }: {
             <ConfigFields config={config} base={definition} edits={edits} id={id} setId={selected === undefined ? changeId : undefined}
               errors={{ ...currentIssues.fields, ...localErrors }} disabled={pending || missing || (!selected && !canRoute)} change={change} />
           )}
-          <div className="ffoot">
-            {running && running !== base.revision ? (
-              <span className="rev" title="The status line shows the running revision">
-                Form revision <span className="mono">{base.revision.slice(0, 8)}</span>, running <span className="mono">{running.slice(0, 8)}</span>
-              </span>
-            ) : <span />}
-            <div className="config-actions">
-              <button type="button" className="btn quiet" disabled={!dirty || pending} onClick={() => void discard()}>Discard</button>
-              <button className="btn ink notch" disabled={!canSave}>{mutation.isPending ? 'Saving…' : 'Save changes'}</button>
-            </div>
-          </div>
         </form>
       </div>
     </>

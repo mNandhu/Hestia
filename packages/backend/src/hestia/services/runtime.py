@@ -110,6 +110,8 @@ def _operating(inst: ServiceInstance) -> bool:
 class Runtime:
     settings: Settings
     registry: Registry
+    # Actual listen port when launched by the CLI, including an ephemeral bind.
+    proxy_port: int | None = field(default=None, init=False)
     # Set in the app lifespan (`open`); None / empty outside it.
     client: httpx.AsyncClient | None = None
     runner: CommandRunner | None = None

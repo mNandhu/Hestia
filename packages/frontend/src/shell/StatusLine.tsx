@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useConfigRevision, useConnection, useNow, useServices } from '../api/live'
 import { useConfig, useMetrics } from '../api/queries'
-import { usePeek, useHerElsewhere } from '../pixel/Peek'
+import { SpeechBubble, useHestiaHover, usePeek, useHerElsewhere } from '../pixel/Peek'
 import { Loader, Sprite } from '../pixel/sprites'
 import type { Mood } from '../pixel/hestia'
 import { useBooted } from './boot'
@@ -61,7 +61,7 @@ function StatusHer() {
   }, [booted, want, mood])
 
   usePeek(back, front, hidden ? null : (mood?.m ?? null), 2)
-  const over = useHover(back, !!mood && !hidden)
+  const over = useHestiaHover(back, !!mood && !hidden)
 
   return (
     <>
@@ -79,49 +79,8 @@ function Bubble() {
   const now = useNow(1000)
   const said = herSays(services, conn, now)
   return (
-    <div className="bubble" role="status">
-      <p>{said.map((t, i) => (i % 2 ? <b key={i}>{t}</b> : t))}</p>
-      <svg width="12" height="12" viewBox="0 0 6 6" shapeRendering="crispEdges" aria-hidden="true">
-        <path fill="var(--surface)" d="M1 0h4v1H4v1H3v1H2v1H1z" />
-        <path fill="var(--ink)" d="M0 0h1v5H0zM1 5h1v1H1zM5 0h1v1H5zM4 1h1v1H4zM3 2h1v1H3zM2 3h1v1H2zM1 4h1v1H1z" />
-      </svg>
-    </div>
+    <SpeechBubble className="status-bubble">
+      {said.map((t, i) => (i % 2 ? <b key={i}>{t}</b> : t))}
+    </SpeechBubble>
   )
-}
-
-// Hover is worked out from the pointer position over her head and shoulders: her layers stay
-// click-through, so she never takes clicks from the page, and swapping frames can't strand the bubble.
-// The last pointer position is kept across hides, so the answer is re-checked whenever she comes back.
-const pointer: { x: number | null; y: number } = { x: null, y: 0 }
-
-function useHover(el: RefObject<HTMLElement | null>, enabled: boolean) {
-  const [over, setOver] = useState(false)
-  useEffect(() => {
-    if (!enabled) return
-    const check = () => {
-      const r = el.current?.getBoundingClientRect()
-      const { x, y } = pointer
-      setOver(!!r && r.width > 0 && x != null && x >= r.left + 2 && x <= r.right - 2 && y >= r.top + 20 && y <= r.bottom - 6)
-    }
-    const move = (e: PointerEvent) => {
-      pointer.x = e.pointerType === 'mouse' ? e.clientX : null
-      pointer.y = e.clientY
-      check()
-    }
-    const leave = () => {
-      pointer.x = null
-      check()
-    }
-    const frame = requestAnimationFrame(check) // she just (re)appeared: where is the pointer now?
-    addEventListener('pointermove', move, { passive: true })
-    addEventListener('resize', check)
-    document.documentElement.addEventListener('pointerleave', leave)
-    return () => {
-      cancelAnimationFrame(frame)
-      removeEventListener('pointermove', move)
-      removeEventListener('resize', check)
-      document.documentElement.removeEventListener('pointerleave', leave)
-    }
-  }, [el, enabled])
-  return enabled && over
 }

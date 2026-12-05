@@ -102,14 +102,18 @@ body.stale .stale-note { display: flex; }
 .her { position: fixed; left: 8px; bottom: 22px; z-index: 4; line-height: 0; pointer-events: none; }
 .her.front { z-index: 6; }
 /* her speech bubble: a pixel box with a stepped tail down to her head */
-.bubble { position: fixed; left: 34px; bottom: 80px; z-index: 7; max-width: 340px; pointer-events: none; }
+.bubble { max-width: 340px; pointer-events: none; }
+.status-bubble { position: fixed; left: 34px; bottom: 80px; z-index: 7; }
 .bubble p { margin: 0; padding: 9px 12px 10px; background: var(--surface); color: var(--ink); font-size: 13px; line-height: 1.45;
   box-shadow: inset 0 0 0 2px var(--ink); clip-path: polygon(0 2px, 2px 2px, 2px 0, calc(100% - 2px) 0, calc(100% - 2px) 2px, 100% 2px, 100% calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), calc(100% - 2px) 100%, 2px 100%, 2px calc(100% - 2px), 0 calc(100% - 2px)); }
 .bubble p b { font-weight: 600; }
 .bubble svg { position: absolute; left: 8px; top: calc(100% - 2px); }
-.empty-wrap { position: relative; margin-top: 46px; }
+.empty-wrap { --peek-right: 14%; position: relative; margin-top: 46px; }
+.empty-wrap.with-bubble { margin-top: 68px; }
+.empty-bubble { position: absolute; right: calc(var(--peek-right) + 16px); bottom: calc(100% + 48px); z-index: 3; }
+.empty-bubble svg { left: auto; right: 8px; transform: scaleX(-1); }
 .empty-wrap .panel { position: relative; z-index: 1; }
-.empty-wrap .pk { position: absolute; right: 14%; z-index: 0; line-height: 0; pointer-events: none; }
+.empty-wrap .pk { position: absolute; right: var(--peek-right); z-index: 0; line-height: 0; pointer-events: none; }
 .empty-wrap .pk.front { z-index: 2; }
 .empty { padding: 56px 24px 60px; display: grid; justify-items: center; gap: 6px; text-align: center; }
 .empty h2 { margin: 0; font-size: 16px; font-weight: 600; }
@@ -231,7 +235,7 @@ td.num.warn { color: var(--change-t); }
 .dhead { padding: 24px; display: grid; grid-template-columns: auto 1fr auto; gap: 20px; align-items: center; }
 .dhead h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.02em; }
 .dhead .meta { display: flex; gap: 16px; flex-wrap: wrap; color: var(--ink-2); margin-top: 4px; align-items: center; }
-.dhead .acts { display: flex; gap: 6px; }
+.dhead .acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag { font: 12px var(--mono); color: var(--ink-2); background: var(--sunk); padding: 2px 7px; }
 .dstrip { padding: 0 24px 22px; }
 .dstrip .lbl { display: flex; justify-content: space-between; color: var(--ink-2); font-size: 12.5px; margin-bottom: 8px; }
@@ -252,6 +256,7 @@ td.num.warn { color: var(--change-t); }
 .stat .v small { font: 400 13px var(--font); color: var(--ink-3); }
 
 .cols { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; margin-top: 12px; align-items: start; }
+.cols.single { grid-template-columns: 1fr; }
 .ch { display: flex; align-items: center; justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--line); }
 .ch h2 { margin: 0; font-size: 14px; font-weight: 600; }
 .ch span { color: var(--ink-3); font-size: 12.5px; }
@@ -291,8 +296,6 @@ td.num.warn { color: var(--change-t); }
 .field .err { color: var(--fail-t); font-size: 12.5px; }
 .field input:disabled, .field select:disabled { background: var(--sunk); color: var(--ink-3); border-color: transparent; cursor: not-allowed; }
 .lock { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: var(--ink-2); background: var(--sunk); padding: 1px 8px; }
-.ffoot { display: flex; align-items: center; justify-content: space-between; padding: 14px 24px; }
-.ffoot .rev { color: var(--ink-3); font-size: 12.5px; }
 
 /* ---------------- login + boot ---------------- */
 .center { min-height: 100vh; display: grid; place-items: center; padding: 24px; }

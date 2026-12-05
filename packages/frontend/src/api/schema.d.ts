@@ -346,6 +346,8 @@ export interface components {
              * @enum {string}
              */
             edit_level: "off" | "tuning" | "routing" | "exec";
+            /** Proxy Port */
+            proxy_port: number;
             /**
              * Revision
              * @description Revision of the config file on disk.
