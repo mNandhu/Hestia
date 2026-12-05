@@ -1,0 +1,934 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hestia</title>
+<link rel="icon" id="favicon">
+<!-- Prototype: fonts from Google Fonts. The real app self-hosts them (all OFL). -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Identity: ink on white, drawn in pixels; the neutrals are cool to sit with Hestia herself (her dress
+   shading), the wordmark is her hair navy. No brand hue: colour only ever means state. Night is charcoal,
+   not navy. Small text (ink-3, state colours as text) clears 4.5:1. */
+:root {
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --sunk: #ebedf1;
+  --ink: #17181d;
+  --ink-2: #515562;
+  --ink-3: #666a79;
+  --line: #e0e2e7;
+  --line-2: #cdd0d8;
+  --on-ink: #ffffff;
+
+  --awake: #18a058;
+  --change: #bc7600;
+  --fail: #d4372c;
+  --sleep: #7d818d;
+  /* state colours as small text; asleep strip cells; idle input borders; the asleep slot in the fleet bar */
+  --awake-t: #127a45; --change-t: #9a5b00; --fail-t: #c42d24;
+  --cell: var(--line-2); --field: #858995; --pb-sleep: var(--sleep); --pb-sleep-t: #ffffff;
+  /* the wordmark: letters, and its dither shadow (opaque) */
+  --wm-ink: #1a1c2e; --wm-shadow: #a4a7b7; --wm-shadow-op: 1;
+
+  --font: "IBM Plex Sans", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+[data-theme="night"] {
+  --bg: #121316; --surface: #1a1b1e; --sunk: #222428; --ink: #ecedf0; --ink-2: #aeb0ba; --ink-3: #8d909c;
+  --line: #2a2c31; --line-2: #3a3d44; --on-ink: #121316;
+  --awake: #3ccf7d; --change: #f0a92a; --fail: #f2615a; --sleep: #838794;
+  --awake-t: var(--awake); --change-t: var(--change); --fail-t: var(--fail);
+  --field: #6c707b; --pb-sleep-t: #121316;
+  --wm-ink: #ecedf0; --wm-shadow: #535762;
+  --rim: #566aa8; /* Hestia: the outline on the outer side of her hair takes her hair's highlight, so the navy tails keep their shape */
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); }
+body { font: 400 14px/1.5 var(--font); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; min-height: 100vh; }
+button, input, select { font: inherit; color: inherit; }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.mono { font-family: var(--mono); font-size: .9em; }
+[hidden] { display: none !important; }
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: square; flex: none; }
+svg.sprite { shape-rendering: crispEdges; flex: none; display: block; }
+
+/* pixel-notched corners: the one shape rule, on buttons, badges and the wordmark plate */
+.notch { clip-path: polygon(0 var(--n), var(--n) var(--n), var(--n) 0, calc(100% - var(--n)) 0, calc(100% - var(--n)) var(--n), 100% var(--n), 100% calc(100% - var(--n)), calc(100% - var(--n)) calc(100% - var(--n)), calc(100% - var(--n)) 100%, var(--n) 100%, var(--n) calc(100% - var(--n)), 0 calc(100% - var(--n))); --n: 3px; }
+
+.wordmark { display: inline-flex; color: var(--ink); line-height: 0; }
+
+
+/* ---------------- top bar ---------------- */
+.top { background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+.top-in { max-width: 1320px; margin: 0 auto; height: 60px; padding: 0 32px; display: flex; align-items: center; gap: 36px; }
+.top .wordmark { text-decoration: none; }
+.tabs { display: flex; gap: 4px; height: 100%; }
+.tabs a { display: flex; align-items: center; padding: 0 12px; color: var(--ink-2); text-decoration: none; font-weight: 500; position: relative; }
+.tabs a:hover { color: var(--ink); }
+.tabs a[aria-current="page"] { color: var(--ink); }
+.tabs a[aria-current="page"]::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 5px; height: 3px; background: var(--ink); }
+.top .right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.live { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; margin-right: 8px; }
+.search { display: flex; align-items: center; gap: 8px; height: 34px; width: 230px; padding: 0 10px; background: var(--bg); border: 1px solid var(--line); color: var(--ink-3); }
+.search input { border: 0; outline: 0; background: none; width: 100%; color: var(--ink); }
+.search kbd { font: 500 11px var(--mono); border: 1px solid var(--line-2); padding: 0 5px; color: var(--ink-3); }
+
+main { max-width: 1320px; margin: 0 auto; padding: 28px 32px 88px; position: relative; }
+
+/* status bar under the top bar: one block per service, coloured by state; hover shows names */
+.pulse { position: absolute; left: 0; right: 0; top: 100%; display: flex; gap: 2px; height: 5px; background: var(--surface); transition: height .12s steps(2); }
+.pulse:hover, .pulse:focus-within { height: 20px; }
+.pb { flex: 1; min-width: 6px; display: flex; align-items: center; padding: 0 6px; overflow: hidden; text-decoration: none; font: 500 11px var(--mono); white-space: nowrap; color: #fff; }
+.pb span { opacity: 0; transition: opacity .1s; }
+.pulse:hover .pb span, .pulse:focus-within .pb span { opacity: .95; }
+.pb.t-awake { background: var(--awake); }
+.pb.t-change { background: var(--change); animation: blink 1s steps(1) infinite; }
+.pb.t-fail { background: var(--fail); }
+.pb.t-sleep { background: var(--pb-sleep); color: var(--pb-sleep-t); }
+.pb.t-unknown { background: repeating-conic-gradient(var(--ink-3) 0 25%, transparent 0 50%) 0 0 / 4px 4px; color: var(--ink); }
+.pb.t-always { background: var(--ink); color: var(--on-ink); }
+@keyframes blink { 50% { opacity: .55; } }
+
+/* keyboard selection: pixel corner brackets, like a game menu cursor */
+tbody tr.sel { background:
+  linear-gradient(var(--ink) 0 0) left 3px top 3px / 10px 3px no-repeat, linear-gradient(var(--ink) 0 0) left 3px top 3px / 3px 10px no-repeat,
+  linear-gradient(var(--ink) 0 0) right 3px top 3px / 10px 3px no-repeat, linear-gradient(var(--ink) 0 0) right 3px top 3px / 3px 10px no-repeat,
+  linear-gradient(var(--ink) 0 0) left 3px bottom 3px / 10px 3px no-repeat, linear-gradient(var(--ink) 0 0) left 3px bottom 3px / 3px 10px no-repeat,
+  linear-gradient(var(--ink) 0 0) right 3px bottom 3px / 10px 3px no-repeat, linear-gradient(var(--ink) 0 0) right 3px bottom 3px / 3px 10px no-repeat; }
+body.mouse tbody tr.sel { background: none; }
+
+/* stale data: when the live connection drops, everything below the header dithers out */
+body.stale main { filter: saturate(.25); }
+body.stale main::after { content: ""; position: absolute; inset: 0; z-index: 3; cursor: progress;
+  background: conic-gradient(at 1px 1px, transparent 75%, var(--bg) 0) 0 0 / 2px 2px; } /* a 25% dither: one pixel in four */
+body.stale .pulse { filter: saturate(.25); }
+.stale-note { position: fixed; top: 76px; left: 50%; transform: translateX(-50%); z-index: 6; display: none; align-items: center; gap: 10px;
+  background: var(--ink); color: var(--on-ink); padding: 8px 14px; font-size: 13px; }
+body.stale .stale-note { display: flex; }
+
+/* dialog: a pixel text box */
+.dlg-back { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 24px;
+  background: repeating-conic-gradient(rgba(0,0,0,.2) 0 25%, transparent 0 50%) 0 0 / 4px 4px; }
+.dlg { width: min(480px, 100%); background: var(--surface); padding: 24px 26px 20px; position: relative;
+  box-shadow: inset 0 0 0 3px var(--ink), inset 0 0 0 6px var(--surface), inset 0 0 0 7px var(--line-2);
+  clip-path: polygon(0 6px, 3px 6px, 3px 3px, 6px 3px, 6px 0, calc(100% - 6px) 0, calc(100% - 6px) 3px, calc(100% - 3px) 3px, calc(100% - 3px) 6px, 100% 6px, 100% calc(100% - 6px), calc(100% - 3px) calc(100% - 6px), calc(100% - 3px) calc(100% - 3px), calc(100% - 6px) calc(100% - 3px), calc(100% - 6px) 100%, 6px 100%, 6px calc(100% - 3px), 3px calc(100% - 3px), 3px calc(100% - 6px), 0 calc(100% - 6px)); }
+.dlg-text { margin: 0 0 20px; font-size: 15px; line-height: 1.55; min-height: 3.1em; }
+.dlg-text b { font-weight: 600; }
+.dlg-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.dlg-more { position: absolute; right: 18px; bottom: 14px; width: 8px; height: 6px; background: var(--ink); clip-path: polygon(0 0, 100% 0, 50% 100%); animation: blink .8s steps(1) infinite; }
+
+/* wake / sleep transitions, played once when the state changes */
+.sp { display: inline-flex; flex: none; }
+.fx-wake svg { animation: fx-rise .8s steps(4) var(--t, 0s) both; }
+.fx-wake .ray { animation: fx-flash .8s steps(2) var(--t, 0s) both !important; }
+.fx-sleep svg { animation: fx-settle .8s steps(4) var(--t, 0s) both; }
+@keyframes fx-rise { from { transform: translateY(6px) scale(.4); opacity: .2; } }
+@keyframes fx-settle { from { transform: translateY(-6px) rotate(-30deg); opacity: .2; } }
+@keyframes fx-flash { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+.strip i.stamp { animation: fx-stamp .6s steps(3) var(--t, 0s) both; transform-origin: bottom; }
+@keyframes fx-stamp { from { transform: scaleY(0); } }
+
+/* retro status line */
+.statusline { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; height: 28px; background: var(--surface); border-top: 1px solid var(--line);
+  display: flex; align-items: center; gap: 22px; padding: 0 16px 0 84px; font: 12px var(--mono); color: var(--ink-3); white-space: nowrap; overflow: hidden; }
+.statusline b { color: var(--ink); font-weight: 500; }
+.statusline .conn { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-2); }
+.statusline .keys { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.statusline kbd { font: 500 11px var(--mono); border: 1px solid var(--line-2); padding: 0 5px; color: var(--ink-2); background: var(--bg); }
+.statusline .keys span { margin-right: 8px; }
+
+/* Hestia peeking: her head and shoulders behind an edge, her hands in front of it, curled over.
+   In the status line (her mood follows the fleet) and over empty-state panels (curious). Never two at once. */
+.her { position: fixed; left: 8px; bottom: 22px; z-index: 4; line-height: 0; pointer-events: none; }
+.her.front { z-index: 6; }
+/* her speech bubble: a pixel box with a stepped tail down to her head */
+.bubble { position: fixed; left: 34px; bottom: 80px; z-index: 7; max-width: 340px; pointer-events: none; }
+.bubble p { margin: 0; padding: 9px 12px 10px; background: var(--surface); color: var(--ink); font-size: 13px; line-height: 1.45;
+  box-shadow: inset 0 0 0 2px var(--ink); clip-path: polygon(0 2px, 2px 2px, 2px 0, calc(100% - 2px) 0, calc(100% - 2px) 2px, 100% 2px, 100% calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), calc(100% - 2px) 100%, 2px 100%, 2px calc(100% - 2px), 0 calc(100% - 2px)); }
+.bubble p b { font-weight: 600; }
+.bubble svg { position: absolute; left: 8px; top: calc(100% - 2px); }
+.empty-wrap { position: relative; margin-top: 46px; }
+.empty-wrap .panel { position: relative; z-index: 1; }
+.empty-wrap .pk { position: absolute; right: 14%; z-index: 0; line-height: 0; pointer-events: none; }
+.empty-wrap .pk.front { z-index: 2; }
+.empty { padding: 56px 24px 60px; display: grid; justify-items: center; gap: 6px; text-align: center; }
+.empty h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.empty p { margin: 0; color: var(--ink-2); max-width: 44ch; }
+.empty .btn { margin-top: 14px; }
+
+/* activity */
+.lanes { padding: 18px 20px 16px; }
+.lane { display: grid; grid-template-columns: 22px 130px 1fr; align-items: center; gap: 10px; height: 30px; }
+.lane b { font-weight: 500; }
+.lane .strip { height: 16px; gap: 2px; }
+.lane .strip i { flex: 1; width: auto; }
+.lanes .axis { margin-left: 162px; }
+.events .who { font-weight: 600; }
+
+/* login sky: faint pixel stars and a dithered horizon */
+.login-sky { position: fixed; inset: 0; pointer-events: none; z-index: 0; }
+.login-sky svg { position: absolute; opacity: .35; }
+.login-sky::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 72px;
+  background: linear-gradient(var(--line-2) 0 0) bottom / 100% 48px no-repeat,
+    repeating-conic-gradient(var(--line-2) 0 25%, transparent 0 50%) 0 0 / 6px 6px; opacity: .8; }
+.center { position: relative; } .login { position: relative; z-index: 1; }
+
+/* ---------------- controls ---------------- */
+.btn { height: 34px; padding: 0 14px; display: inline-flex; align-items: center; gap: 8px; border: 0; cursor: pointer; font-weight: 500; white-space: nowrap; background: var(--sunk); color: var(--ink); }
+.btn:hover:not(:disabled) { background: var(--line-2); }
+.btn.ink { background: var(--ink); color: var(--on-ink); }
+.btn.ink:hover:not(:disabled) { background: var(--ink-2); }
+.btn.quiet { background: none; color: var(--ink-2); }
+.btn.quiet:hover { color: var(--ink); background: var(--sunk); }
+.btn:disabled { opacity: .35; cursor: not-allowed; }
+.icon-btn { width: 30px; height: 30px; display: inline-grid; place-items: center; border: 0; background: none; color: var(--ink-2); cursor: pointer; }
+.icon-btn:hover:not(:disabled) { background: var(--sunk); color: var(--ink); }
+.icon-btn:disabled { opacity: .2; cursor: default; }
+
+.state { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; white-space: nowrap; }
+.state.awake { color: var(--awake-t); } .state.change { color: var(--change-t); } .state.fail { color: var(--fail-t); }
+.state.sleep { color: var(--ink-2); } .state.unknown { color: var(--ink-2); } .state.always { color: var(--ink); }
+.note { display: block; color: var(--ink-3); font-size: 12.5px; margin-top: 2px; }
+
+.panel { background: var(--surface); border: 1px solid var(--line); }
+/* notched corners on every surface: same rule as buttons */
+.panel, .alert, .filters, .search, .banner, .field input, .field select, .tag, .lock { clip-path: polygon(0 var(--n), var(--n) var(--n), var(--n) 0, calc(100% - var(--n)) 0, calc(100% - var(--n)) var(--n), 100% var(--n), 100% calc(100% - var(--n)), calc(100% - var(--n)) calc(100% - var(--n)), calc(100% - var(--n)) 100%, var(--n) 100%, var(--n) calc(100% - var(--n)), 0 calc(100% - var(--n))); --n: 2px; }
+.field input:focus { clip-path: none; }
+
+/* pixel loader (3x3), the starting/stopping indicator and the app loader */
+.loader { display: inline-grid; grid-template-columns: repeat(3, var(--c, 3px)); grid-auto-rows: var(--c, 3px); gap: 1px; flex: none; }
+.loader i { background: currentColor; opacity: .22; animation: px .9s infinite steps(1); }
+@keyframes px { 0%, 100% { opacity: .22; } 10%, 34% { opacity: 1; } }
+.loader i:nth-child(1) { animation-delay: 0s } .loader i:nth-child(2) { animation-delay: .1s } .loader i:nth-child(3) { animation-delay: .2s }
+.loader i:nth-child(6) { animation-delay: .3s } .loader i:nth-child(9) { animation-delay: .4s } .loader i:nth-child(8) { animation-delay: .5s }
+.loader i:nth-child(7) { animation-delay: .6s } .loader i:nth-child(4) { animation-delay: .7s } .loader i:nth-child(5) { animation: none; opacity: .5 }
+.loader.rev { transform: scaleX(-1); }
+
+/* sun rays flicker only while requests are in flight */
+.sprite .ray { opacity: .35; }
+.sprite.busy .ray { animation: ray 1.2s infinite steps(1); }
+.sprite.busy .ray:nth-of-type(2n) { animation-delay: .6s; }
+@keyframes ray { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+
+/* ---------------- services ---------------- */
+.head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.head h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
+.head .sum { color: var(--ink-2); margin: 4px 0 0; }
+.filters { display: flex; gap: 2px; background: var(--sunk); padding: 3px; }
+.filter { height: 30px; padding: 0 12px; display: inline-flex; align-items: center; gap: 7px; border: 0; background: none; color: var(--ink-2); cursor: pointer; font-weight: 500; }
+.filter:hover { color: var(--ink); }
+.filter[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+.filter b { font-weight: 500; color: var(--ink-3); }
+
+table { width: 100%; border-collapse: collapse; }
+thead th { text-align: left; font-weight: 500; font-size: 12.5px; color: var(--ink-3); padding: 10px 16px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+tbody td { padding: 0 16px; height: 62px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr { cursor: pointer; }
+tbody tr:hover td { background: color-mix(in srgb, var(--sunk) 45%, transparent); }
+.svc { display: flex; align-items: center; gap: 14px; }
+.svc > :first-child { flex: none; }
+.svc b { font-weight: 600; font-size: 14.5px; display: block; }
+.svc span { color: var(--ink-3); font: 12px var(--mono); }
+.muted { color: var(--ink-3); }
+th.num, td.num { text-align: right; width: 84px; }
+td.num { font-weight: 600; font-size: 15px; }
+td.num.zero { color: var(--line-2); }
+td.num.warn { color: var(--change-t); }
+
+/* the 6-hour strip: one block per 10 minutes */
+.strip { display: flex; gap: 1px; align-items: stretch; height: 18px; }
+.strip i { width: 4px; background: var(--cell); }
+.strip i.on { background: var(--ink); }
+.strip i.wake { background: var(--change); }
+.strip i.bad { background: var(--fail); }
+/* before the history starts (it's in memory: lost on restart, capped per service): hatched, not asleep */
+.strip i.none, .legend i.nohist { background: repeating-linear-gradient(135deg, var(--line-2) 0 1px, transparent 1px 3px); }
+.strip.big { height: 34px; gap: 2px; }
+.strip.big i { flex: 1; width: auto; }
+.axis { display: flex; justify-content: space-between; color: var(--ink-3); font-size: 12px; margin-top: 6px; }
+
+/* idle countdown: one segment per minute left, in pixels */
+.segs { display: flex; gap: 2px; margin-top: 6px; }
+.segs i { width: 6px; height: 6px; background: var(--cell); }
+.segs i.on { background: var(--ink); }
+.segs.low i.on { background: var(--change); }
+.row-actions { display: flex; justify-content: flex-end; gap: 2px; }
+
+/* ---------------- detail ---------------- */
+.back { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); text-decoration: none; margin-bottom: 14px; }
+.back:hover { color: var(--ink); }
+.dhead { padding: 24px; display: grid; grid-template-columns: auto 1fr auto; gap: 20px; align-items: center; }
+.dhead h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.02em; }
+.dhead .meta { display: flex; gap: 16px; flex-wrap: wrap; color: var(--ink-2); margin-top: 4px; align-items: center; }
+.dhead .acts { display: flex; gap: 6px; }
+.tag { font: 12px var(--mono); color: var(--ink-2); background: var(--sunk); padding: 2px 7px; }
+.dstrip { padding: 0 24px 22px; }
+.dstrip .lbl { display: flex; justify-content: space-between; color: var(--ink-2); font-size: 12.5px; margin-bottom: 8px; }
+.legend { display: flex; gap: 14px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 8px; height: 8px; display: inline-block; background: var(--ink); }
+
+.alert { margin-top: 12px; padding: 14px 16px; display: flex; gap: 12px; border: 1px solid var(--line); border-left: 3px solid var(--fail); background: var(--surface); }
+.alert.grey { border-left-color: var(--ink-3); }
+.alert b { font-weight: 600; }
+.alert p { margin: 2px 0 0; color: var(--ink-2); }
+
+.stats { display: grid; grid-template-columns: repeat(5, 1fr); margin-top: 12px; }
+.stat { padding: 16px 20px; border-right: 1px solid var(--line); }
+.stat:last-child { border-right: 0; }
+.stat .k { color: var(--ink-3); font-size: 12.5px; }
+.stat .v { font-size: 26px; font-weight: 600; letter-spacing: -.02em; margin-top: 2px; }
+.stat .v small { font: 400 13px var(--font); color: var(--ink-3); }
+
+.cols { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; margin-top: 12px; align-items: start; }
+.ch { display: flex; align-items: center; justify-content: space-between; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+.ch h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.ch span { color: var(--ink-3); font-size: 12.5px; }
+.events { list-style: none; margin: 0; padding: 6px 0; }
+.events li { display: grid; grid-template-columns: 22px 1fr auto; gap: 12px; align-items: center; padding: 9px 20px; }
+.events .why { color: var(--ink-3); font-size: 12.5px; }
+.events .when { color: var(--ink-3); font-size: 12.5px; }
+.kv { display: grid; grid-template-columns: auto 1fr; margin: 0; padding: 4px 20px 8px; }
+.kv dt, .kv dd { margin: 0; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.kv dt { color: var(--ink-3); padding-right: 16px; }
+.kv dd { text-align: right; }
+.kv > :nth-last-child(-n+2) { border-bottom: 0; }
+.hrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); color: var(--ink-2); }
+
+/* ---------------- config ---------------- */
+.config { display: grid; grid-template-columns: 220px 1fr; gap: 12px; align-items: start; }
+.pick { padding: 6px 0; }
+.pick button { width: 100%; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 14px; border: 0; background: none; color: var(--ink-2); cursor: pointer; text-align: left; }
+.pick button:hover { color: var(--ink); background: var(--sunk); }
+.pick button[aria-current="true"] { color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 0 var(--ink); }
+.pick .err { margin-left: auto; color: var(--fail-t); font-size: 12px; font-weight: 500; }
+.banner { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 16px; background: var(--ink); color: var(--on-ink); margin-bottom: 12px; }
+.banner p { margin: 0; flex: 1; }
+.banner .btn { background: var(--on-ink); color: var(--ink); height: 30px; }
+.sec { padding: 20px 24px; border-bottom: 1px solid var(--line); }
+.sec h2 { margin: 0; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+.sec .desc { margin: 2px 0 16px; color: var(--ink-3); font-size: 13px; }
+.fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.field { display: grid; gap: 5px; align-content: start; }
+.field.s2 { grid-column: span 2; } .field.s3 { grid-column: 1 / -1; }
+.field label { font-size: 13px; font-weight: 500; }
+.field input, .field select { height: 34px; padding: 0 10px; border: 1px solid var(--field); background: var(--surface); outline: 0; width: 100%; }
+.field input:focus, .field select:focus { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.field input.mono { font: 13px var(--mono); }
+.field .hint { color: var(--ink-3); font-size: 12.5px; }
+.field.bad input { border-color: var(--fail); box-shadow: inset 0 0 0 1px var(--fail); }
+.field .err { color: var(--fail-t); font-size: 12.5px; }
+.field input:disabled, .field select:disabled { background: var(--sunk); color: var(--ink-3); border-color: transparent; cursor: not-allowed; }
+.lock { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: var(--ink-2); background: var(--sunk); padding: 1px 8px; }
+.ffoot { display: flex; align-items: center; justify-content: space-between; padding: 14px 24px; }
+.ffoot .rev { color: var(--ink-3); font-size: 12.5px; }
+
+/* ---------------- login + boot ---------------- */
+.center { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+.login { width: min(360px, 100%); display: grid; gap: 72px; justify-items: center; }
+.login form { width: 100%; padding: 24px; display: grid; gap: 14px; position: relative; z-index: 2; }
+/* Hestia conjures the i's star from behind the form's top-left corner */
+.login .cj-her { position: absolute; z-index: 1; line-height: 0; pointer-events: none; }
+.login .cj-fx { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.login p { margin: 0; color: var(--ink-2); font-size: 13px; }
+.login .btn { justify-content: center; height: 38px; }
+.login .msg { color: var(--fail-t); font-size: 13px; min-height: 18px; margin-top: -4px; }
+.boot { position: fixed; inset: 0; z-index: 50; background: var(--bg); display: grid; place-items: center; transition: opacity .3s, visibility .3s; }
+.boot.done { opacity: 0; visibility: hidden; }
+.boot .loader { margin: 26px auto 0; display: grid; width: max-content; color: var(--ink); }
+
+.toast { position: fixed; left: 50%; bottom: 44px; transform: translate(-50%, 10px); opacity: 0; transition: .2s; background: var(--ink); color: var(--on-ink); padding: 10px 16px; display: flex; align-items: center; gap: 10px; z-index: 20; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+@media (max-width: 1100px) { .c-strip { display: none; } .stats { grid-template-columns: repeat(3, 1fr); } .cols { grid-template-columns: 1fr; } }
+@media (max-width: 760px) {
+  .top-in { padding: 0 16px; gap: 16px; } .search, .live span { display: none; }
+  main { padding: 20px 16px 88px; }
+  .head { flex-direction: column; align-items: stretch; } .filters { overflow-x: auto; }
+  thead { display: none; } tbody tr { display: grid; grid-template-columns: 1fr auto; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  tbody td { height: auto; border: 0; padding: 3px 0; } .c-traffic, .c-idle { display: none; }
+  .dhead { grid-template-columns: auto 1fr; } .dhead .acts { grid-column: 1 / -1; }
+  .her { display: none; } .statusline { padding-left: 16px; } /* no room for her over a phone's list */
+  .stats { grid-template-columns: repeat(2, 1fr); } .config { grid-template-columns: 1fr; } .fields { grid-template-columns: 1fr; } .field.s2 { grid-column: auto; }
+}
+</style>
+</head>
+<body>
+
+<div class="boot" id="boot" aria-hidden="true"><div><span class="wordmark" id="boot-word" data-wm="56" data-anim="1"></span><span class="loader" style="--c:5px">${'<i></i>'}</span></div></div>
+
+<div id="app">
+  <header class="top"><div class="top-in">
+    <a class="wordmark" href="#/services" aria-label="Hestia home" data-wm="22"></a>
+    <nav class="tabs" aria-label="Main">
+      <a href="#/services" data-nav="services">Services</a>
+      <a href="#/activity" data-nav="activity">Activity</a>
+      <a href="#/config" data-nav="config">Config</a>
+    </nav>
+    <div class="right">
+      <button class="live" id="live" title="Live updates. In this prototype, click to simulate a dropped connection." style="border:0;background:none;cursor:pointer"></button>
+      <label class="search"><svg class="i"><use href="#i-search"/></svg><input id="q" placeholder="Search services"><kbd>/</kbd></label>
+      <button class="icon-btn" id="theme" title="Switch day / night"><svg class="i"><use href="#i-half"/></svg></button>
+      <a class="icon-btn" href="#/login" title="Sign out"><svg class="i"><use href="#i-out"/></svg></a>
+    </div>
+  </div>
+  <nav class="pulse" id="pulse" aria-label="All services by state"></nav></header>
+  <div class="stale-note" role="status"><span class="loader" style="--c:3px"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>Connection lost. Showing the last known state while Hestia reconnects.</div>
+  <main id="main"></main>
+  <div class="her" id="her-b" aria-hidden="true"></div>
+  <footer class="statusline" id="statusline"></footer>
+  <div class="her front" id="her-f" aria-hidden="true"></div>
+  <div class="bubble" id="bubble" hidden><p></p><svg width="12" height="12" viewBox="0 0 6 6" shape-rendering="crispEdges" aria-hidden="true">
+    <path fill="var(--surface)" d="M1 0h4v1H4v1H3v1H2v1H1z"/><path fill="var(--ink)" d="M0 0h1v5H0zM1 5h1v1H1zM5 0h1v1H5zM4 1h1v1H4zM3 2h1v1H3zM2 3h1v1H2zM1 4h1v1H1z"/></svg></div>
+</div>
+
+<div class="dlg-back" id="dlg" hidden><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-text">
+  <p class="dlg-text" id="dlg-text"></p><div class="dlg-acts" id="dlg-acts"></div><span class="dlg-more" aria-hidden="true"></span></div></div>
+
+<div class="center" id="login" hidden>
+  <div class="login-sky" id="sky" aria-hidden="true"></div>
+  <div class="login">
+    <span class="wordmark" data-wm="64" data-wm-narrow="52" role="img" aria-label="Hestia"></span>
+    <div class="cj-her" id="cj-her" aria-hidden="true"></div>
+    <form class="panel" id="login-form" novalidate>
+      <p>Paste the management API key. Hestia trades it for a session cookie and doesn't keep the key in the browser.</p>
+      <div class="field"><label for="key">API key</label><input id="key" type="password" class="mono" autocomplete="current-password" spellcheck="false"></div>
+      <p class="msg" id="login-msg" role="alert"></p>
+      <button class="btn ink notch" id="login-btn">Sign in</button>
+    </form>
+    <div class="cj-fx" id="cj-fx" aria-hidden="true"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+<script src="wordmark.js"></script>
+<script src="hestia.js"></script>
+
+<!-- line icons (Lucide, ISC) for actions only; states use pixel sprites -->
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 3l14 9-14 9z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M19 12H5"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/></symbol>
+  <symbol id="i-half" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/></symbol>
+</svg>
+
+<script>
+const QP = new URLSearchParams(location.search);
+let booted = QP.has('noboot'); // one-shot animations (her jolt, the login cast) wait for the boot screen to go
+
+document.querySelectorAll('[data-wm]').forEach(el => {
+  const h = +(innerWidth < 420 && el.dataset.wmNarrow || el.dataset.wm);
+  el.innerHTML = wordmark(h, { star: true, shadow: h >= 40 ? 'dither' : null }); el.dataset.drawn = h;
+  if (el.dataset.anim) el.classList.add('wm-anim');
+});
+
+// ---------------- pixel sprites (7x7, same grid as the wordmark) ----------------
+// sun = awake (rays flicker while serving), moon = asleep, x = failed, ? = unknown, plug = always on
+const SPRITES = {
+  sun:  { color: 'var(--awake)', rays: ['r..r..r', '.......', '.......', 'r.....r', '.......', '.......', 'r..r..r'],
+          px:   ['.......', '.......', '..xxx..', '..xxx..', '..xxx..', '.......', '.......'] },
+  moon: { color: 'var(--sleep)', px: ['..xxx..', '.xx....', 'xx.....', 'xx.....', 'xx.....', '.xx....', '..xxx..'] },
+  x:    { color: 'var(--fail)', px: ['xx...xx', 'xxx.xxx', '.xxxxx.', '..xxx..', '.xxxxx.', 'xxx.xxx', 'xx...xx'] },
+  q:    { color: 'var(--ink-3)', px: ['.xxxxx.', 'xx...xx', '....xx.', '...xx..', '...xx..', '.......', '...xx..'] },
+  plug: { color: 'var(--ink)', px: ['.x...x.', '.x...x.', 'xxxxxxx', 'xxxxxxx', '.xxxxx.', '..xxx..', '...x...'] },
+  dot:  { color: 'var(--awake)', px: ['.......', '.......', '..xxx..', '..xxx..', '..xxx..', '.......', '.......'] },
+};
+function sprite(name, size = 14, busy = false) {
+  const s = SPRITES[name]; let rects = '';
+  s.px.forEach((row, y) => [...row].forEach((c, x) => { if (c === 'x') rects += `<rect x="${x}" y="${y}" width="1" height="1"/>`; }));
+  (s.rays || []).forEach((row, y) => [...row].forEach((c, x) => { if (c === 'r') rects += `<rect class="ray" x="${x}" y="${y}" width="1" height="1"/>`; }));
+  return `<svg class="sprite ${busy ? 'busy' : ''}" viewBox="0 0 7 7" width="${size}" height="${size}" fill="${s.color}" aria-hidden="true">${rects}</svg>`;
+}
+const loader = (c = 3, rev = false, color) => `<span class="loader ${rev ? 'rev' : ''}" style="--c:${c}px;${color ? 'color:' + color : ''}">${'<i></i>'.repeat(9)}</span>`;
+const icon = id => `<svg class="i"><use href="#i-${id}"/></svg>`;
+
+// ---------------- data (ServiceView / OperationRecordView shapes) ----------------
+const now = () => Date.now() / 1000, T0 = now();
+const op = (kind, trigger, outcome, duration_s, ago, err) => ({ kind, trigger, outcome, duration_s, started_at: T0 - ago, error: err || null });
+const base = { driver: 'command', readiness: 'http', health_path: '/', in_flight: 0, waiting: 0, idle_s: 0, idle_timeout_s: 900, cooldown_s: 0,
+  ready_assumed: false, last_error: null, problems: [], start_timeout_s: 120, max_waiting: 100 };
+// strip: 36 blocks (6 h, 10 min each), oldest first. o = awake, w = waking, b = failed start, . = asleep, - = no history
+const services = [
+  { id: 'ollama', upstream: 'http://gpu-box:11434', state: 'ready', in_flight: 2, health_path: '/api/version', requests: 3120, starts: 14, failed: 0, last_start: 18.4,
+    strip: '--------....wooooooooo......woooooooo', ops: [op('start', 'request', 'ok', 18.4, 2400), op('stop', 'idle', 'ok', 3.1, 6100), op('start', 'request', 'ok', 21.0, 9800)] },
+  { id: 'comfyui', upstream: 'http://gpu-box:8188', state: 'starting', waiting: 3, starting_s: 22, requests: 210, starts: 6, failed: 0, last_start: 64.2,
+    strip: '.......woooooooo.....................w', ops: [op('stop', 'idle', 'ok', 4.0, 5400), op('start', 'manual', 'ok', 64.2, 7200)] },
+  { id: 'whisper', upstream: 'http://gpu-box:9000', state: 'ready', idle_s: 610, health_path: '/health', requests: 512, starts: 9, failed: 1, last_start: 6.8,
+    strip: '.boo......woo.......woooo.......woooo', ops: [op('start', 'request', 'ok', 6.8, 640), op('stop', 'idle', 'ok', 2.2, 4100), op('start', 'request', 'error', 120, 8000, { kind: 'start_timeout' }), op('stop', 'manual', 'ok', 1.9, 9600)] },
+  { id: 'vllm-small', upstream: 'http://lab-2:8000', state: 'ready', readiness: 'none', ready_assumed: true, idle_s: 75, idle_timeout_s: null, health_path: null, requests: 88, starts: 2, failed: 0, last_start: 1.1,
+    strip: '...................woooooooooooooooo', ops: [op('start', 'manual', 'ok', 1.1, 3000)] },
+  { id: 'llama-70b', upstream: 'http://gpu-box:8081', state: 'stopping', requests: 40, starts: 3, failed: 0, last_start: 92.5, stopping_s: 0,
+    strip: '.........................wwoooooooooo', ops: [op('start', 'request', 'ok', 92.5, 1300)] },
+  { id: 'sd-forge', upstream: 'http://gpu-box:7860', state: 'cold', requests: 61, starts: 4, failed: 0, last_start: 33.0, asleep_s: 1860,
+    strip: '....wooo........woooooo......wooo....', ops: [op('stop', 'idle', 'ok', 5.2, 1900), op('start', 'request', 'ok', 33.0, 3000)] },
+  { id: 'piper-tts', upstream: 'http://nas:5500', state: 'failed', cooldown_s: 42, requests: 7, starts: 3, failed: 2, last_start: 0.4,
+    last_error: { kind: 'command_failed', exit_code: 1, message: 'The start command exited with status 1.', hint: 'Run it by hand on the host to see its output.' },
+    strip: '..wooo...........................b..b', ops: [op('start', 'request', 'error', 0.4, 18, { kind: 'command_failed', exit_code: 1 }), op('start', 'request', 'error', 0.4, 80, { kind: 'command_failed', exit_code: 1 }), op('start', 'manual', 'ok', 2.0, 9000)] },
+  { id: 'paperless', upstream: 'http://nas:8010', state: 'unknown', requests: 19, starts: 1, failed: 0, last_start: 12.0,
+    problems: [{ kind: 'command_timeout', purpose: 'status', message: 'The status command timed out after 60s.', hint: 'Make sure it returns quickly even when the host is busy.' }],
+    strip: 'oooooooooooooooooooooooooooooooo....', ops: [op('observe', 'manual', 'error', 60, 300, { kind: 'command_timeout' })] },
+  { id: 'jellyfin', upstream: 'http://media:8096', driver: 'none', state: null, idle_timeout_s: null, in_flight: 1, health_path: '/health', requests: 9410, starts: 0, failed: 0, last_start: null,
+    strip: 'oooooooooooooooooooooooooooooooooooo', ops: [] },
+].map(s => ({ ...base, ...s })).filter(() => !QP.has('empty'));
+
+// ---------------- presentation ----------------
+function dur(sec) {
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60), r = sec % 60;
+  if (m < 60) return r ? `${m}m ${r}s` : `${m}m`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+const secs = x => x == null ? 'Never' : (x < 10 ? x.toFixed(1) : Math.round(x)) + 's';
+const managed = s => s.driver !== 'none';
+
+function look(s, z = 21) { // [sprite html, label, tone, note]; z = sprite size in px
+  const c = Math.round(z * 2 / 7);
+  switch (s.state) {
+    case 'ready': return [sprite('sun', z, s.in_flight > 0), s.ready_assumed ? 'Awake*' : 'Awake', 'awake',
+      s.ready_assumed ? '*No readiness check, so assumed awake' : s.in_flight ? `Serving ${s.in_flight}` : `Idle ${dur(s.idle_s)}`];
+    case 'starting': return [loader(c, false, 'var(--change)'), 'Waking', 'change', `${dur(s.starting_s)} of ${dur(s.start_timeout_s)}`];
+    case 'stopping': return [loader(c, true, 'var(--change)'), 'Going to sleep', 'change', 'Waiting for it to stop'];
+    case 'cold': return [sprite('moon', z), 'Asleep', 'sleep', 'Wakes on the next request'];
+    case 'failed': return [sprite('x', z), 'Failed', 'fail', `${s.last_error.kind}, exit ${s.last_error.exit_code}`];
+    case 'unknown': return [sprite('q', z), 'Unknown', 'unknown', 'Status command timed out'];
+    case null: return [sprite('plug', z), 'Always on', 'always', 'Proxied only'];
+  }
+}
+function fx(s) { // a state change in the last 0.8s plays its transition; the negative delay resumes it across re-renders
+  const t = s.changedAt ? now() - s.changedAt : 9;
+  return t < .8 ? { cls: s.state === 'ready' ? 'fx-wake' : 'fx-sleep', style: `--t:-${t.toFixed(2)}s` } : { cls: '', style: '' };
+}
+const spr = (s, html) => { const f = fx(s); return `<span class="sp ${f.cls}" style="${f.style}">${html}</span>`; };
+function strip(s, big) {
+  const f = fx(s), cells = [...s.strip.slice(-36)];
+  return `<div class="strip ${big ? 'big' : ''}" title="Last 6 hours" style="${f.style}">${cells.map((c, i) =>
+    `<i class="${{ o: 'on', w: 'wake', b: 'bad', '.': '', '-': 'none' }[c]}${f.cls === 'fx-wake' && i === cells.length - 1 ? ' stamp' : ''}"></i>`).join('')}</div>`;
+}
+function setState(s, state, extra = {}) {
+  if ((state === 'ready' || state === 'cold') && s.state !== state) s.changedAt = now();
+  Object.assign(s, { state }, extra);
+}
+function idle(s) {
+  if (s.state !== 'ready') return s.state === 'cold' ? `<span class="muted">Asleep ${dur(s.asleep_s || 0)}</span>` : '';
+  if (s.in_flight) return '<span>Busy</span>';
+  if (s.idle_timeout_s == null) return '<span>Never sleeps</span>';
+  const left = s.idle_timeout_s - s.idle_s, n = 15, on = Math.ceil(n * left / s.idle_timeout_s);
+  return `<span>Sleeps in ${dur(left)}</span><div class="segs ${on <= 5 ? 'low' : ''}">${Array.from({ length: n }, (_, i) => `<i class="${i < on ? 'on' : ''}"></i>`).join('')}</div>`;
+}
+const can = (s, a) => managed(s) && ({ start: ['cold', 'failed', 'unknown'].includes(s.state), stop: ['ready', 'unknown', 'failed'].includes(s.state), restart: s.state === 'ready' })[a];
+
+// ---------------- views ----------------
+const main = document.getElementById('main');
+let filter = 'all', query = '';
+const groups = { all: () => true, awake: s => s.state === 'ready' || s.state === null, changing: s => s.state === 'starting' || s.state === 'stopping',
+  asleep: s => s.state === 'cold', issues: s => s.state === 'failed' || s.state === 'unknown' };
+
+function viewServices() {
+  const n = k => services.filter(groups[k]).length;
+  const list = visible();
+  if (!services.length) return emptyState('services', `<h2>No services yet</h2>
+    <p>Add one here, or list it under <span class="mono">services:</span> in hestia.yml. Hestia picks up the file when it changes.</p>
+    <button class="btn ink notch">Add service</button>`);
+  if (!list.some(s => s.id === sel)) sel = list[0]?.id;
+  main.innerHTML = `
+    <div class="head">
+      <div><h1>Services</h1><p class="sum">${n('awake')} awake, ${n('changing')} changing, ${n('asleep')} asleep${n('issues') ? `, ${n('issues')} need attention` : ''}.</p></div>
+      <div class="filters" role="group" aria-label="Filter">${[['all', 'All'], ['awake', 'Awake'], ['changing', 'Changing'], ['asleep', 'Asleep'], ['issues', 'Issues']]
+        .map(([k, l]) => `<button class="filter" data-f="${k}" aria-pressed="${filter === k}">${l} <b>${n(k)}</b></button>`).join('')}</div>
+    </div>
+    <div class="panel"><table>
+      <thead><tr><th>Service</th><th>State</th><th class="c-strip">Last 6 hours</th><th class="c-traffic num">In flight</th><th class="c-traffic num">Queued</th><th class="c-idle">Idle</th><th></th></tr></thead>
+      <tbody>${list.map(s => { const [sp, label, tone, note] = look(s); return `
+        <tr data-id="${s.id}" class="${s.id === sel ? 'sel' : ''}">
+          <td><div class="svc">${spr(s, sp)}<div><b>${s.id}</b><span>${s.upstream.replace('http://', '')}</span></div></div></td>
+          <td><span class="state ${tone}">${label}</span><span class="note">${note}</span></td>
+          <td class="c-strip">${strip(s)}</td>
+          <td class="c-traffic num ${s.in_flight ? '' : 'zero'}">${s.in_flight}</td><td class="c-traffic num ${s.waiting ? 'warn' : 'zero'}">${s.waiting}</td>
+          <td class="c-idle">${idle(s)}</td>
+          <td><div class="row-actions">${managed(s) ? ['start:play', 'stop:stop', 'restart:restart'].map(x => { const [a, i] = x.split(':'); return `<button class="icon-btn" title="${a[0].toUpperCase() + a.slice(1)}" data-act="${a}" ${can(s, a) ? '' : 'disabled'}>${icon(i)}</button>`; }).join('') : ''}</div></td>
+        </tr>`; }).join('')}</tbody>
+    </table></div>`;
+  main.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { filter = b.dataset.f; render(); });
+  main.querySelectorAll('tbody tr').forEach(tr => tr.onclick = e => {
+    const s = services.find(x => x.id === tr.dataset.id), a = e.target.closest('[data-act]');
+    sel = s.id;
+    if (a) { if (!a.disabled) act(s, a.dataset.act); return; }
+    location.hash = '#/services/' + s.id;
+  });
+}
+
+function viewService(id) {
+  const s = services.find(x => x.id === id); if (!s) return (location.hash = '#/services');
+  const [, label, tone, note] = look(s);
+  const big = s.state === 'starting' ? loader(12, false, 'var(--change)') : s.state === 'stopping' ? loader(12, true, 'var(--change)')
+    : sprite({ ready: 'sun', cold: 'moon', failed: 'x', unknown: 'q', null: 'plug' }[s.state], 42, s.in_flight > 0);
+  const left = s.state === 'ready' && s.idle_timeout_s && !s.in_flight ? s.idle_timeout_s - s.idle_s : null;
+  main.innerHTML = `
+    <a class="back" href="#/services">${icon('back')}Services</a>
+    <section class="panel">
+      <div class="dhead">
+        <div>${spr(s, big)}</div>
+        <div><h1>${s.id}</h1>
+          <div class="meta"><span class="state ${tone}">${label}</span><span>${note}</span><span class="mono">${s.upstream}</span>
+          <span class="tag">${s.driver}</span><span class="tag">ready: ${s.readiness}</span></div></div>
+        <div class="acts">${managed(s) ? `
+          <button class="btn ${can(s, 'start') ? 'ink' : ''} notch" data-act="start" ${can(s, 'start') ? '' : 'disabled'}>${icon('play')}Start</button>
+          <button class="btn notch" data-act="stop" ${can(s, 'stop') ? '' : 'disabled'}>${icon('stop')}Stop</button>
+          <button class="btn notch" data-act="restart" ${can(s, 'restart') ? '' : 'disabled'}>${icon('restart')}Restart</button>` : '<span class="tag">proxy only</span>'}</div>
+      </div>
+      <div class="dstrip">
+        <div class="lbl"><span>Last 6 hours</span><span class="legend"><span><i></i>awake</span><span><i style="background:var(--change)"></i>waking</span><span><i style="background:var(--fail)"></i>failed start</span><span><i style="background:var(--cell)"></i>asleep</span><span><i class="nohist"></i>no history</span></span></div>
+        ${strip(s, true)}
+        <div class="axis"><span>6h ago</span><span>4h</span><span>2h</span><span>now</span></div>
+      </div>
+    </section>
+    ${s.last_error ? `<div class="alert"><div><b>Last start failed: ${s.last_error.kind} (exit ${s.last_error.exit_code})</b><p>${s.last_error.message} ${s.last_error.hint}</p>
+      ${s.cooldown_s > 0 ? `<p>Backing off for ${dur(s.cooldown_s)}: requests get 503 until then. Starting it here skips the wait.</p>` : ''}</div></div>` : ''}
+    ${s.problems.map(p => `<div class="alert grey"><div><b>Can't read the state</b><p>${p.message} ${p.hint}</p></div></div>`).join('')}
+    <div class="panel stats">
+      <div class="stat"><div class="k">In flight</div><div class="v">${s.in_flight}</div></div>
+      <div class="stat"><div class="k">Queued</div><div class="v" style="${s.waiting ? 'color:var(--change-t)' : ''}">${s.waiting} <small>of ${s.max_waiting}</small></div></div>
+      <div class="stat"><div class="k">${left != null ? 'Sleeps in' : 'Idle'}</div><div class="v">${left != null ? dur(left) : s.in_flight ? 'Busy' : (s.state === 'ready' || s.state === null) ? dur(s.idle_s) : s.state === 'unknown' ? 'Unknown' : 'Not running'}</div></div>
+      <div class="stat"><div class="k">Last start took</div><div class="v">${secs(s.last_start)}</div></div>
+      <div class="stat"><div class="k">Requests</div><div class="v">${s.requests.toLocaleString('en')}</div></div>
+    </div>
+    <div class="cols">
+      <section class="panel"><div class="ch"><h2>Starts and stops</h2><span>${s.starts} start${s.starts === 1 ? '' : 's'}${s.failed ? `, ${s.failed} failed` : ''}</span></div>
+        ${s.ops.length ? `<ul class="events">${s.ops.map(o => evt(o)).join('')}</ul>` : '<p style="margin:0;padding:16px 20px;color:var(--ink-3)">Hestia only proxies this service.</p>'}</section>
+      <section class="panel"><div class="ch"><h2>Settings</h2><a class="btn quiet" href="#/config" style="height:28px">Edit</a></div>
+        <dl class="kv"><dt>Upstream</dt><dd class="mono">${s.upstream}</dd><dt>Health check</dt><dd class="mono">${s.health_path ? 'GET ' + s.health_path : 'None'}</dd>
+          <dt>Sleep after idle</dt><dd>${s.idle_timeout_s ? dur(s.idle_timeout_s) : 'Never'}</dd><dt>Start timeout</dt><dd>${managed(s) ? dur(s.start_timeout_s) : 'None'}</dd><dt>Queue limit</dt><dd>${s.max_waiting}</dd></dl>
+        ${s.health_path ? `<div class="hrow"><span id="hres">Not checked yet</span><button class="btn notch" id="hc" style="height:30px">${icon('refresh')}Check health</button></div>` : ''}</section>
+    </div>`;
+  main.querySelectorAll('[data-act]').forEach(b => b.onclick = () => act(s, b.dataset.act));
+  const hc = document.getElementById('hc');
+  if (hc) hc.onclick = () => { const r = document.getElementById('hres'); r.innerHTML = loader(3) + ' Checking';
+    setTimeout(() => r.innerHTML = (s.state === 'ready' || s.state === null) ? `<span style="color:var(--awake-t);font-weight:600">200 OK</span> in ${20 + Math.round(Math.random() * 30)} ms` : `<span style="color:var(--fail-t);font-weight:600">Connection refused</span>`, 600); };
+}
+function evt(o, who) {
+  const ok = o.outcome === 'ok';
+  let what = { start: ok ? 'Woke up' : 'Failed to wake', stop: ok ? 'Went to sleep' : 'Failed to stop', observe: ok ? 'State checked' : "Couldn't read state" }[o.kind];
+  if (who) what = `<span class="who">${who}</span> ${what[0].toLowerCase() + what.slice(1)}`;
+  const why = { request: 'a request came in', idle: 'idle timeout', manual: 'from the dashboard' }[o.trigger];
+  const sp = !ok ? sprite('x') : o.kind === 'start' ? sprite('sun') : o.kind === 'stop' ? sprite('moon') : sprite('q');
+  const tail = ok ? `took ${secs(o.duration_s)}` : `${o.error.kind}${o.error.exit_code != null ? ', exit ' + o.error.exit_code : ''}`;
+  return `<li>${sp}<span><span>${what}</span><div class="why">${why[0].toUpperCase() + why.slice(1)}, ${tail}</div></span><span class="when">${dur(now() - o.started_at)} ago</span></li>`;
+}
+
+function viewConfig() {
+  main.innerHTML = `
+    <div class="banner"><p><b>hestia.yml changed on disk</b> since you opened it. Reload to get the new version; your edits stay in the form.</p><button class="btn notch" onclick="this.parentNode.remove()">Reload</button></div>
+    <div class="config">
+      <nav class="panel pick">${services.map(s => `<button aria-current="${s.id === 'whisper'}">${look(s)[0]}${s.id}${s.id === 'whisper' ? '<span class="err">1 error</span>' : ''}</button>`).join('')}</nav>
+      <form class="panel" onsubmit="return false" novalidate>
+        <div class="sec"><h2>Sleep and limits</h2><p class="desc">Changes here apply to the running service right away.</p><div class="fields">
+          <div class="field"><label for="c1">Sleep after idle (s)</label><input id="c1" value="900"><span class="hint">Leave empty to never sleep.</span></div>
+          <div class="field bad"><label for="c2">Start timeout (s)</label><input id="c2" value="-5" aria-invalid="true"><span class="err">Must be greater than 0.</span></div>
+          <div class="field"><label for="c3">Queue limit</label><input id="c3" value="100"></div>
+          <div class="field"><label for="c4">Health path</label><input id="c4" class="mono" value="/health"></div>
+          <div class="field"><label for="c5">Healthy status codes</label><input id="c5" class="mono" placeholder="any 2xx"></div>
+          <div class="field"><label for="c6">Read timeout (s)</label><input id="c6" value="600"></div></div></div>
+        <div class="sec"><h2>Routing</h2><p class="desc">Hestia won't change these while the service is busy.</p><div class="fields">
+          <div class="field s2"><label for="c7">Upstream</label><input id="c7" class="mono" value="http://gpu-box:9000"></div>
+          <div class="field"><label for="c8">Ready when</label><select id="c8"><option>Health path answers</option><option>Port accepts connections</option><option>Status command exits 0</option><option>Start command exits 0</option></select></div></div></div>
+        <div class="sec"><h2>Commands <span class="lock">${icon('lock')}Locked</span></h2><p class="desc">This server only allows edits up to routing (<span class="mono">HESTIA_CONFIG_EDITS=routing</span>). To change commands, edit hestia.yml.</p><div class="fields">
+          <div class="field"><label>Driver</label><select disabled><option>command</option></select></div>
+          <div class="field s2"><label>Environment passed</label><input class="mono" value="HF_TOKEN" disabled></div>
+          <div class="field s3"><label>Start</label><input class="mono" value="ssh gpu-box systemctl --user start whisper" disabled></div>
+          <div class="field s3"><label>Stop</label><input class="mono" value="ssh gpu-box systemctl --user stop whisper" disabled></div></div></div>
+        <div class="ffoot"><span class="rev">Revision <span class="mono">a3f91c2e</span></span><div style="display:flex;gap:6px"><button class="btn quiet" onclick="dialog('Discard your changes to <b>whisper</b>? The form goes back to what is in hestia.yml.', [{ label: 'Discard changes', primary: true, run: () => toast('Changes discarded') }, { label: 'Keep editing' }])">Discard</button><button class="btn ink notch" onclick="document.getElementById('c2').focus();toast('Fix 1 error to save')">Save changes</button></div></div>
+      </form>
+    </div>`;
+}
+function viewActivity() {
+  const ops = services.flatMap(s => s.ops.map(o => ({ o, id: s.id }))).sort((a, b) => b.o.started_at - a.o.started_at);
+  if (!ops.length) return emptyState('activity', `<h2>Nothing has woken up yet</h2>
+    <p>Starts and stops show up here as they happen. Hestia keeps the last 50 per service until it restarts.</p>`);
+  const managedList = services.filter(managed);
+  main.innerHTML = `
+    <div class="head"><div><h1>Activity</h1><p class="sum">When each service was awake over the last 6 hours, and every start and stop.</p></div></div>
+    <section class="panel lanes">
+      ${managedList.map(s => `<div class="lane">${spr(s, look(s, 14)[0])}<b>${s.id}</b>${strip(s)}</div>`).join('')}
+      <div class="axis"><span>6h ago</span><span>4h</span><span>2h</span><span>now</span></div>
+    </section>
+    <section class="panel" style="margin-top:12px"><div class="ch"><h2>Starts and stops</h2><span>${ops.length} events</span></div>
+      <ul class="events">${ops.map(({ o, id }) => evt(o, id)).join('')}</ul></section>`;
+}
+
+// Empty states: Hestia peeks over the panel, looking around. Built once; the 1 s refresh leaves it alone so her
+// animation keeps running.
+function emptyState(key, inner) {
+  if (main.querySelector(`.empty-wrap[data-k="${key}"]`)) return;
+  const top = `top:${Hestia.peekTop(2)}px`;
+  main.innerHTML = `<div class="empty-wrap" data-k="${key}"><div class="pk" style="${top}" aria-hidden="true"></div><div class="panel empty">${inner}</div><div class="pk front" style="${top}" aria-hidden="true"></div></div>`;
+  const [b, f] = main.querySelectorAll('.empty-wrap .pk');
+  Hestia.peek(b, f, 'curious', 2);
+}
+
+function viewOther(name) { main.innerHTML = `<div class="panel" style="padding:56px;text-align:center;color:var(--ink-3)">${loader(5)}<p>${name} isn't in this prototype.</p></div>`; }
+
+// ---------------- router ----------------
+const app = document.getElementById('app'), login = document.getElementById('login');
+const route = () => (location.hash.replace(/^#\/?/, '') || 'services').split('/');
+let shown = null;
+function render() {
+  const [view, id] = route();
+  renderChrome();
+  app.hidden = view === 'login'; login.hidden = view !== 'login';
+  document.querySelectorAll('[data-nav]').forEach(a => a.dataset.nav === view ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  const entered = view !== shown, left = shown === 'login'; shown = view;
+  if (entered) { visit++; if (left) Hestia.stop([document.getElementById('cj-her')]); }
+  if (view === 'login') { if (entered) cast(); return; }
+  if (view === 'services') id ? viewService(id) : viewServices();
+  else if (view === 'config') viewConfig();
+  else if (view === 'activity') viewActivity();
+  else viewOther(view[0].toUpperCase() + view.slice(1));
+  renderHer();
+}
+// Login: each time the page is entered, she conjures the wordmark's star: once the boot screen has gone (so it's
+// seen) and the fonts are in (so the layout she measures has settled). settled: re-measure and just idle (resize).
+let visit = 0;
+function cast(settled = false) {
+  if (!booted || login.hidden) return;
+  const v = visit;
+  document.fonts.ready.then(() => {
+    if (v !== visit || login.hidden) return; // left the page meanwhile
+    const box = login.querySelector('.login');
+    Hestia.conjure({ box, wm: box.querySelector('.wordmark'), card: box.querySelector('form'), her: document.getElementById('cj-her'), fx: document.getElementById('cj-fx') }, { settled });
+  });
+}
+// the login mark steps down on narrow screens; on resize, redraw it if its size changes and put her back in place
+addEventListener('resize', () => { clearTimeout(cast.t); cast.t = setTimeout(() => {
+  const el = login.querySelector('[data-wm]'), h = +(innerWidth < 420 && el.dataset.wmNarrow || el.dataset.wm);
+  if (+el.dataset.drawn !== h) { el.innerHTML = wordmark(h, { star: true, shadow: 'dither' }); el.dataset.drawn = h; }
+  cast(true);
+}, 150); });
+addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
+document.getElementById('q').oninput = e => { query = e.target.value.trim(); render(); };
+addEventListener('keydown', e => { if (e.key === '/' && !/INPUT|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); document.getElementById('q').focus(); } });
+
+// ---------------- chrome: status bar, favicon, title, status line ----------------
+// Hestia in the status line: her mood follows the fleet. A failure or a dropped connection shows at once; other
+// moods hold 3 s, so a brief change doesn't make her twitch. Hidden while an empty state shows her (never two at
+// once). ?mood= forces the pose (not the bubble, which always tells the facts).
+let mood = null, moodAt = 0;
+function herMood(forced = true) {
+  const f = QP.get('mood');
+  if (forced && Object.hasOwn(Hestia.SEQ, f)) return f;
+  if (offline) return 'curious';                                          // looking around for the connection
+  if (services.some(groups.issues)) return 'alarmed';                     // failed or unknown
+  if (services.some(s => groups.changing(s) || s.waiting)) return 'busy'; // waking or stopping something, requests queued
+  const m = services.filter(managed);
+  if (m.length && m.every(s => s.state === 'cold')) return 'dozing';      // everything she manages is asleep
+  return 'quiet';                                                         // awake services just serving: nothing for her to do
+}
+function renderHer() {
+  const b = document.getElementById('her-b'), f = document.getElementById('her-f'), m = herMood();
+  b.hidden = f.hidden = !!main.querySelector('.empty-wrap');
+  clearTimeout(renderHer.t);
+  if (booted && m !== mood) {
+    const wait = mood && m !== 'alarmed' && m !== 'curious' ? 3 - (now() - moodAt) : 0;
+    if (wait > 0) renderHer.t = setTimeout(renderHer, wait * 1000 + 50); // try again when the hold is up (the 1 s tick stops while offline)
+    else { mood = m; moodAt = now(); Hestia.peek(b, f, m, 2); }
+  }
+  hoverHer();
+}
+// Hover her for a word on what's going on: the facts behind her mood, in her voice. All of them are also on the
+// page; the bubble only gathers them. Text from the API is escaped (the React port gets that for free).
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+function herSays() {
+  const b = s => `<b>${esc(s.id)}</b>`, few = (list, f) => list.slice(0, 2).map(f).join(' ') + (list.length > 2 ? ` And ${list.length - 2} more.` : '');
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const m = herMood(false);
+  if (m === 'curious') return "I've lost the connection. You're seeing what I last saw while I reconnect.";
+  if (m === 'alarmed') return few(services.filter(groups.issues), s => s.state === 'failed'
+    ? `${b(s)} won't start: ${esc(s.last_error.kind)}${s.last_error.exit_code != null ? `, exit ${esc(s.last_error.exit_code)}` : ''}.`
+    : `I can't tell if ${b(s)} is up${s.problems[0] ? `: ${esc(s.problems[0].message.replace(/^The /, 'its ').replace(/\.$/, ''))}` : ''}.`);
+  if (m === 'busy') return few(services.filter(s => groups.changing(s) || s.waiting), s => s.state === 'starting'
+    ? `Waking ${b(s)}${s.waiting ? `, ${plural(s.waiting, 'request')} waiting` : ''}.` : s.state === 'stopping' ? `Putting ${b(s)} to sleep.` : `${b(s)} has ${plural(s.waiting, 'request')} queued.`);
+  if (m === 'dozing') return "Everything's asleep. I'll wake a service when a request comes in.";
+  if (!services.length) return 'No services yet.';
+  const next = services.filter(s => s.state === 'ready' && s.idle_timeout_s && !s.in_flight).sort((x, y) => (x.idle_timeout_s - x.idle_s) - (y.idle_timeout_s - y.idle_s))[0];
+  const serving = services.reduce((n, s) => n + s.in_flight, 0);
+  return `All quiet: ${services.filter(groups.awake).length} awake, ${services.filter(groups.asleep).length} asleep${serving ? `, ${plural(serving, 'request')} in flight` : ''}.`
+    + (next ? ` ${b(next)} goes to sleep in ${dur(next.idle_timeout_s - next.idle_s)}.` : '');
+}
+// Hover is worked out from the pointer position over her (head and shoulders, above the status line): her layers
+// stay click-through, so she never blocks the page, and swapping frames under a still pointer can't strand the bubble.
+let ptr = null;
+addEventListener('pointermove', e => { ptr = e.pointerType === 'mouse' ? [e.clientX, e.clientY] : null; hoverHer(); }, { passive: true });
+document.documentElement.addEventListener('pointerleave', () => { ptr = null; hoverHer(); });
+function hoverHer() {
+  const r = document.getElementById('her-b').getBoundingClientRect(); // zero-sized when she's hidden, or the app is
+  const over = booted && !!mood && !!ptr && r.width > 0 && ptr[0] >= r.left + 2 && ptr[0] <= r.right - 2 && ptr[1] >= r.top + 20 && ptr[1] <= r.bottom - 6;
+  const el = document.getElementById('bubble'), p = el.querySelector('p');
+  if (over) { const t = herSays(); if (p.innerHTML !== t) p.innerHTML = t; }
+  el.hidden = !over;
+}
+// a reduced-motion change while the page is open: restart her animations under the new setting
+matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => {
+  mood = null; main.querySelector('.empty-wrap')?.remove(); render(); cast(true);
+});
+
+const STAR = ['...x...', '...x...', '..xxx..', 'xxxxxxx', '..xxx..', '...x...', '...x...'];
+const starRects = STAR.flatMap((row, y) => [...row].map((c, x) => c === 'x' ? `<rect x="${x}" y="${y}" width="1" height="1"/>` : '')).join('');
+let favColor = '';
+const tone = s => s.state === 'ready' ? 'awake' : (s.state === 'starting' || s.state === 'stopping') ? 'change' : s.state === 'failed' ? 'fail'
+  : s.state === 'unknown' ? 'unknown' : s.state === 'cold' ? 'sleep' : 'always';
+let offline = QP.has('offline'), upSince = now() - (3 * 86400 + 4 * 3600 + 12 * 60);
+function renderChrome() {
+  const pulse = document.getElementById('pulse');
+  if (pulse.children.length !== services.length || [...pulse.children].some((a, i) => a.dataset.id !== services[i].id))
+    pulse.innerHTML = services.map(s => `<a class="pb" data-id="${s.id}" href="#/services/${s.id}"><span>${s.id}</span></a>`).join('');
+  [...pulse.children].forEach((a, i) => { const s = services[i], c = 'pb t-' + tone(s), t = `${s.id}: ${look(s)[1]}`; // in place: focus survives
+    if (a.className !== c) a.className = c; if (a.title !== t) a.title = t; });
+  const issues = services.filter(groups.issues).length, changing = services.filter(groups.changing).length;
+  document.title = (issues ? `(${issues}) ` : '') + 'Hestia';
+  const c = issues ? '#d4372c' : changing ? '#d48806' : (cs => cs.getPropertyValue('--wm-ink').trim() || cs.getPropertyValue('--ink').trim())(getComputedStyle(document.documentElement)) || '#121212';
+  renderHer();
+  if (c !== favColor) { favColor = c; document.getElementById('favicon').href = 'data:image/svg+xml,' + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 7 7" shape-rendering="crispEdges" fill="${c}">${starRects}</svg>`); }
+  document.getElementById('live').innerHTML = offline
+    ? `${loader(3, false, 'var(--change)')}<span style="color:var(--change-t)">Reconnecting</span>` : `${sprite('dot', 14)}<span>Live</span>`;
+  const up = now() - upSince;
+  document.getElementById('statusline').innerHTML = `
+    <span class="conn">${offline ? loader(2, false, 'var(--change)') + 'reconnecting' : sprite('dot', 7) + 'connected'}</span>
+    <span>revision <b>a3f91c2e</b></span><span>up <b>${Math.floor(up / 86400)}d ${Math.floor(up % 86400 / 3600)}h</b></span>
+    <span>edits up to <b>routing</b></span><span><b>${services.length}</b> services</span>
+    <span class="keys"><kbd>↑</kbd><kbd>↓</kbd><span>select</span><kbd>enter</kbd><span>open</span><kbd>s</kbd><kbd>x</kbd><kbd>r</kbd><span>start, stop, restart</span><kbd>/</kbd><span>search</span></span>`;
+}
+function setOffline(v) {
+  offline = v; document.body.classList.toggle('stale', v); renderChrome();
+  if (!v) { render(); toast('Reconnected. State refreshed.'); }
+  else { clearTimeout(setOffline.t); setOffline.t = setTimeout(() => setOffline(false), 8000); }
+}
+document.getElementById('live').onclick = () => setOffline(!offline);
+
+// ---------------- keyboard: selection and actions ----------------
+let sel = null;
+const visible = () => services.filter(groups[filter]).filter(s => s.id.includes(query));
+const byId = id => services.find(s => s.id === id);
+addEventListener('mousemove', () => document.body.classList.add('mouse'));
+addEventListener('keydown', e => {
+  if (!document.getElementById('dlg').hidden || offline || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  const [view, id] = route(); if (view !== 'services') return;
+  const acts = { s: 'start', x: 'stop', r: 'restart' };
+  document.body.classList.remove('mouse');
+  if (!id) {
+    const list = visible(), i = list.findIndex(s => s.id === sel);
+    const move = d => { sel = list[Math.max(0, Math.min(list.length - 1, i + d))]?.id; render(); main.querySelector('tr.sel')?.scrollIntoView({ block: 'nearest' }); e.preventDefault(); };
+    if (e.key === 'ArrowDown' || e.key === 'j') move(1);
+    else if (e.key === 'ArrowUp' || e.key === 'k') move(-1);
+    else if (e.key === 'Enter' && sel) location.hash = '#/services/' + sel;
+    else if (acts[e.key] && sel) act(byId(sel), acts[e.key]);
+  } else {
+    if (e.key === 'Escape' || e.key === 'Backspace') location.hash = '#/services';
+    else if (acts[e.key]) act(byId(id), acts[e.key]);
+  }
+});
+
+// ---------------- dialog: a pixel text box with the text typed out ----------------
+function dialog(html, buttons) {
+  const back = document.getElementById('dlg'), text = document.getElementById('dlg-text'), acts = document.getElementById('dlg-acts');
+  const close = () => { back.hidden = true; clearInterval(dialog.t); removeEventListener('keydown', onKey, true); };
+  acts.innerHTML = '';
+  buttons.forEach(b => { const el = document.createElement('button'); el.className = `btn notch ${b.primary ? 'ink' : b.quiet ? 'quiet' : ''}`; el.textContent = b.label;
+    el.onclick = () => { close(); b.run && b.run(); }; acts.append(el); });
+  // type the plain text out, then swap in the formatted version
+  const plain = html.replace(/<[^>]+>/g, ''), reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let n = reduce ? plain.length : 0; text.textContent = plain.slice(0, n);
+  clearInterval(dialog.t);
+  const done = () => { clearInterval(dialog.t); text.innerHTML = html; };
+  if (reduce) done(); else dialog.t = setInterval(() => { n += 2; text.textContent = plain.slice(0, n); if (n >= plain.length) done(); }, 16);
+  const onKey = ev => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } else if (ev.key === 'Enter' && text.textContent.length < plain.length) { ev.preventDefault(); done(); } };
+  addEventListener('keydown', onKey, true);
+  back.onclick = ev => { if (ev.target === back) close(); };
+  back.hidden = false; acts.querySelector('.ink, .btn')?.focus();
+}
+
+// Stop and restart pause when the service is busy: stopping drains first unless forced (D24).
+function act(s, a) {
+  if (!can(s, a)) { toast(`${s.id} can't ${a} right now`); return; }
+  const busy = s.in_flight + s.waiting;
+  if ((a === 'stop' || a === 'restart') && busy) {
+    const what = [s.in_flight && `${s.in_flight} request${s.in_flight > 1 ? 's' : ''} in flight`, s.waiting && `${s.waiting} queued`].filter(Boolean).join(' and ');
+    const verb = a === 'stop' ? 'Stop' : 'Restart';
+    dialog(`${verb} <b>${s.id}</b>? It has ${what}. Hestia lets them finish before it stops, unless you stop it now.`, [
+      { label: `${verb} when they finish`, primary: true, run: () => control(s, a) },
+      { label: `${verb} now`, run: () => { s.in_flight = 0; s.waiting = 0; control(s, a); } },
+      { label: 'Cancel', quiet: true },
+    ]);
+    return;
+  }
+  control(s, a);
+}
+
+// ---------------- login sky ----------------
+(() => {
+  const spots = [[8, 14, 3], [21, 30, 2], [33, 9, 2], [47, 22, 3], [62, 12, 2], [74, 34, 2], [86, 18, 3], [93, 41, 2], [14, 48, 2], [55, 44, 2], [79, 8, 2]];
+  document.getElementById('sky').innerHTML = spots.map(([x, y, s]) =>
+    `<svg viewBox="0 0 7 7" width="${7 * s}" height="${7 * s}" style="left:${x}%;top:${y}%" fill="var(--ink-3)" shape-rendering="crispEdges">${starRects}</svg>`).join('');
+})();
+
+// ---------------- simulation ----------------
+function toast(m) { const t = document.getElementById('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 2400); }
+function control(s, act) {
+  const start = () => { Object.assign(s, { state: 'starting', starting_s: 0, waiting: 0, last_error: null, cooldown_s: 0, problems: [] });
+    const took = 2.5 + Math.random() * 2;
+    setTimeout(() => { setState(s, 'ready', { idle_s: 0, last_start: took }); s.starts++; s.strip = s.strip.slice(1) + 'o';
+      s.ops.unshift(op('start', 'manual', 'ok', took, T0 - now() + took)); toast(`${s.id} woke up in ${secs(took)}`); render(); }, took * 1000); };
+  const stop = then => { Object.assign(s, { state: 'stopping' });
+    setTimeout(() => { setState(s, 'cold', { in_flight: 0, asleep_s: 0 }); s.ops.unshift(op('stop', 'manual', 'ok', 1.6, T0 - now() + 1.6));
+      then ? then() : toast(`${s.id} went to sleep`); render(); }, 1600); };
+  ({ start, stop, restart: () => stop(start) })[act](); render();
+}
+setInterval(() => {
+  if (offline) return; // frozen: the dithered view shows the last known state
+  for (const s of services) {
+    if (s.state === 'starting') s.starting_s++;
+    if (s.id === 'comfyui' && s.state === 'starting' && s.starting_s > 40) { setState(s, 'ready', { waiting: 0, in_flight: 3, idle_s: 0, last_start: 41 }); s.strip = s.strip.slice(1) + 'o'; }
+    if (s.id === 'ollama' && s.state === 'ready') s.in_flight = Math.max(0, Math.min(4, s.in_flight + (Math.random() < .5 ? -1 : 1)));
+    if (s.state === 'ready' || s.state === null) s.in_flight ? (s.idle_s = 0) : s.idle_s++;
+    if (s.state === 'cold') s.asleep_s = (s.asleep_s || 0) + 1;
+    if (s.id === 'llama-70b' && s.state === 'stopping' && ++s.stopping_s > 25) setState(s, 'cold', { asleep_s: 0 });
+    if (s.cooldown_s > 0) s.cooldown_s--;
+  }
+  const h = location.hash || '#/services';
+  if (!main.contains(document.activeElement) && /^#\/(services|activity)/.test(h)) render(); else renderChrome();
+}, 1000);
+
+// ---------------- login, theme, boot ----------------
+let tries = 0;
+document.getElementById('login-form').onsubmit = e => {
+  e.preventDefault(); const b = document.getElementById('login-btn'), m = document.getElementById('login-msg'), k = document.getElementById('key');
+  b.innerHTML = loader(3) + ' Signing in'; b.disabled = true; m.textContent = '';
+  setTimeout(() => { b.textContent = 'Sign in'; b.disabled = false; tries++;
+    if (k.value === 'demo') { tries = 0; k.value = ''; location.hash = '#/services'; return; }
+    m.textContent = tries < 3 ? "That key isn't right." : 'Too many attempts. Try again in 38s.'; }, 700);
+};
+const qp = QP;
+if (offline) document.body.classList.add('stale');
+if (qp.get('theme')) document.documentElement.dataset.theme = qp.get('theme');
+document.getElementById('theme').onclick = () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === 'night' ? '' : 'night'; };
+document.querySelector('.boot .loader').innerHTML = '<i></i>'.repeat(9);
+render();
+const ready = () => { booted = true; renderHer(); cast(); };
+if (qp.has('noboot')) document.getElementById('boot').hidden = true; // booted from the start: render() already cast
+else setTimeout(() => { document.getElementById('boot').classList.add('done'); ready(); }, 1300);
+</script>
+</body>
+</html>

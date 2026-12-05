@@ -60,19 +60,19 @@ New items get the next free ID; never reuse one.
 
 ## Phase 3 — Control API + auth
 
-- [x] **P3.1** `POST /api/v1/services/{id}/start | stop | restart` (driver services only; 409 for `none`); stop drains unless `force=true`; `restart` = drained stop then start, one result; returns the operation's final result (D23, D24)
-- [x] **P3.2** `HESTIA_API_KEY` required on management routes: bearer header or signed session cookie (`POST`/`DELETE /api/v1/session`, rate-limited login); JSON content-type on every mutating request, origin check unless bearer-authenticated; `__Host-` cookie over HTTPS; proxy stays open on the tailnet (D3, D16, D26)
-- [x] **P3.3** `GET /api/v1/config` (no secrets in output)
-- [x] **P3.4** `PUT /api/v1/config` and `PUT`/`DELETE /api/v1/config/services/{id}`: `If-Match` revision (412/428) → validate → atomic write keeping comments (temp + rename in config dir) → hot-swap under D19 (409 for lifecycle changes on a busy service, for removing one with an operation or control action running, and for re-adding an id still serving requests on its removed instance; removed services relinquished); edit tiers `HESTIA_CONFIG_EDITS=exec|routing|tuning|off` → 403 `edit_locked` (D4, D5, D16, D27)
-- [x] **P3.5** Access log as pure ASGI middleware (never `BaseHTTPMiddleware`)
-- [x] **P3.6** Basic metrics as JSON (`GET /api/v1/metrics`): requests, errors by kind, wake count and duration per Service
-- [x] **P3.7** API contract: declared response + error models, stable `operationId`s; `openapi.json` exported by a `just` recipe, CI fails if stale (D15)
-- [x] **P3.8** `GET /api/v1/events` SSE: snapshot on every connect, typed versioned deltas with `seq`, heartbeat, slow-consumer close, cookie or header auth (D23)
-- [x] **P3.9** Separate listeners: proxy port and management port (`HESTIA_ADMIN_PORT`) (D3, D16)
-- [x] **P3.10** Bounded history: config changes and recent operations per service (in memory, last 50) (D16, D23)
-- [x] **P3.11** Tests: config auth, cross-origin/form POST rejected, session expiry and key rotation, login rate limit, edit tiers, stale revision 412, hot-swap of a busy service, SSE reconnect gets a fresh snapshot
+- [x] **P3.1** `POST /api/v1/services/{id}/start | stop | restart` (driver services only; 409 for `none`); stop drains unless `force=true`; `restart` = drained stop then start, one result; returns the operation's final result (D23, D24) (2ffa389)
+- [x] **P3.2** `HESTIA_API_KEY` required on management routes: bearer header or signed session cookie (`POST`/`DELETE /api/v1/session`, rate-limited login); JSON content-type on every mutating request, origin check unless bearer-authenticated; `__Host-` cookie over HTTPS; proxy stays open on the tailnet (D3, D16, D26) (2ffa389)
+- [x] **P3.3** `GET /api/v1/config` (no secrets in output) (2ffa389)
+- [x] **P3.4** `PUT /api/v1/config` and `PUT`/`DELETE /api/v1/config/services/{id}`: `If-Match` revision (412/428) → validate → atomic write keeping comments (temp + rename in config dir) → hot-swap under D19 (409 for lifecycle changes on a busy service, for removing one with an operation or control action running, and for re-adding an id still serving requests on its removed instance; removed services relinquished); edit tiers `HESTIA_CONFIG_EDITS=exec|routing|tuning|off` → 403 `edit_locked` (D4, D5, D16, D27) (2ffa389)
+- [x] **P3.5** Access log as pure ASGI middleware (never `BaseHTTPMiddleware`) (2ffa389)
+- [x] **P3.6** Basic metrics as JSON (`GET /api/v1/metrics`): requests, errors by kind, wake count and duration per Service (2ffa389)
+- [x] **P3.7** API contract: declared response + error models, stable `operationId`s; `openapi.json` exported by a `just` recipe, CI fails if stale (D15) (2ffa389)
+- [x] **P3.8** `GET /api/v1/events` SSE: snapshot on every connect, typed versioned deltas with `seq`, heartbeat, slow-consumer close, cookie or header auth (D23) (2ffa389)
+- [x] **P3.9** Separate listeners: proxy port and management port (`HESTIA_ADMIN_PORT`) (D3, D16) (2ffa389)
+- [x] **P3.10** Bounded history: config changes and recent operations per service (in memory, last 50) (D16, D23) (2ffa389)
+- [x] **P3.11** Tests: config auth, cross-origin/form POST rejected, session expiry and key rotation, login rate limit, edit tiers, stale revision 412, hot-swap of a busy service, SSE reconnect gets a fresh snapshot (2ffa389)
 
-Phase 3 landed as one commit; add its hash to P3.1–P3.11 in the next commit.
+Phase 3 landed as one commit (2ffa389).
 Reviews: each part by a model from the other provider (A Opus → GPT-6.2 Sol,
 B GPT → Opus, C Sonnet → GPT, D GPT → Sonnet); every finding fixed with a
 regression test before the squash.

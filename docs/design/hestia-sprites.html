@@ -1,0 +1,106 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Hestia sprite</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono&display=swap" rel="stylesheet">
+<style>
+body { margin:0; background:#f4f4f2; color:#121212; font:14px "IBM Plex Sans",sans-serif; padding:28px 40px; }
+h1 { font-size:18px; margin:0 0 4px; } h2 { font-size:14px; font-weight:600; margin:0; } p { margin:0; color:#5b5b58; }
+.grid { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:12px; margin:18px 0; }
+.card { background:#fff; border:1px solid #e2e1dd; padding:18px 20px; display:grid; gap:12px; align-content:start; }
+.card.night { background:#1a1a19; border-color:#2a2a28; color:#eeede8; }
+.row { display:flex; align-items:flex-end; gap:20px; }
+.poses { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:12px; margin:12px 0; }
+.mock { position:relative; height:28px; border-top:1px solid #e2e1dd; background:#fff; display:flex; align-items:center; gap:22px;
+  padding:0 16px 0 22px; font:12px "IBM Plex Mono",monospace; color:#95948f; margin-top:40px; }
+.mock b { color:#121212; font-weight:500; }
+.mock .her { position:absolute; left:14px; bottom:0; line-height:0; }
+.pk { position:absolute; line-height:0; }
+.pk-demo { display:flex; gap:24px; align-items:flex-end; }
+.edge-wrap { position:relative; width:150px; margin-top:66px; }
+.edge-wrap.mid { width:90px; margin-top:58px; }
+
+
+.edge { position:relative; z-index:1; height:30px; background:#fff; border-top:1px solid #cfcec9; }
+.mid .edge { height:20px; }
+.cj { position:relative; }
+.cj > div { position:absolute; line-height:0; }
+.cj-wm { top:0; } .cj-her { z-index:1; } .cj-fx { inset:0; z-index:3; pointer-events:none; }
+.cj-card { left:0; right:0; z-index:2; background:#fff; border:1px solid #e2e1dd; display:grid; place-items:center; color:#95948f; line-height:normal !important; }
+.zoom2 .lk-at { transform:translateX(-50%) scale(2); transform-origin:top center; }
+.zoom2 { image-rendering:pixelated; }
+.strip-row { display:flex; gap:14px; align-items:flex-end; margin-top:14px; } .strip-row b { width:70px; font-weight:500; }
+.fr { display:grid; gap:4px; justify-items:center; font-size:11px; color:#95948f; }
+.frame { position:relative; background:#fff; border:1px solid #e2e1dd; line-height:0; padding:0 4px; }
+.frame > svg { position:relative; z-index:0; }
+.fedge { position:absolute; left:0; right:0; bottom:0; height:6px; background:#fff; border-top:1px solid #cfcec9; z-index:1; }
+.ffront { position:absolute; left:4px; top:0; z-index:2; }
+.sit { position:absolute; left:0; top:0; line-height:0; }
+.lk-at { position:absolute; left:50%; top:140px; transform:translateX(-50%); }
+.edge-wrap { margin-top:96px !important; } .edge-wrap.mid { margin-top:70px !important; }
+.pk-demo { flex-wrap:wrap; }
+.slot { position:relative; margin-top:56px; }
+.slot .mock { margin-top:0; z-index:1; }
+.card-wrap { position:absolute; left:50%; top:225px; transform:translateX(-50%); width:300px; height:110px; }
+.card-wrap .card-at { position:absolute; inset:0; transform:none; left:0; top:0; }
+.empty-wrap { position:relative; margin-top:70px; }
+.empty-panel { position:relative; z-index:1; background:#fff; border:1px solid #e2e1dd; height:150px; display:grid; place-content:center; justify-items:center; gap:6px; color:#5b5b58; }
+.empty-panel b { color:#121212; }
+.stage { position:relative; height:420px; margin-top:12px; background:#f4f5f7; border:1px solid #e0e2e7; overflow:hidden; color:#17181d; --wm-ink:#1a1c2e; --wm-shadow:#a4a7b7; --wm-shadow-op:1; }
+.stage.night { background:#121211; border-color:#2a2a28; color:#eeede8; }
+.stage::after { content:""; position:absolute; left:0; right:0; bottom:0; height:64px; background: linear-gradient(#cfcec9 0 0) bottom / 100% 44px no-repeat, repeating-conic-gradient(#cfcec9 0 25%, transparent 0 50%) 0 0 / 6px 6px; }
+.stage.night::after { background: linear-gradient(#3a3a37 0 0) bottom / 100% 44px no-repeat, repeating-conic-gradient(#3a3a37 0 25%, transparent 0 50%) 0 0 / 6px 6px; }
+.wm-at { position:absolute; left:50%; top:36px; transform:translateX(-50%); }
+.her-at { position:absolute; left:calc(50% - 290px); bottom:40px; z-index:1; }
+.card-at { position:absolute; left:50%; top:250px; transform:translateX(-50%); width:300px; height:110px; background:#fff; border:1px solid #e2e1dd; display:grid; place-items:center; color:#95948f; z-index:1; }
+.night .card-at { background:#1a1a19; border-color:#2a2a28; color:#6f6e69; }
+svg { shape-rendering:crispEdges; display:block; }
+</style></head><body>
+<h1>Hestia sprite: poses</h1>
+<p>About 2.7 heads tall, RPG proportions. Silhouette mark: the long twin tails. Each pose at 1&times; and 3&times;.</p>
+<div id="out"></div>
+<script src="wordmark.js"></script>
+<script src="hestia.js"></script>
+<script>
+// The sheet: every animation of hestia.js, at the sizes the app uses. The rig itself lives in hestia.js.
+const { SEQ, peek, peekTop, peekFrames, conjure } = Hestia;
+let uid = 0;
+const later = [];
+function peekSlot(name, scale, left, opaque) { // back layer, the opaque thing she peeks over, front layer
+  const id = 'pk' + uid++, top = peekTop(scale);
+  later.push(() => peek(document.getElementById(id + 'b'), document.getElementById(id + 'f'), name, scale));
+  return `<div class="pk" id="${id}b" style="left:${left}px;top:${top}px;z-index:0"></div>${opaque}<div class="pk" id="${id}f" style="left:${left}px;top:${top}px;z-index:2"></div>`;
+}
+function lockup(h) { // wordmark, GAP, then the card she stands behind
+  const id = 'cj' + uid++, BW = 360, GAP = 72, CARD = 150, wmH = h * 10.7 / 7;
+  later.push(() => { const box = document.getElementById(id), q = s => box.querySelector(s);
+    conjure({ box, wm: q('.cj-wm'), card: q('.cj-card'), her: q('.cj-her'), fx: q('.cj-fx') }); });
+  return `<div class="cj" id="${id}" style="width:${BW}px;height:${Math.round(wmH + GAP) + CARD}px">
+    <div class="cj-wm" style="left:0;right:0;display:flex;justify-content:center">${wordmark(h, { star: true, shadow: 'dither' })}</div>
+    <div class="cj-her"></div>
+    <div class="cj-card" style="top:${Math.round(wmH + GAP)}px;height:${CARD}px">API key field and Sign in</div>
+    <div class="cj-fx"></div></div>`;
+}
+
+let html = `<h2 style="margin-top:22px">Status line peeks, animated (3&times; and 2&times;)</h2><div class="poses">`;
+for (const n of Object.keys(SEQ))
+  html += `<div class="card"><h2>${n[0].toUpperCase() + n.slice(1)}${SEQ[n].loop ? '' : ' <button onclick="replay()" style="font:12px inherit;margin-left:8px">replay</button>'}</h2>
+    <div class="pk-demo"><div class="edge-wrap">${peekSlot(n, 3, 24, '<div class="edge"></div>')}</div><div class="edge-wrap mid">${peekSlot(n, 2, 12, '<div class="edge"></div>')}</div></div><p>${SEQ[n].note}</p></div>`;
+html += '</div>';
+html += `<h2 style="margin-top:34px">Frames</h2><p>Every frame of each animation, in order, with its duration.</p>`;
+for (const n of Object.keys(SEQ)) html += `<div class="strip-row"><b>${n}</b>${peekFrames(n, 2).map((fr, i) =>
+  `<div class="fr"><div class="frame">${fr.html[0]}<div class="fedge"></div><div class="ffront">${fr.html[1]}</div></div><span>${SEQ[n].frames[i].ms || 'hold'}${SEQ[n].frames[i].ms ? ' ms' : ''}</span></div>`).join('')}</div>`;
+html += `<h2 style="margin-top:34px">In the status line (2&times;)</h2>`;
+html += ['quiet', 'busy', 'dozing', 'alarmed'].map(n => `<div class="slot">${peekSlot(n, 2, 6,
+  `<div class="mock"><span style="padding-left:62px">connected</span><span>revision <b>a3f91c2e</b></span><span>${SEQ[n].note}</span></div>`)}</div>`).join('');
+html += `<h2 style="margin-top:34px">Login: she conjures the dot</h2><p>Waist-up behind the sign-in card, clear of the letters. She cups a light at her chest, raises her hand, and a gold trail arcs over the word and becomes the star on the "i". Plays once (<button onclick="replay()" style="font:12px inherit">replay</button>), then idles. Actual size, then 2&times;. Header and favicon keep the plain wordmark.</p>`;
+html += `<div class="stage" style="height:380px"><div class="lk-at" style="top:40px">${lockup(64)}</div></div>`;
+html += `<div class="stage zoom2" style="height:660px"><div class="lk-at" style="top:20px">${lockup(64)}</div></div>`;
+html += `<h2 style="margin-top:34px">Empty state (2&times;)</h2>`;
+html += `<div class="empty-wrap">${peekSlot('curious', 2, 980, '<div class="empty-panel"><b>No services yet</b><span>Add one here, or list it under services: in hestia.yml.</span></div>')}</div>`;
+html += `<h2 style="margin-top:34px">Night</h2><p>On a dark page the outline on the outer side of her hair turns to her hair's highlight (<code>--rim</code>), so the navy tails keep their shape.</p>`;
+html += `<div class="stage night" style="height:200px;--rim:#566aa8;background:#121316"><div style="position:absolute;left:40px;top:${-peekTop(3) + 20}px;width:400px">${peekSlot('quiet', 3, 24, '<div class="edge" style="background:#1a1b1e;border-color:#3a3d44"></div>')}</div>
+  <div style="position:absolute;left:520px;top:${-peekTop(2) + 40}px;width:300px">${peekSlot('busy', 2, 12, '<div class="edge" style="background:#1a1b1e;border-color:#3a3d44"></div>')}</div></div>`;
+document.getElementById('out').innerHTML = html;
+const go = () => later.forEach(f => f());
+window.replay = go;
+// the lockup measures the page: wait for the fonts so the layout has settled
+document.fonts.ready.then(go);
+</script></body></html>
