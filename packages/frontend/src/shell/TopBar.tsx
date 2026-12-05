@@ -1,19 +1,15 @@
 import { useEffect, useRef } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router'
-import { useConnection } from '../api/live'
 import { useLogout } from '../api/session'
 import { Wordmark } from '../pixel/Wordmark'
-import { Loader, Sprite } from '../pixel/sprites'
 import { Icon } from '../ui/icon'
 import { useToast } from '../ui/toast'
 import { FleetBar } from './FleetBar'
 import { useSearch } from './search'
-import { setTheme, useTheme } from './theme'
+import { ThemeMenu } from './ThemeSwitch'
 
 export function TopBar() {
-  const conn = useConnection()
   const [query, setQuery] = useSearch()
-  const theme = useTheme()
   const logout = useLogout()
   const toast = useToast()
   const navigate = useNavigate()
@@ -44,13 +40,6 @@ export function TopBar() {
           <NavLink to="/config">Config</NavLink>
         </nav>
         <div className="right">
-          <span className="live" role="status">
-            {conn === 'live' ? (
-              <><Sprite name="dot" size={14} /><span>Live</span></>
-            ) : (
-              <><Loader color="var(--change)" /><span style={{ color: 'var(--change-t)' }}>{conn === 'connecting' ? 'Connecting' : 'Reconnecting'}</span></>
-            )}
-          </span>
           <label className="search">
             <Icon name="search" />
             <input
@@ -71,9 +60,7 @@ export function TopBar() {
             />
             <kbd>/</kbd>
           </label>
-          <button className="icon-btn" title="Switch day / night" onClick={() => setTheme(theme === 'night' ? 'day' : 'night')}>
-            <Icon name="half" />
-          </button>
+          <ThemeMenu />
           <button className="icon-btn" title="Sign out" onClick={() => logout.mutate(undefined, { onError: e => toast(`Couldn't sign out: ${e.message}`) })} disabled={logout.isPending}>
             <Icon name="out" />
           </button>

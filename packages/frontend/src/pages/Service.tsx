@@ -97,13 +97,13 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
         <div className="dstrip">
           <div className="lbl">
             <span>Last 6 hours</span>
-            <span className="legend" aria-hidden="true">
+            {!isManaged ? <span>Not managed: Hestia only forwards requests to it, so it has no wake or sleep history.</span> : <span className="legend" aria-hidden="true">
               <span><i />awake</span>
               <span><i style={{ background: 'var(--change)' }} />waking</span>
               <span><i style={{ background: 'var(--fail)' }} />failed start</span>
               <span><i style={{ background: 'var(--cell)' }} />asleep</span>
               <span><i className="nohist" />no history</span>
-            </span>
+            </span>}
           </div>
           <Strip s={s} ops={history.ops} capped={history.capped} since={since} now={now} big />
           <Axis />

@@ -15,6 +15,6 @@ test('the dashboard shows stale state during a backend restart and reconnects', 
   await hestia.restart()
   // Lasting state first; the "Reconnected" toast only shows for a moment, so it isn't the proof.
   await expect(stale).toBeHidden({ timeout: 15_000 })
-  await expect(page.getByText('Live', { exact: true })).toBeVisible()
+  await expect(page.getByRole('status').getByText('connected', { exact: true })).toBeVisible()
   await expect(start).toBeEnabled()
 })

@@ -23,7 +23,7 @@ export const test = base.extend<{ hestia: Harness; signIn: (path?: string) => Pr
       await page.goto(path)
       await submitKey(page, hestia.apiKey)
       await expect(page).toHaveURL(hestia.adminUrl + path)
-      await expect(page.getByText('Live', { exact: true })).toBeVisible()
+      await expect(page.getByRole('status').getByText('connected', { exact: true })).toBeVisible()
     })
   },
 })

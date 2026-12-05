@@ -3,8 +3,8 @@
 // 50 per service), so time it doesn't cover is hatched ("no history"), never guessed as asleep.
 import type { LifecycleState, OperationRecord } from '../api/client'
 
-/** on = awake, wake = waking, bad = a failed start, '' = asleep, none = no history. */
-export type Cell = 'on' | 'wake' | 'bad' | '' | 'none'
+/** on = awake, wake = waking, bad = a failed start, '' = asleep, none = no history, off = not managed. */
+export type Cell = 'on' | 'wake' | 'bad' | '' | 'none' | 'off'
 
 export const BLOCKS = 36
 export const BLOCK_S = 600
@@ -14,7 +14,7 @@ export type StripOp = Pick<OperationRecord, 'kind' | 'started_at' | 'duration_s'
 export type StripInput = {
   /** Finished operations, any order. */
   ops: readonly StripOp[]
-  /** The current state (`null`: driver `none`, always on). */
+  /** The current state (`null`: driver `none`, not managed). */
   state: LifecycleState | null
   /** Now, unix seconds. */
   now: number
@@ -25,10 +25,10 @@ export type StripInput = {
   capped: boolean
 }
 
-type Seg = { from: number; to: number; cell: Exclude<Cell, 'none'> }
+type Seg = { from: number; to: number; cell: Exclude<Cell, 'none' | 'off'> }
 
 // When one block holds several states, the rarer, more telling one shows: a 4 s wake isn't lost in 10 min.
-const RANK: Record<Cell, number> = { bad: 4, wake: 3, on: 2, '': 1, none: 0 }
+const RANK: Record<Cell, number> = { bad: 4, wake: 3, on: 2, '': 1, none: 0, off: 0 }
 
 /** What a settled state looks like on the strip; `null` when it says nothing (unknown). */
 function settled(state: LifecycleState | null): Seg['cell'] | null {
@@ -59,7 +59,8 @@ export function stripCells({ ops, state, now, since = null, capped }: StripInput
     if (cell !== null && to > from) segs.push({ from, to, cell })
   }
 
-  if (state === null) return Array<Cell>(BLOCKS).fill('on') // proxied only: always on, as far as Hestia knows
+  // Proxied only: Hestia never starts or stops it and doesn't watch it, so it has nothing to show.
+  if (state === null) return Array<Cell>(BLOCKS).fill('off')
   const list = ops.filter(o => o.kind !== 'observe').toSorted((a, b) => a.started_at - b.started_at)
   const first = list[0]
   const known = since != null && !capped ? Math.min(since, first?.started_at ?? since) : first?.started_at ?? end

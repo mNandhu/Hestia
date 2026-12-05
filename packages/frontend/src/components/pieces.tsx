@@ -22,7 +22,7 @@ export function StateSprite({ s, size = 21, loaderCell }: { s: ServiceView; size
   return <span className={`sp ${fx.cls}`} style={fx.style}>{inner}</span>
 }
 
-const CELL: Record<Cell, string> = { on: 'on', wake: 'wake', bad: 'bad', '': '', none: 'none' }
+const CELL: Record<Cell, string> = { on: 'on', wake: 'wake', bad: 'bad', '': '', none: 'none', off: 'off' }
 
 export type StripProps = {
   s: ServiceView
@@ -38,9 +38,9 @@ export type StripProps = {
 export function Strip({ s, ops, capped, since, now, big }: StripProps) {
   const fx = transition(s)
   const cells = stripCells({ ops, state: s.state, now: serverTime(now) / 1000, since, capped })
-  const label = `Last 6 hours: ${describe(cells)}`
+  const label = s.state === null ? 'Not managed: no wake or sleep history' : `Last 6 hours: ${describe(cells)}`
   return (
-    <div className={`strip${big ? ' big' : ''}`} title="Last 6 hours" role="img" aria-label={label} style={fx.style}>
+    <div className={`strip${big ? ' big' : ''}`} title={s.state === null ? 'Not managed: Hestia only forwards requests, so there is no wake or sleep history' : 'Last 6 hours'} role="img" aria-label={label} style={fx.style}>
       {cells.map((c, i) => (
         <i key={i} className={`${CELL[c]}${fx.cls === 'fx-wake' && i === cells.length - 1 ? ' stamp' : ''}`} />
       ))}

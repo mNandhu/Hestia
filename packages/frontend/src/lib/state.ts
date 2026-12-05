@@ -6,7 +6,8 @@ import type { SpriteName } from '../pixel/sprites'
 export type Tone = 'awake' | 'change' | 'fail' | 'sleep' | 'unknown' | 'always'
 export type Action = 'start' | 'stop' | 'restart'
 
-/** Driver services: Hestia starts and stops them. `driver: none` is proxied only ("Always on"). */
+/** Driver services: Hestia starts and stops them. `driver: none` is proxied only ("Not managed"):
+ * Hestia never starts or stops it, so it doesn't know whether it's up. */
 export const managed = (s: ServiceView) => s.driver !== 'none'
 
 export function tone(s: ServiceView): Tone {
@@ -28,7 +29,7 @@ export function stateLabel(s: ServiceView): string {
     case 'cold': return 'Asleep'
     case 'failed': return 'Failed'
     case 'unknown': return 'Unknown'
-    default: return 'Always on'
+    default: return 'Not managed'
   }
 }
 
@@ -39,7 +40,7 @@ export const spriteFor = (s: ServiceView): SpriteName =>
 /** The Services filter groups. */
 export const groups = {
   all: () => true,
-  awake: (s: ServiceView) => s.state === 'ready' || s.state === null,
+  awake: (s: ServiceView) => s.state === 'ready',
   changing: (s: ServiceView) => s.state === 'starting' || s.state === 'stopping',
   asleep: (s: ServiceView) => s.state === 'cold',
   issues: (s: ServiceView) => s.state === 'failed' || s.state === 'unknown',

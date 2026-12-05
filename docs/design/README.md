@@ -49,7 +49,9 @@ not navy. Small text (`ink-3`, state colours as text) reaches 4.5:1 on `bg` and 
 | fleet bar, asleep slot | `sleep`, white text | `sleep`, dark text |
 | wordmark letters / dither (`wm-ink`, `wm-shadow`, opaque) | `#1a1c2e` / `#a4a7b7` | `#ecedf0` / `#535762` |
 
-Day is the default and night is a toggle. Primary buttons are ink. The favicon's
+The theme is System (follow the OS; the default until one is picked), Day or Night,
+remembered in the browser: a System / Day / Night icon switch in the login page's top-right
+corner, and a menu under the top bar's theme button (its icon shows the choice). Primary buttons are ink. The favicon's
 resting colour follows `wm-ink`. On login, the conjured star lands gold (her magic's
 colour) for one beat, then settles to the letters' colour; gold appears nowhere else,
 since amber means waking.
@@ -77,13 +79,14 @@ Each of these carries information.
 
 - State sprites on a 7×7 grid at integer scale (3 px per pixel in lists,
   6 px in the service header): sun = awake (rays flicker while requests are in
-  flight), moon = asleep, × = failed, ? = unknown, plug = always on (proxy only).
+  flight), moon = asleep, × = failed, ? = unknown, plug = not managed (proxy only).
   Always next to a text label.
 - The pixel loader (3×3 cells lighting in turn): waking, going to sleep, buttons
   and checks in progress, app loading. Reversed for going to sleep.
 - A "last 6 hours" strip per service: one block per 10 minutes. Ink = awake,
   amber = waking, red = failed start, blank = asleep, hatched = no history (before
-  the in-memory history starts: after a restart, or a busy service's capped log).
+  the in-memory history starts: after a restart, or a busy service's capped log),
+  hollow = not managed (`driver: none`: Hestia only forwards requests, so it has no history).
   Large version with a time axis and legend on the service page.
 - The idle countdown: one pixel segment per minute left, amber near the end.
 - The status bar: a 5 px strip under the top bar with one block per service in its
@@ -148,10 +151,10 @@ instead of the sparkle.
 
 ## Screens
 
-- Top bar: wordmark, tabs (Services, Activity, Config), live status, search (`/`),
-  day/night, sign out, then the status bar. No side rail.
+- Top bar: wordmark, tabs (Services, Activity, Config), search (`/`),
+  theme (system / day / night), sign out, then the status bar. No side rail.
 - Status line: a 28 px footer in mono, always visible, with Hestia peeking over
-  its left end. Connection, config revision, uptime, the edit level ("edits up to
+  its left end. Connection (the only place it shows), config revision, uptime, the edit level ("edits up to
   routing"), service count, and the key hints.
 - Services: status filter (All / Awake / Changing / Asleep / Issues), then a
   table: sprite and name with upstream, state label and a one-line reason, the
@@ -167,7 +170,8 @@ instead of the sparkle.
   settings summary with a health check button.
 - Config: service list (sprites, error counts), form in three sections by edit
   tier (sleep and limits, routing, commands); locked tiers greyed with the reason;
-  per-field errors; the "changed on disk, reload" banner; revision in the footer.
+  per-field errors; the "changed on disk, reload" banner; the form's revision in the footer
+  only when it differs from the running one (the status line shows that).
 - Activity: one 6-hour lane per managed service, stacked on a shared time axis, so
   you can see what was awake at the same time; below it, every start and stop
   across services, newest first.
@@ -197,7 +201,7 @@ the stream is back. On reconnect the state is refetched and a toast says so. In 
 prototype, `?offline` starts in this state and clicking Live toggles it.
 
 Labels use plain states ("Awake", "Waking", "Going to sleep", "Asleep", "Failed",
-"Unknown", "Always on"); actions keep the API's names (Start, Stop, Restart).
+"Unknown", "Not managed"); actions keep the API's names (Start, Stop, Restart).
 
 ## Backend notes for P4
 

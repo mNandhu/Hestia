@@ -83,6 +83,8 @@ function Editor({ selected, config, query, issues, setIssues }: {
     base.revision !== config.revision || Boolean(liveRevision && liveRevision !== base.revision && liveRevision !== base.running_revision)
   )
   const needsReload = stale || staleDraft
+  // The status line shows the running revision; the form's own is shown only when it differs.
+  const running = liveRevision ?? base.running_revision
   const currentIssues = Object.hasOwn(issues, id) ? issues[id] : noIssues
 
   // Only API writes emit config.changed. Check for hand edits while a draft is open.
@@ -310,7 +312,11 @@ function Editor({ selected, config, query, issues, setIssues }: {
               errors={{ ...currentIssues.fields, ...localErrors }} disabled={pending || missing || (!selected && !canRoute)} change={change} />
           )}
           <div className="ffoot">
-            <span className="rev">Revision <span className="mono">{base.revision}</span></span>
+            {running && running !== base.revision ? (
+              <span className="rev" title="The status line shows the running revision">
+                Form revision <span className="mono">{base.revision.slice(0, 8)}</span>, running <span className="mono">{running.slice(0, 8)}</span>
+              </span>
+            ) : <span />}
             <div className="config-actions">
               <button type="button" className="btn quiet" disabled={!dirty || pending} onClick={() => void discard()}>Discard</button>
               <button className="btn ink notch" disabled={!canSave}>{mutation.isPending ? 'Saving…' : 'Save changes'}</button>

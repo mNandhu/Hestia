@@ -12,6 +12,7 @@ export function useKeys(handle: (e: KeyboardEvent) => boolean | void) {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || (e.repeat && e.key === 'Enter')) return
       if (document.querySelector('.dlg-back')) return
+      if (e.target instanceof Element && e.target.closest('[role="menu"]')) return // an open menu's own keys
       // Where the key was pressed, not what has focus now: a field may have blurred itself on the way (search on Esc).
       const el = e.target instanceof Element ? e.target : document.activeElement
       if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return

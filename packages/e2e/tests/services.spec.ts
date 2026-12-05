@@ -5,7 +5,7 @@ test('rows show service states and update live after a start', async ({ page, si
   const sleeper = serviceRow(page, 'sleeper')
   await expect(sleeper.getByText('Asleep', { exact: true })).toBeVisible()
   await expect(serviceRow(page, 'broken').getByText('Asleep', { exact: true })).toBeVisible()
-  await expect(serviceRow(page, 'passthrough').getByText('Always on', { exact: true })).toBeVisible()
+  await expect(serviceRow(page, 'passthrough').getByText('Not managed', { exact: true })).toBeVisible()
 
   const documentStarted = await page.evaluate(() => performance.timeOrigin)
   await sleeper.getByRole('button', { name: 'Start sleeper', exact: true }).click()

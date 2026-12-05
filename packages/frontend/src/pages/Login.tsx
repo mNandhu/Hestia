@@ -8,6 +8,7 @@ import { Loader, starRects } from '../pixel/sprites'
 import { Wordmark } from '../pixel/Wordmark'
 import { SetupError } from '../shell/AppShell'
 import { useBooted } from '../shell/boot'
+import { ThemeSwitch } from '../shell/ThemeSwitch'
 import { useReducedMotion } from '../ui/motion'
 
 // Faint pixel stars behind the page: [left %, top %, scale].
@@ -152,6 +153,7 @@ export default function Login() {
   return (
     <div className="center">
       <Sky />
+      <ThemeSwitch className="login-theme" />
       <div className="login" ref={box}>
         <Wordmark height={height} />
         <div className="cj-her" ref={her} aria-hidden="true" />

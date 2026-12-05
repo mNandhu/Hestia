@@ -23,7 +23,7 @@ export function StatusLine() {
   return (
     <>
       <footer className="statusline">
-        <span className="conn">
+        <span className="conn" role="status">
           {conn === 'live' ? <><Sprite name="dot" size={7} />connected</> : <><Loader cell={2} color="var(--change)" />{conn === 'connecting' ? 'connecting' : 'reconnecting'}</>}
         </span>
         {revision && <span className="rev">revision <b>{revision.slice(0, 8)}</b></span>}

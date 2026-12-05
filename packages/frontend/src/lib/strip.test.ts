@@ -20,8 +20,8 @@ describe('stripCells', () => {
     expect(cells).toHaveLength(36)
   })
 
-  it('is all on for a proxy-only service', () => {
-    expect(stripCells({ ops: [], state: null, now: NOW, capped: false })).toEqual(Array(36).fill('on'))
+  it('is all off (not managed) for a proxy-only service', () => {
+    expect(stripCells({ ops: [], state: null, now: NOW, capped: false })).toEqual(Array(36).fill('off'))
   })
 
   it('hatches everything before the history when the server start is unknown', () => {
