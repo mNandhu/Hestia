@@ -79,12 +79,12 @@ regression test before the squash.
 
 ## Phase 4 — Dashboard
 
-- [x] **P4.1** pnpm workspace; `packages/frontend` (React, react-router, TanStack Query, Tailwind); builds into the backend package; Vite proxies `/api` in dev; API types generated from `openapi.json`. Build lands in `src/hestia/web/` (gitignored); CI job `frontend` checks types, lint and build
-- [x] **P4.2** Serve the built UI on the management port, mounted after the API routes. `uv build` includes the gitignored `web/` in the wheel when the frontend is built first. The image build is tracked in X1.
-- [x] **P4.3** Services page: state, in-flight, idle time, health, last error, recent start/stop history (live via SSE); start/stop/restart
-- [x] **P4.4** Config editor (validates server-side, shows errors per service)
-- [x] **P4.5** Login/logout: API key entry exchanged for the session cookie; key never stored in JS; all mutations sent as JSON (D26)
-- [x] **P4.6** `packages/e2e`: Playwright against a fake upstream + script-based `command` drivers; CI job
+- [x] **P4.1** pnpm workspace; `packages/frontend` (React, react-router, TanStack Query, Tailwind); builds into the backend package; Vite proxies `/api` in dev; API types generated from `openapi.json`. Build lands in `src/hestia/web/` (gitignored); CI job `frontend` checks types, lint and build (7e0d3da)
+- [x] **P4.2** Serve the built UI on the management port, mounted after the API routes. `uv build` includes the gitignored `web/` in the wheel when the frontend is built first. The image build is tracked in X1. (7e0d3da)
+- [x] **P4.3** Services page: state, in-flight, idle time, health, last error, recent start/stop history (live via SSE); start/stop/restart (7e0d3da)
+- [x] **P4.4** Config editor (validates server-side, shows errors per service) (7e0d3da)
+- [x] **P4.5** Login/logout: API key entry exchanged for the session cookie; key never stored in JS; all mutations sent as JSON (D26) (7e0d3da)
+- [x] **P4.6** `packages/e2e`: Playwright against a fake upstream + script-based `command` drivers; CI job (7e0d3da)
 
 ## Phase 5 — Websockets
 

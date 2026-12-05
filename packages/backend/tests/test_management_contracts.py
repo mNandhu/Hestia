@@ -258,14 +258,40 @@ def test_session_ttl_must_be_finite_and_positive(tmp_path, ttl):
 
 
 @pytest.mark.parametrize(
-    ("key", "warns"),
+    ("key", "error", "warns"),
     [
-        (None, "not set"),
-        ("", "not set"),
-        ("short", "shorter than 32"),
-        ("k" * 32, None),
+        (None, True, None),
+        ("", True, None),
+        ("   ", True, None),
+        (" " + "k" * 32, True, None),
+        ("k" * 32 + "\n", True, None),
+        ("short", False, "shorter than 32"),
+        ("k" * 32, False, None),
     ],
 )
-def test_api_key_warning(tmp_path, key, warns):
-    w = Settings(home=tmp_path, api_key=key).api_key_warning()
+def test_api_key_error_and_warning(tmp_path, key, error, warns):
+    settings = Settings(home=tmp_path, api_key=key)
+    assert (settings.api_key_error() is not None) == error
+    w = settings.api_key_warning()
     assert (w is None) if warns is None else (warns in w)
+
+
+def test_serve_refuses_to_start_without_an_api_key(tmp_path, monkeypatch, capsys):
+    import os
+
+    import hestia.main
+    from hestia import cli
+
+    (tmp_path / "hestia.yml").write_text("services: {}\n")
+    monkeypatch.chdir(tmp_path)  # no stray .env
+    for name in os.environ:  # settings match env names case-insensitively
+        if name.upper().startswith("HESTIA_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("HESTIA_HOME", str(tmp_path))
+
+    def boom(*a, **k):
+        raise AssertionError("the app was built")
+
+    monkeypatch.setattr(hestia.main, "create_app", boom)
+    assert cli.main(["serve"]) == 2
+    assert "HESTIA_API_KEY is not set" in capsys.readouterr().err

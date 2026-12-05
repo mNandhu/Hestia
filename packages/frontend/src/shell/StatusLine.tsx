@@ -26,9 +26,9 @@ export function StatusLine() {
         <span className="conn">
           {conn === 'live' ? <><Sprite name="dot" size={7} />connected</> : <><Loader cell={2} color="var(--change)" />{conn === 'connecting' ? 'connecting' : 'reconnecting'}</>}
         </span>
-        {revision && <span>revision <b>{revision.slice(0, 8)}</b></span>}
+        {revision && <span className="rev">revision <b>{revision.slice(0, 8)}</b></span>}
         {up != null && <span>up <b>{Math.floor(up / 86400)}d {Math.floor((up % 86400) / 3600)}h</b></span>}
-        {config.data && <span>{EDITS[config.data.edit_level]}</span>}
+        {config.data && <span className="edits">{EDITS[config.data.edit_level]}</span>}
         <span><b>{services.length}</b> service{services.length === 1 ? '' : 's'}</span>
         <span className="keys">
           <kbd>↑</kbd><kbd>↓</kbd><span>select</span><kbd>enter</kbd><span>open</span>

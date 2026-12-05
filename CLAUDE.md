@@ -10,12 +10,12 @@ without checking the plan's "dropped" list).
 
 ## Commands
 
-`just` lists them. Common: `just dev` (proxy :8080 + management :8081, restarted on
-code changes via watchfiles), `just test [-k x]`, `just openapi` (regenerate
+`just` lists them. Common: `just dev` (gateway: proxy :8080 + management :8081, restarted on
+code changes via watchfiles, plus the Vite dev server; `just dev-api` is the gateway alone), `just test [-k x]`, `just openapi` (regenerate
 `packages/backend/openapi.json` and the dashboard's types after changing management
 routes; a test fails if the schema is stale, CI also checks the types), `just lint`
 (backend + dashboard), `just fmt`, `just check` (validate `hestia.yml`), `just web`
-(dashboard dev server, alongside `just dev`), `just web-build`, `just e2e`
+(dashboard dev server alone; it reads `HESTIA_ADMIN_PORT`/`HESTIA_ADMIN_URL` from the root `.env`), `just web-build`, `just e2e`
 (dashboard end-to-end tests after `pnpm install` and `pnpm exec playwright install chromium`).
 Backend venv lives in `packages/backend/.venv`; run Python via
 `uv run --project packages/backend ...` or from inside `packages/backend`.

@@ -37,7 +37,9 @@ def _check(settings: Settings, registry: Registry) -> int:
         return 1
     ids = ", ".join(ok) or "(none)"
     print(f"{settings.config_path}: ok — services: {ids}")
-    if warning := settings.api_key_warning():
+    if error := settings.api_key_error():
+        print(f"hestia: warning: {error}; hestia serve won't start", file=sys.stderr)
+    elif warning := settings.api_key_warning():
         print(f"hestia: warning: {warning}", file=sys.stderr)
     return 0
 
@@ -98,6 +100,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "check":
         return _check(settings, registry)
+
+    if error := settings.api_key_error():
+        print(f"hestia: {error}", file=sys.stderr)
+        return 2
 
     import asyncio
 

@@ -21,7 +21,9 @@ See the plan for upcoming dashboard features.
 
 ```bash
 cp hestia.example.yml hestia.yml   # edit services
-just dev                           # proxy on :8080 and management on :8081 with reload
+cp .env.example .env               # set HESTIA_API_KEY (openssl rand -hex 32)
+pnpm install --frozen-lockfile     # dashboard dependencies (for `just dev`)
+just dev                           # gateway (proxy :8080, management :8081) + dashboard dev server, with reload
 curl localhost:8080/services/ollama/api/tags
 ```
 
@@ -32,10 +34,11 @@ address, e.g. `OLLAMA_BASE_URL=http://hestia:8080/services/ollama`.
 
 The management listener serves the built dashboard at `http://localhost:8081/`.
 Run `pnpm install --frozen-lockfile` and `just web-build` to build it locally,
-or run `just web` alongside `just dev` for frontend development.
+or open the Vite URL that `just dev` prints for frontend development.
 
 For dashboard end-to-end tests, install Chromium with `pnpm exec playwright install chromium` and run `just e2e`.
 
+- `HESTIA_API_KEY` (required) is the key you sign in with; `hestia serve` won't start without it.
 - `HESTIA_ADMIN_PORT` sets the management port (default `8081`).
 - `HESTIA_WEB_DIR` overrides the dashboard directory, which defaults to `web/` inside
   the installed `hestia` package. Relative paths resolve against `HESTIA_HOME`.
@@ -51,4 +54,4 @@ CLAUDE.md           commands, invariants, gotchas
 
 ## Commands
 
-`just` lists recipes: `dev`, `serve`, `test`, `lint`, `fmt`.
+`just` lists recipes: `dev`, `dev-api`, `serve`, `test`, `lint`, `fmt`.

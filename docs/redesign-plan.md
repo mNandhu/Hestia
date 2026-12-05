@@ -144,7 +144,7 @@ comfyui:
   directory) → hot-swap Registry under D19; edit tiers via `HESTIA_CONFIG_EDITS`;
   bounded config change history.
 - API key (`HESTIA_API_KEY`) required on management routes (bearer header or
-  session cookie); origin checks on every mutating request (D26). Proxy stays open.
+  session cookie; `hestia serve` refuses to start without one, 2026-12-05); origin checks on every mutating request (D26). Proxy stays open.
 - Structured access log as pure ASGI middleware; basic metrics as JSON (`GET /api/v1/metrics`).
 - API contract (D15): declared response + error models, stable `operationId`s,
   `openapi.json` exported by a `just` recipe and checked in CI.

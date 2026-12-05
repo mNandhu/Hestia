@@ -67,7 +67,11 @@ export function useControl() {
   const enabled = (s: ServiceView, a: Action) => conn === 'live' && can(s, a) && !running(s.id)
 
   async function run(s: ServiceView, action: Action) {
-    if (conn !== 'live' || !managed(s) || running(s.id) || locked.has(s.id)) return
+    if (conn !== 'live' || running(s.id) || locked.has(s.id)) return
+    if (!managed(s)) {
+      toast(`${s.id} is proxy-only: Hestia doesn't start or stop it`)
+      return
+    }
     if (!can(s, action)) {
       toast(cant(s, action))
       return

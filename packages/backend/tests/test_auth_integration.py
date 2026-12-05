@@ -90,7 +90,7 @@ async def test_session_requires_auth_and_reports_bearer(make_client, upstream):
         assert response.status_code == 204
 
 
-@pytest.mark.parametrize("key", [None, ""])
+@pytest.mark.parametrize("key", [None, "", "   "])
 async def test_login_fails_closed_without_a_key(make_client, upstream, key):
     async with (
         make_client(upstream, api_key=key) as (_, app),

@@ -39,11 +39,17 @@ function Chrome() {
   useEffect(() => {
     scrollTo(0, 0) // returns a Promise in newer browsers: don't return it from the effect
   }, [pathname])
-  // Moving the mouse hides the keyboard selection brackets; a key brings them back (pages remove it).
+  // Moving the mouse or touching hides the keyboard selection brackets; a key brings them back (pages remove
+  // it). A touch screen starts without them: there may be no keyboard at all.
   useEffect(() => {
     const move = () => document.body.classList.add('mouse')
+    if (matchMedia('(hover: none)').matches) move()
     addEventListener('mousemove', move, { passive: true })
-    return () => removeEventListener('mousemove', move)
+    addEventListener('touchstart', move, { passive: true })
+    return () => {
+      removeEventListener('mousemove', move)
+      removeEventListener('touchstart', move)
+    }
   }, [])
   return (
     <div id="app">

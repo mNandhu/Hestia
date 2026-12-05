@@ -3,7 +3,8 @@
 `require_auth` protects every management API route except login and logout
 (see `main.create_admin_app`). Rules:
 
-- `HESTIA_API_KEY` unset → 503 `auth_not_configured` (fail closed).
+- `HESTIA_API_KEY` unset → 503 `auth_not_configured` (fail closed). `hestia serve`
+  refuses to start without one; this covers apps built without it (tests, embedding).
 - An `Authorization` header present → it alone decides: `Bearer <key>`,
   constant-time compare; anything else → 401. Never fall back to the cookie
   (the origin check exempts bearer requests, so a bogus header must not let a
@@ -76,7 +77,7 @@ def session_cookie_name(request: Request) -> str:
 def configured_api_key(request: Request) -> bytes:
     key = get_runtime(request).settings.api_key
     value = key.get_secret_value() if key is not None else ""
-    if not value:
+    if not value.strip():
         raise ApiError(
             503, "auth_not_configured", "set HESTIA_API_KEY to use the management API"
         )

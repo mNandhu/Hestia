@@ -29,8 +29,9 @@ class Settings(BaseSettings):
     admin_port: int = 8081
     # Built dashboard. Relative overrides resolve against `home`.
     web_dir: Path = Path(__file__).resolve().parents[1] / "web"
-    # Management API key (D26). Unset = every management route answers 503
-    # `auth_not_configured` (fail closed); the proxy keeps working.
+    # Management API key (D26). Required: `hestia serve` refuses to start
+    # without it. An app built without one (tests, embedding) answers 503
+    # `auth_not_configured` on every management route (fail closed).
     api_key: SecretStr | None = None
     # Dashboard session lifetime (D26).
     session_ttl_s: float = Field(default=7 * 24 * 3600, gt=0, allow_inf_nan=False)
@@ -47,12 +48,27 @@ class Settings(BaseSettings):
     # Seconds of silence on the SSE stream before a `: ping` comment (D23).
     sse_heartbeat_s: float = Field(default=15.0, gt=0)
 
-    def api_key_warning(self) -> str | None:
-        """Why the API key is unusable or weak, if it is."""
+    def api_key_error(self) -> str | None:
+        """Why the gateway can't start for want of an API key, if it can't."""
         key = self.api_key.get_secret_value() if self.api_key is not None else ""
-        if not key:
-            return "HESTIA_API_KEY is not set: the management API answers 503"
-        if len(key) < MIN_API_KEY_LENGTH:
+        if not key.strip():
+            return (
+                "HESTIA_API_KEY is not set; the dashboard and management API"
+                " need it. Generate one with `openssl rand -hex 32` and set it"
+                " in the environment or in .env"
+            )
+        if key != key.strip():
+            # Bearer auth trims the key it's sent, so a padded key could never match.
+            return (
+                "HESTIA_API_KEY starts or ends with whitespace; remove it"
+                " (check the quoting in .env)"
+            )
+        return None
+
+    def api_key_warning(self) -> str | None:
+        """Why the API key is weak, if it is."""
+        key = self.api_key.get_secret_value() if self.api_key is not None else ""
+        if key.strip() and len(key) < MIN_API_KEY_LENGTH:
             return (
                 f"HESTIA_API_KEY is shorter than {MIN_API_KEY_LENGTH} characters;"
                 " use a random one (e.g. `openssl rand -hex 32`)"
