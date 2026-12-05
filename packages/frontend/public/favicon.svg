@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 7 7" shape-rendering="crispEdges">
+  <!-- The wordmark star (STAR in pixel/sprites.tsx) in the letters colour (wm-ink). Signed in, useTabStatus swaps in a status-coloured one. -->
+  <style>path { fill: #1a1c2e } @media (prefers-color-scheme: dark) { path { fill: #ecedf0 } }</style>
+  <path d="M3 0h1v2h1v1h2v1h-2v1h-1v2h-1v-2h-1v-1h-2v-1h2v-1h1z"/>
+</svg>
