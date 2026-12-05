@@ -2,8 +2,8 @@
 
 - The **proxy app** (`/services/...`, `/health`) is open to the tailnet. It owns
   the lifespan: the shared upstream HTTP client and `Runtime.open`/`aclose`.
-- The **management app** (`/api/v1/...`, `/health`; the dashboard later) runs
-  on its own port, behind the API key. It has no lifespan of its own: it reads
+- The **management app** (`/api/v1/...`, `/health`, the public dashboard) runs
+  on its own port and protects the API. It has no lifespan of its own: it reads
   the same Runtime, so serve it only while the proxy app's lifespan is open
   (`hestia serve` starts it after the proxy and stops it first).
 
@@ -22,6 +22,7 @@ from hestia.api import config, events, metrics, proxy, services, session
 from hestia.api import errors as api_errors
 from hestia.api.auth import AuthRateLimiter, require_auth
 from hestia.api.csrf import ManagementGuard
+from hestia.api.web import DashboardMount
 from hestia.core.access_log import AccessLog
 from hestia.core.config import API_PREFIX, Settings
 from hestia.core.logging_setup import setup_logging
@@ -58,6 +59,7 @@ def create_admin_app(runtime: Runtime) -> FastAPI:
     protected = [Depends(require_auth)]
     for module in (services, config, events, metrics):
         app.include_router(module.router, prefix=API_PREFIX, dependencies=protected)
+    app.router.routes.append(DashboardMount(runtime.settings.web_path))
     app.add_middleware(ManagementGuard)
     app.add_middleware(AccessLog, listener="admin")
     return app

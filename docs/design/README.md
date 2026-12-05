@@ -205,9 +205,11 @@ Labels use plain states ("Awake", "Waking", "Going to sleep", "Asleep", "Failed"
   50, in memory): lost on restart, and a busy service may not reach back 6 hours.
 - Lock state comes from `GET /api/v1/config` (`edit_level`, `tiers`), so locked
   fields are shown before saving.
-- `invalid_config` gives one message per service (`errors`: id → message), not per
-  field. Inline per-field errors need either structured locations from the backend
-  or parsing the `field: message` parts; decide in P4.4.
+- `invalid_config` gives one message per service (`errors`: id → message).
+  The editor puts recognized `field: message` parts beside their controls,
+  including nested timeout paths and list item errors. Cross-field failures
+  and unrecognized locations appear at the top of the selected service's form.
+  The picker counts both kinds of error for each service.
 
 - The status line's uptime and revision need the server's start time and the
   config revision on a status endpoint; check what `GET /api/v1/config` and the

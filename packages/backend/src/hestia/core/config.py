@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 API_PREFIX = "/api/v1"
@@ -23,10 +23,12 @@ class Settings(BaseSettings):
     # Proxy listener (`/services/...`), open to the tailnet (D3).
     host: str = "0.0.0.0"
     port: int = 8080
-    # Management listener (`/api/...`, later the dashboard). Separate port so
+    # Management listener (`/api/...` and the dashboard). Separate port so
     # proxied apps never share an origin with it (D3, D16). None = `host`.
     admin_host: str | None = None
     admin_port: int = 8081
+    # Built dashboard. Relative overrides resolve against `home`.
+    web_dir: Path = Path(__file__).resolve().parents[1] / "web"
     # Management API key (D26). Unset = every management route answers 503
     # `auth_not_configured` (fail closed); the proxy keeps working.
     api_key: SecretStr | None = None
@@ -64,4 +66,17 @@ class Settings(BaseSettings):
     @property
     def config_path(self) -> Path:
         p = self.config_file.expanduser()
+        return p if p.is_absolute() else self.home / p
+
+    @field_validator("web_dir", mode="before")
+    @classmethod
+    def _web_dir_not_empty(cls, v: object) -> object:
+        # Path("") is ".": an empty HESTIA_WEB_DIR would serve all of `home`.
+        if isinstance(v, str) and not v.strip():
+            raise ValueError("must not be empty")
+        return v
+
+    @property
+    def web_path(self) -> Path:
+        p = self.web_dir.expanduser()
         return p if p.is_absolute() else self.home / p

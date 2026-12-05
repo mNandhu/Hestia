@@ -13,20 +13,32 @@ client ──► hestia:8080/services/ollama/api/chat ──► http://<ollama-h
 
 ## Status
 
-Phase 1: service registry and streaming reverse proxy. Wake/sleep lifecycle,
-the control API and the dashboard come next (see the plan).
+The gateway includes the service registry, streaming proxy, wake/sleep lifecycle,
+and management API. The dashboard scaffold is served on the management port.
+See the plan for upcoming dashboard features.
 
 ## Quick start
 
 ```bash
 cp hestia.example.yml hestia.yml   # edit services
-just dev                           # backend on :8080 with reload
-curl localhost:8080/api/v1/services
+just dev                           # proxy on :8080 and management on :8081 with reload
 curl localhost:8080/services/ollama/api/tags
 ```
 
 Point clients at `http://<hestia>:8080/services/<id>` instead of the service's own
 address, e.g. `OLLAMA_BASE_URL=http://hestia:8080/services/ollama`.
+
+## Dashboard
+
+The management listener serves the built dashboard at `http://localhost:8081/`.
+Run `pnpm install --frozen-lockfile` and `just web-build` to build it locally,
+or run `just web` alongside `just dev` for frontend development.
+
+For dashboard end-to-end tests, install Chromium with `pnpm exec playwright install chromium` and run `just e2e`.
+
+- `HESTIA_ADMIN_PORT` sets the management port (default `8081`).
+- `HESTIA_WEB_DIR` overrides the dashboard directory, which defaults to `web/` inside
+  the installed `hestia` package. Relative paths resolve against `HESTIA_HOME`.
 
 ## Layout
 

@@ -1,0 +1,41 @@
+import { expect, test } from './fixtures'
+
+test('the service page starts its service with the s shortcut', async ({ page, signIn }) => {
+  await signIn('/services/sleeper')
+  await expect(page.getByRole('button', { name: 'Start', exact: true })).toBeEnabled()
+  await page.keyboard.press('s')
+  await expect(page.getByText('Awake', { exact: true })).toBeVisible()
+})
+
+test('Esc in the search box clears it without leaving the service page', async ({ page, signIn }) => {
+  await signIn('/services/sleeper')
+  const search = page.getByRole('textbox', { name: 'Search services' })
+  await page.keyboard.press('/')
+  await expect(search).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(search).not.toBeFocused()
+  await expect(page).toHaveURL(/\/services\/sleeper$/)
+  await page.keyboard.press('Escape') // from the page itself: back to the list
+  await expect(page).toHaveURL(/\/services$/)
+})
+
+test('an unavailable action stays focusable and does nothing; the running one keeps focus', async ({ page, signIn }) => {
+  await signIn('/services/sleeper')
+  const stop = page.getByRole('button', { name: 'Stop', exact: true })
+  await expect(stop).toHaveAttribute('aria-disabled', 'true') // asleep: nothing to stop
+  let posts = 0
+  page.on('request', request => { if (request.method() === 'POST') posts++ })
+  await stop.click({ force: true })
+  expect(posts).toBe(0)
+
+  const start = page.getByRole('button', { name: 'Start', exact: true })
+  await start.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('Awake', { exact: true })).toBeVisible()
+  await expect(start).toBeFocused()
+})
+
+test('an unknown service has a not-found state', async ({ page, signIn }) => {
+  await signIn('/services/unknown')
+  await expect(page.getByRole('heading', { name: 'No service called “unknown”' })).toBeVisible()
+})

@@ -1,0 +1,13 @@
+{
+  "name": "@hestia/e2e",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "pnpm --dir ../frontend build && playwright test",
+    "test:built": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "catalog:"
+  }
+}

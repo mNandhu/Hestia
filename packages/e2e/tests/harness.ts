@@ -1,0 +1,188 @@
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+
+const host = '127.0.0.1'
+export const HOME_PREFIX = 'hestia-e2e-'
+export const OWNER = 'owner.pid'
+export const backend = fileURLToPath(new URL('../../backend/', import.meta.url))
+const defaultWebDir = join(backend, 'src/hestia/web')
+// The venv's own entry point, synced once by global-setup.ts: no `uv run` per test (it may sync, racing other
+// workers) and no uv → python grandchild between the harness and the server.
+const hestiaBin = join(backend, '.venv/bin/hestia')
+// Only what the server needs from the developer's environment: no HESTIA_*, no proxies, no virtualenv.
+const passEnv = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'TZ']
+
+function listen(server: Server): Promise<string> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, host, () => {
+      server.off('error', reject)
+      resolve(`http://${host}:${(server.address() as AddressInfo).port}`)
+    })
+  })
+}
+
+function commandService(marker: string, start: string) {
+  // Quote argv items for YAML, using the spacing of Hestia's round-trip writer.
+  const argv = (...args: string[]) => `[${args.map(arg => JSON.stringify(arg)).join(', ')}]`
+  return `    driver: command
+    readiness: command
+    start: ${argv('sh', '-c', start, 'sh', marker)}
+    stop: ${argv('rm', '-f', marker)}
+    status: ${argv('test', '-e', marker)}
+    stopped_exit_codes: [1]`
+}
+
+/** `hestia serve` dies with this worker even if it's killed outright (no `finally` runs): on Linux the server
+ * gets SIGKILL when its parent goes (setpriv's parent-death signal). */
+function serveCommand(): [string, string[]] {
+  if (process.platform === 'linux' && existsSync('/usr/bin/setpriv')) return ['/usr/bin/setpriv', ['--pdeathsig', 'SIGKILL', '--', hestiaBin, 'serve']]
+  return [hestiaBin, ['serve']]
+}
+
+async function launch(home: string, apiKey: string, proxyPort: string, adminPort: string) {
+  const env = Object.fromEntries(passEnv.flatMap(name => (process.env[name] === undefined ? [] : [[name, process.env[name]]])))
+  const [command, args] = serveCommand()
+  const child = spawn(command, args, {
+    cwd: home,
+    detached: true,
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env: {
+      ...env,
+      HESTIA_HOME: home,
+      HESTIA_API_KEY: apiKey,
+      HESTIA_HOST: host,
+      HESTIA_PORT: proxyPort,
+      HESTIA_ADMIN_PORT: adminPort,
+      HESTIA_WEB_DIR: defaultWebDir,
+    },
+  })
+  const exited = new Promise<void>(resolve => child.once('close', () => resolve()))
+  const lines = createInterface({ input: child.stderr })
+  let log = ''
+  async function stop() {
+    const pid = child.pid
+    if (!pid || child.exitCode !== null || child.signalCode !== null) return exited
+    const signalGroup = (signal: NodeJS.Signals) => {
+      try {
+        process.kill(-pid, signal)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+      }
+    }
+    signalGroup('SIGTERM')
+    const force = setTimeout(() => signalGroup('SIGKILL'), 5000)
+    try {
+      await exited
+    } finally {
+      clearTimeout(force)
+    }
+  }
+
+  const ready = Promise.withResolvers<string[]>()
+  const timeout = setTimeout(() => ready.reject(new Error('Timed out waiting for Hestia to listen')), 60_000)
+  child.once('error', ready.reject)
+  void exited.then(() => ready.reject(new Error('Hestia exited during startup')))
+  // With port 0 uvicorn reports each bound address. Hestia starts the proxy first.
+  const bound: string[] = []
+  lines.on('line', line => {
+    log += line + '\n'
+    const url = line.match(/Uvicorn running on (http:\/\/127\.0\.0\.1:\d+)/)?.[1]
+    if (url) bound.push(url)
+    if (bound.length === 2) ready.resolve(bound)
+  })
+  try {
+    const [proxyUrl, adminUrl] = await ready.promise
+    return { proxyUrl, adminUrl, stop, log: () => log }
+  } catch (error) {
+    await stop()
+    throw new Error(`Could not start Hestia.\n${log}`, { cause: error })
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+export async function createHarness() {
+  const hold = new Set<ServerResponse>()
+  const upstream = createServer((request, response) => {
+    if (request.url === '/hold') {
+      hold.add(response)
+      response.once('close', () => hold.delete(response))
+      response.write('held\n')
+    } else {
+      response.end('ok')
+    }
+  })
+  const release = () => {
+    for (const response of hold) response.end('released\n')
+    hold.clear()
+  }
+  const home = await mkdtemp(join(tmpdir(), HOME_PREFIX))
+  await writeFile(join(home, OWNER), String(process.pid)) // global-setup reaps it if this worker is killed
+  const configPath = join(home, 'hestia.yml')
+  const marker = join(home, 'sleeper.up')
+  const apiKey = randomBytes(32).toString('hex')
+  let server: Awaited<ReturnType<typeof launch>> | undefined
+  const logs: string[] = []
+
+  async function dispose() {
+    release()
+    try {
+      await server?.stop()
+    } finally {
+      const closed = new Promise<void>(resolve => upstream.close(() => resolve()))
+      upstream.closeAllConnections()
+      await closed
+      await rm(home, { recursive: true, force: true })
+    }
+  }
+
+  try {
+    const upstreamUrl = await listen(upstream)
+    await writeFile(configPath, `# Registry used by the dashboard tests
+services:
+  sleeper:
+    upstream: ${upstreamUrl}
+${commandService(marker, 'sleep 1.5; touch "$1"')}
+    idle_timeout_s: 300  # Keep awake while the dashboard is under test
+  broken:
+    upstream: ${upstreamUrl}
+${commandService(join(home, 'broken.up'), 'exit 1')}
+  passthrough:
+    upstream: ${upstreamUrl}
+    driver: none
+`)
+    let current = await launch(home, apiKey, '0', '0')
+    server = current
+    const { adminUrl, proxyUrl } = current
+    return {
+      adminUrl,
+      proxyUrl,
+      apiKey,
+      configPath,
+      marker,
+      release,
+      stop: () => current.stop(),
+      restart: async () => {
+        // Same ports, so the page reconnects; once more if another socket took one meanwhile.
+        const again = () => launch(home, apiKey, new URL(proxyUrl).port, new URL(adminUrl).port)
+        const next = await again().catch(again)
+        logs.push(current.log())
+        current = server = next
+      },
+      log: () => [...logs, current.log()].join('\n'),
+      dispose,
+    }
+  } catch (error) {
+    await dispose()
+    throw error
+  }
+}

@@ -1,0 +1,12 @@
+packages:
+  - packages/frontend
+  - packages/e2e
+
+catalog:
+  '@playwright/test': 1.64.1
+
+# openapi-typescript drives the TypeScript compiler API, which TypeScript 7 (the
+# native port) doesn't have, so the app stays on 6. It declares ^5 but runs on 6.
+peerDependencyRules:
+  allowedVersions:
+    openapi-typescript>typescript: "6"
