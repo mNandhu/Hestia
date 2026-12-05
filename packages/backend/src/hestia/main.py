@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.routing import APIRoute
 
 from hestia import __version__
@@ -22,6 +22,7 @@ from hestia.api import config, events, metrics, proxy, services, session
 from hestia.api import errors as api_errors
 from hestia.api.auth import AuthRateLimiter, require_auth
 from hestia.api.csrf import ManagementGuard
+from hestia.api.docs import API_DESCRIPTION, API_TAGS, swagger_page
 from hestia.api.web import DashboardMount
 from hestia.core.access_log import AccessLog
 from hestia.core.config import API_PREFIX, Settings
@@ -42,12 +43,20 @@ def create_admin_app(runtime: Runtime) -> FastAPI:
     app = FastAPI(
         title="Hestia management API",
         version=__version__,
+        description=API_DESCRIPTION,
+        openapi_tags=API_TAGS,
+        docs_url=None,
         generate_unique_id_function=_operation_id,
     )
     app.state.runtime = runtime
     app.state.session_clock = time
     app.state.auth_rate_limiter = AuthRateLimiter()
     api_errors.install(app)
+
+    @app.get("/docs", include_in_schema=False)
+    async def swagger(request: Request):
+        root = request.scope.get("root_path", "").rstrip("/")
+        return swagger_page(f"{root}/openapi.json")
 
     @app.get("/health", include_in_schema=False)
     async def health():
@@ -58,7 +67,12 @@ def create_admin_app(runtime: Runtime) -> FastAPI:
     app.include_router(session.router, prefix=API_PREFIX)
     protected = [Depends(require_auth)]
     for module in (services, config, events, metrics):
-        app.include_router(module.router, prefix=API_PREFIX, dependencies=protected)
+        app.include_router(
+            module.router,
+            prefix=API_PREFIX,
+            dependencies=protected,
+            responses=api_errors.errors(401, 429, 503),
+        )
     app.router.routes.append(DashboardMount(runtime.settings.web_path))
     app.add_middleware(ManagementGuard)
     app.add_middleware(AccessLog, listener="admin")

@@ -185,22 +185,24 @@ class _EventStreamDocs(JSONResponse):
 
 @router.get(
     "/events",
+    summary="Stream live updates",
     response_class=_EventStreamDocs,
     responses={
         200: {
             "model": StreamEvent,
             "description": (
-                "A `text/event-stream`. Each SSE event's `event:` field names "
-                "which payload its `data:` JSON is (see `x-sse-events`); `id:` "
-                "is the event's `seq`. Starts with `snapshot`; `reset` is "
-                "last, sent before the server closes a stream that fell behind."
+                "A `text/event-stream` response. Read the payload type from "
+                "`event:` and the JSON payload from `data:`. When present, "
+                "`id:` matches the payload's `seq`."
             ),
         }
     },
     openapi_extra={"x-sse-events": _EVENT_NAMES},
 )
 async def stream_events(rt: Runtime = Depends(get_runtime)):
-    """Live state: a full `snapshot`, then deltas. No replay; reconnect to resync."""
+    """Every connection starts with a `snapshot`, followed by updates. Idle streams
+    send `: ping` comments. If you receive `reset`, reconnect for a fresh snapshot.
+    Hestia ignores `Last-Event-ID`."""
     return EventStreamResponse(
         event_stream(rt, rt.settings.sse_heartbeat_s),
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

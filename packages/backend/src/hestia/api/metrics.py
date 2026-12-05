@@ -5,7 +5,6 @@ from typing import Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from hestia.api.errors import errors
 from hestia.services.history import OperationTrigger
 from hestia.services.runtime import Runtime, get_runtime
 
@@ -34,6 +33,8 @@ class MetricsView(BaseModel):
     services: dict[str, ServiceMetricsView]
 
 
-@router.get("/metrics", responses=errors(401, 503))
+@router.get("/metrics", summary="Read gateway metrics")
 async def get_metrics(rt: Runtime = Depends(get_runtime)) -> MetricsView:
+    """Counters reset when Hestia restarts. A service appears after its first recorded
+    request or lifecycle operation."""
     return MetricsView.model_validate(rt.metrics.snapshot())

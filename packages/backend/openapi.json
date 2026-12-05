@@ -84,13 +84,20 @@
       },
       "ConfigUpdate": {
         "additionalProperties": false,
-        "description": "The whole set of services (replaces every one).",
+        "description": "The complete service registry, keyed by service ID.",
         "properties": {
           "services": {
             "additionalProperties": {
               "additionalProperties": true,
               "type": "object"
             },
+            "examples": [
+              {
+                "example": {
+                  "upstream": "http://example.test:8080"
+                }
+              }
+            ],
             "title": "Services",
             "type": "object"
           }
@@ -114,6 +121,7 @@
             "type": "string"
           },
           "revision": {
+            "description": "Revision of the config file on disk.",
             "title": "Revision",
             "type": "string"
           },
@@ -126,6 +134,7 @@
                 "type": "null"
               }
             ],
+            "description": "Revision loaded by the gateway, or null if it did not load a file.",
             "title": "Running Revision"
           },
           "services": {
@@ -133,6 +142,7 @@
               "additionalProperties": true,
               "type": "object"
             },
+            "description": "Service definitions as written on disk, with environment variable values omitted.",
             "title": "Services",
             "type": "object"
           },
@@ -145,6 +155,7 @@
               ],
               "type": "string"
             },
+            "description": "Edit tier for each service field.",
             "title": "Tiers",
             "type": "object"
           }
@@ -510,6 +521,7 @@
             "type": "string"
           },
           "duration_s": {
+            "description": "How many seconds this call waited.",
             "title": "Duration S",
             "type": "number"
           },
@@ -524,15 +536,18 @@
             ]
           },
           "ok": {
+            "description": "True once the action finishes successfully.",
             "title": "Ok",
             "type": "boolean"
           },
           "pending": {
+            "description": "True if the action is still running after the API stops waiting.",
             "title": "Pending",
             "type": "boolean"
           },
           "service": {
-            "$ref": "#/components/schemas/ServiceView"
+            "$ref": "#/components/schemas/ServiceView",
+            "description": "Service state when Hestia returned the response."
           },
           "service_id": {
             "title": "Service Id",
@@ -858,6 +873,7 @@
       "SessionLogin": {
         "properties": {
           "key": {
+            "description": "The configured Hestia API key.",
             "format": "password",
             "title": "Key",
             "type": "string",
@@ -886,6 +902,7 @@
                 "type": "null"
               }
             ],
+            "description": "Session expiry as a Unix timestamp in seconds, or null for bearer authentication.",
             "title": "Expires At"
           },
           "via": {
@@ -1033,9 +1050,17 @@
         "title": "WakeMetricsView",
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "Hestia API key": {
+        "description": "Enter the value of `HESTIA_API_KEY`.",
+        "scheme": "bearer",
+        "type": "http"
+      }
     }
   },
   "info": {
+    "description": "Select **Authorize** and enter your `HESTIA_API_KEY`, or send\n`Authorization: Bearer <key>` from a script. The browser can also use a\nsame-origin dashboard session cookie.\n\nApplication traffic goes to `/services/{service_id}/{path}` on the proxy\nlistener. Both listeners expose `GET /health` for liveness.\n",
     "title": "Hestia management API",
     "version": "0.1.0"
   },
@@ -1043,6 +1068,7 @@
   "paths": {
     "/api/v1/config": {
       "get": {
+        "description": "Compare `revision` with `running_revision` to see whether the gateway has\nloaded the file on disk.",
         "operationId": "get_config",
         "responses": {
           "200": {
@@ -1053,7 +1079,25 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "ETag": {
+                "description": "The quoted revision of the config file.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
           },
           "422": {
             "content": {
@@ -1064,17 +1108,44 @@
               }
             },
             "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
-        "summary": "Get Config",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Read the service registry",
         "tags": [
           "config"
         ]
       },
       "put": {
+        "description": "Any service omitted from the request is removed.",
         "operationId": "replace_config",
         "parameters": [
           {
+            "description": "The ETag from the latest config response, including its quotes.",
             "in": "header",
             "name": "if-match",
             "required": false,
@@ -1087,6 +1158,7 @@
                   "type": "null"
                 }
               ],
+              "description": "The ETag from the latest config response, including its quotes.",
               "title": "If-Match"
             }
           }
@@ -1110,7 +1182,25 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "ETag": {
+                "description": "The quoted revision of the config file.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
           },
           "403": {
             "content": {
@@ -1120,17 +1210,7 @@
                 }
               }
             },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Found"
+            "description": "The origin or current edit level blocks the change."
           },
           "409": {
             "content": {
@@ -1140,7 +1220,7 @@
                 }
               }
             },
-            "description": "Conflict"
+            "description": "A service is busy. Retry when it is idle."
           },
           "412": {
             "content": {
@@ -1150,7 +1230,17 @@
                 }
               }
             },
-            "description": "Precondition Failed"
+            "description": "The file changed since you read it."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
           },
           "422": {
             "content": {
@@ -1160,7 +1250,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "The request body or resulting config is invalid."
           },
           "428": {
             "content": {
@@ -1170,10 +1260,35 @@
                 }
               }
             },
-            "description": "Precondition Required"
+            "description": "Send the current revision in If-Match."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
-        "summary": "Replace Config",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Replace the service registry",
         "tags": [
           "config"
         ]
@@ -1181,7 +1296,7 @@
     },
     "/api/v1/config/history": {
       "get": {
-        "description": "Config changes made through the API since startup, oldest first.",
+        "description": "Returns up to 50 changes applied through the API, oldest first. History clears\non restart.",
         "operationId": "config_history",
         "responses": {
           "200": {
@@ -1197,9 +1312,44 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
-        "summary": "Config History",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "List recent config changes",
         "tags": [
           "config"
         ]
@@ -1207,7 +1357,7 @@
     },
     "/api/v1/config/services/{service_id}": {
       "delete": {
-        "description": "Remove a service. Its instance is relinquished: left as it is (a running\nservice keeps running), its in-flight requests finish.",
+        "description": "The upstream stays in its current state, and in-flight requests can finish.",
         "operationId": "delete_config_service",
         "parameters": [
           {
@@ -1220,6 +1370,7 @@
             }
           },
           {
+            "description": "The ETag from the latest config response, including its quotes.",
             "in": "header",
             "name": "if-match",
             "required": false,
@@ -1232,6 +1383,7 @@
                   "type": "null"
                 }
               ],
+              "description": "The ETag from the latest config response, including its quotes.",
               "title": "If-Match"
             }
           }
@@ -1245,7 +1397,25 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "ETag": {
+                "description": "The quoted revision of the config file.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
           },
           "403": {
             "content": {
@@ -1255,7 +1425,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "The origin or current edit level blocks the change."
           },
           "404": {
             "content": {
@@ -1275,7 +1445,7 @@
                 }
               }
             },
-            "description": "Conflict"
+            "description": "A service is busy. Retry when it is idle."
           },
           "412": {
             "content": {
@@ -1285,7 +1455,17 @@
                 }
               }
             },
-            "description": "Precondition Failed"
+            "description": "The file changed since you read it."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
           },
           "422": {
             "content": {
@@ -1295,7 +1475,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "The request body or resulting config is invalid."
           },
           "428": {
             "content": {
@@ -1305,16 +1485,41 @@
                 }
               }
             },
-            "description": "Precondition Required"
+            "description": "Send the current revision in If-Match."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
-        "summary": "Delete Config Service",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Remove a service definition",
         "tags": [
           "config"
         ]
       },
       "put": {
-        "description": "Create or replace one service (its whole definition).",
+        "description": "Send the full definition, such as `{\"upstream\": \"http://example.test:8080\"}`.\nThe path supplies the ID.",
         "operationId": "put_config_service",
         "parameters": [
           {
@@ -1327,6 +1532,7 @@
             }
           },
           {
+            "description": "The ETag from the latest config response, including its quotes.",
             "in": "header",
             "name": "if-match",
             "required": false,
@@ -1339,6 +1545,7 @@
                   "type": "null"
                 }
               ],
+              "description": "The ETag from the latest config response, including its quotes.",
               "title": "If-Match"
             }
           }
@@ -1364,7 +1571,25 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "ETag": {
+                "description": "The quoted revision of the config file.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
           },
           "403": {
             "content": {
@@ -1374,17 +1599,7 @@
                 }
               }
             },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not Found"
+            "description": "The origin or current edit level blocks the change."
           },
           "409": {
             "content": {
@@ -1394,7 +1609,7 @@
                 }
               }
             },
-            "description": "Conflict"
+            "description": "A service is busy. Retry when it is idle."
           },
           "412": {
             "content": {
@@ -1404,7 +1619,17 @@
                 }
               }
             },
-            "description": "Precondition Failed"
+            "description": "The file changed since you read it."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
           },
           "422": {
             "content": {
@@ -1414,7 +1639,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "The request body or resulting config is invalid."
           },
           "428": {
             "content": {
@@ -1424,10 +1649,35 @@
                 }
               }
             },
-            "description": "Precondition Required"
+            "description": "Send the current revision in If-Match."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
-        "summary": "Put Config Service",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Create or replace a service definition",
         "tags": [
           "config"
         ]
@@ -1435,7 +1685,7 @@
     },
     "/api/v1/events": {
       "get": {
-        "description": "Live state: a full `snapshot`, then deltas. No replay; reconnect to resync.",
+        "description": "Every connection starts with a `snapshot`, followed by updates. Idle streams\nsend `: ping` comments. If you receive `reset`, reconnect for a fresh snapshot.\nHestia ignores `Last-Event-ID`.",
         "operationId": "stream_events",
         "responses": {
           "200": {
@@ -1466,10 +1716,45 @@
                 }
               }
             },
-            "description": "A `text/event-stream`. Each SSE event's `event:` field names which payload its `data:` JSON is (see `x-sse-events`); `id:` is the event's `seq`. Starts with `snapshot`; `reset` is last, sent before the server closes a stream that fell behind."
+            "description": "A `text/event-stream` response. Read the payload type from `event:` and the JSON payload from `data:`. When present, `id:` matches the payload's `seq`."
+          },
+          "401": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "429": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
-        "summary": "Stream Events",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Stream live updates",
         "tags": [
           "events"
         ],
@@ -1485,6 +1770,7 @@
     },
     "/api/v1/metrics": {
       "get": {
+        "description": "Counters reset when Hestia restarts. A service appears after its first recorded\nrequest or lifecycle operation.",
         "operationId": "get_metrics",
         "responses": {
           "200": {
@@ -1507,6 +1793,16 @@
             },
             "description": "Unauthorized"
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -1518,7 +1814,12 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Get Metrics",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Read gateway metrics",
         "tags": [
           "metrics"
         ]
@@ -1541,9 +1842,44 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
-        "summary": "List Services",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "List services",
         "tags": [
           "services"
         ]
@@ -1574,6 +1910,16 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -1593,9 +1939,34 @@
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
-        "summary": "Get Service",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Get service state",
         "tags": [
           "services"
         ]
@@ -1603,6 +1974,7 @@
     },
     "/api/v1/services/{service_id}/health": {
       "get": {
+        "description": "Uses HTTP GET if a health path is configured, or TCP otherwise. The probe\nleaves sleeping services asleep. A failed probe returns 200 with `ok: false`.",
         "operationId": "service_health",
         "parameters": [
           {
@@ -1626,6 +1998,16 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -1645,9 +2027,34 @@
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
-        "summary": "Service Health",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Probe a service",
         "tags": [
           "services"
         ]
@@ -1655,7 +2062,7 @@
     },
     "/api/v1/services/{service_id}/operations": {
       "get": {
-        "description": "Recent starts and stops of this service (last 50), oldest first.",
+        "description": "Returns up to 50 starts and stops, oldest first. History clears on restart or\nwhen the service is removed.",
         "operationId": "service_operations",
         "parameters": [
           {
@@ -1683,6 +2090,16 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -1702,9 +2119,34 @@
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
-        "summary": "Service Operations",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "List recent service operations",
         "tags": [
           "services"
         ]
@@ -1712,7 +2154,7 @@
     },
     "/api/v1/services/{service_id}/restart": {
       "post": {
-        "description": "A stop (drained unless `force`) then a start; one result. If the stop\nfails, the start isn't attempted.",
+        "description": "Starts the service only if the stop succeeds.",
         "operationId": "restart_service",
         "parameters": [
           {
@@ -1725,13 +2167,13 @@
             }
           },
           {
-            "description": "Don't wait for in-flight requests",
+            "description": "Skip the wait for in-flight proxy requests.",
             "in": "query",
             "name": "force",
             "required": false,
             "schema": {
               "default": false,
-              "description": "Don't wait for in-flight requests",
+              "description": "Skip the wait for in-flight proxy requests.",
               "title": "Force",
               "type": "boolean"
             }
@@ -1746,7 +2188,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "The action finished. Check ok and error for the outcome."
           },
           "202": {
             "content": {
@@ -1756,7 +2198,27 @@
                 }
               }
             },
-            "description": "Still running (pending)"
+            "description": "The action is still running."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {
@@ -1778,6 +2240,16 @@
             },
             "description": "Conflict"
           },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1787,6 +2259,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
           },
           "503": {
             "content": {
@@ -1799,7 +2281,12 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Restart Service",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Restart a service",
         "tags": [
           "services"
         ]
@@ -1807,7 +2294,7 @@
     },
     "/api/v1/services/{service_id}/start": {
       "post": {
-        "description": "Start the service (or join a start in progress) and wait until ready.\nIgnores a failed-start cooldown. 409 `no_driver` for a `none` service,\n409 `state_unknown` if its state can't be observed.",
+        "description": "Waits for readiness and joins any start already in progress. A manual start\nbypasses the cooldown after a failed attempt.",
         "operationId": "start_service",
         "parameters": [
           {
@@ -1829,7 +2316,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "The action finished. Check ok and error for the outcome."
           },
           "202": {
             "content": {
@@ -1839,7 +2326,27 @@
                 }
               }
             },
-            "description": "Still running (pending)"
+            "description": "The action is still running."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {
@@ -1861,6 +2368,16 @@
             },
             "description": "Conflict"
           },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1870,6 +2387,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
           },
           "503": {
             "content": {
@@ -1882,7 +2409,12 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Start Service",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Start a service",
         "tags": [
           "services"
         ]
@@ -1890,7 +2422,7 @@
     },
     "/api/v1/services/{service_id}/stop": {
       "post": {
-        "description": "Stop the service: closes admission, waits for in-flight requests\n(unless `force`), stops it. The next proxied request wakes it again.",
+        "description": "Waits for in-flight requests unless `force` is set. The next proxied request\ncan wake the service again.",
         "operationId": "stop_service",
         "parameters": [
           {
@@ -1903,13 +2435,13 @@
             }
           },
           {
-            "description": "Don't wait for in-flight requests",
+            "description": "Skip the wait for in-flight proxy requests.",
             "in": "query",
             "name": "force",
             "required": false,
             "schema": {
               "default": false,
-              "description": "Don't wait for in-flight requests",
+              "description": "Skip the wait for in-flight proxy requests.",
               "title": "Force",
               "type": "boolean"
             }
@@ -1924,7 +2456,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "The action finished. Check ok and error for the outcome."
           },
           "202": {
             "content": {
@@ -1934,7 +2466,27 @@
                 }
               }
             },
-            "description": "Still running (pending)"
+            "description": "The action is still running."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "404": {
             "content": {
@@ -1956,6 +2508,16 @@
             },
             "description": "Conflict"
           },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1965,6 +2527,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
           },
           "503": {
             "content": {
@@ -1977,7 +2549,12 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Stop Service",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Stop a service",
         "tags": [
           "services"
         ]
@@ -1985,11 +2562,11 @@
     },
     "/api/v1/session": {
       "delete": {
-        "description": "Clear the cookies. A stateless token remains valid until it expires or the API key rotates.",
+        "description": "Previously issued tokens remain valid until expiry or API key rotation.",
         "operationId": "delete_session",
         "responses": {
           "204": {
-            "description": "Successful Response"
+            "description": "Session cookies cleared. The response body is empty."
           },
           "403": {
             "content": {
@@ -2012,12 +2589,13 @@
             "description": "Unsupported Media Type"
           }
         },
-        "summary": "Delete Session",
+        "summary": "Sign out",
         "tags": [
           "session"
         ]
       },
       "get": {
+        "description": "Reports whether Hestia accepted the bearer key or session cookie.",
         "operationId": "get_session",
         "responses": {
           "200": {
@@ -2040,6 +2618,16 @@
             },
             "description": "Unauthorized"
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -2051,12 +2639,18 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Get Session",
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Check authentication",
         "tags": [
           "session"
         ]
       },
       "post": {
+        "description": "Returns an HttpOnly session cookie. For direct sign-in, set `Origin` to the\nmanagement origin. On 429, wait the number of seconds in `Retry-After`.",
         "operationId": "create_session",
         "requestBody": {
           "content": {
@@ -2070,7 +2664,7 @@
         },
         "responses": {
           "204": {
-            "description": "Successful Response"
+            "description": "Session cookie set. The response body is empty."
           },
           "401": {
             "content": {
@@ -2133,11 +2727,30 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Create Session",
+        "summary": "Sign in",
         "tags": [
           "session"
         ]
       }
     }
-  }
+  },
+  "tags": [
+    {
+      "name": "session"
+    },
+    {
+      "description": "For start, stop, and restart, **200** means the action finished.\nCheck `ok` and `error` for the outcome. With **202**, the action is still\nrunning. Follow `operation.finished` or check operation history.\n",
+      "name": "services"
+    },
+    {
+      "description": "Writes update the file and reload the registry. Copy the latest\n`ETag` into `If-Match`. A missing header returns **428** and a stale revision\nreturns **412**. Check `edit_level` and `tiers` for allowed changes.\n",
+      "name": "config"
+    },
+    {
+      "name": "events"
+    },
+    {
+      "name": "metrics"
+    }
+  ]
 }

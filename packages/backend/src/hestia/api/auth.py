@@ -19,7 +19,8 @@ from collections import OrderedDict
 from collections.abc import Callable
 from time import monotonic
 
-from fastapi import Request
+from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from hestia.api.errors import ApiError
 from hestia.services.runtime import get_runtime
@@ -27,6 +28,12 @@ from hestia.services.session_tokens import (
     SECURE_SESSION_COOKIE,
     SESSION_COOKIE,
     verify_session_token,
+)
+
+_bearer = HTTPBearer(
+    scheme_name="Hestia API key",
+    description="Enter the value of `HESTIA_API_KEY`.",
+    auto_error=False,
 )
 
 
@@ -103,7 +110,10 @@ def _rejected(request: Request, detail: str) -> ApiError:
     return ApiError(401, "unauthorized", detail, headers={"WWW-Authenticate": "Bearer"})
 
 
-async def require_auth(request: Request) -> None:
+async def require_auth(
+    request: Request,
+    bearer: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> None:
     key = configured_api_key(request)
     headers = request.headers.getlist("authorization")
     if headers:
@@ -114,11 +124,10 @@ async def require_auth(request: Request) -> None:
         )
         if retry_after is not None:
             raise rate_limited(retry_after)
-        scheme, _, token = headers[0].partition(" ")
         if (
             len(headers) == 1
-            and scheme.lower() == "bearer"
-            and hmac.compare_digest(token.strip().encode(), key)
+            and bearer is not None
+            and hmac.compare_digest(bearer.credentials.strip().encode(), key)
         ):
             request.state.session_expires_at = None
             return

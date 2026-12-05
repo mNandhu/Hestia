@@ -11,9 +11,16 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Config */
+        /**
+         * Read the service registry
+         * @description Compare `revision` with `running_revision` to see whether the gateway has
+         *     loaded the file on disk.
+         */
         get: operations["get_config"];
-        /** Replace Config */
+        /**
+         * Replace the service registry
+         * @description Any service omitted from the request is removed.
+         */
         put: operations["replace_config"];
         post?: never;
         delete?: never;
@@ -30,8 +37,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Config History
-         * @description Config changes made through the API since startup, oldest first.
+         * List recent config changes
+         * @description Returns up to 50 changes applied through the API, oldest first. History clears
+         *     on restart.
          */
         get: operations["config_history"];
         put?: never;
@@ -51,15 +59,15 @@ export interface paths {
         };
         get?: never;
         /**
-         * Put Config Service
-         * @description Create or replace one service (its whole definition).
+         * Create or replace a service definition
+         * @description Send the full definition, such as `{"upstream": "http://example.test:8080"}`.
+         *     The path supplies the ID.
          */
         put: operations["put_config_service"];
         post?: never;
         /**
-         * Delete Config Service
-         * @description Remove a service. Its instance is relinquished: left as it is (a running
-         *     service keeps running), its in-flight requests finish.
+         * Remove a service definition
+         * @description The upstream stays in its current state, and in-flight requests can finish.
          */
         delete: operations["delete_config_service"];
         options?: never;
@@ -75,8 +83,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Stream Events
-         * @description Live state: a full `snapshot`, then deltas. No replay; reconnect to resync.
+         * Stream live updates
+         * @description Every connection starts with a `snapshot`, followed by updates. Idle streams
+         *     send `: ping` comments. If you receive `reset`, reconnect for a fresh snapshot.
+         *     Hestia ignores `Last-Event-ID`.
          */
         get: operations["stream_events"];
         put?: never;
@@ -94,7 +104,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Metrics */
+        /**
+         * Read gateway metrics
+         * @description Counters reset when Hestia restarts. A service appears after its first recorded
+         *     request or lifecycle operation.
+         */
         get: operations["get_metrics"];
         put?: never;
         post?: never;
@@ -111,7 +125,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Services */
+        /** List services */
         get: operations["list_services"];
         put?: never;
         post?: never;
@@ -128,7 +142,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Service */
+        /** Get service state */
         get: operations["get_service"];
         put?: never;
         post?: never;
@@ -145,7 +159,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Service Health */
+        /**
+         * Probe a service
+         * @description Uses HTTP GET if a health path is configured, or TCP otherwise. The probe
+         *     leaves sleeping services asleep. A failed probe returns 200 with `ok: false`.
+         */
         get: operations["service_health"];
         put?: never;
         post?: never;
@@ -163,8 +181,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Service Operations
-         * @description Recent starts and stops of this service (last 50), oldest first.
+         * List recent service operations
+         * @description Returns up to 50 starts and stops, oldest first. History clears on restart or
+         *     when the service is removed.
          */
         get: operations["service_operations"];
         put?: never;
@@ -185,9 +204,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Restart Service
-         * @description A stop (drained unless `force`) then a start; one result. If the stop
-         *     fails, the start isn't attempted.
+         * Restart a service
+         * @description Starts the service only if the stop succeeds.
          */
         post: operations["restart_service"];
         delete?: never;
@@ -206,10 +224,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Start Service
-         * @description Start the service (or join a start in progress) and wait until ready.
-         *     Ignores a failed-start cooldown. 409 `no_driver` for a `none` service,
-         *     409 `state_unknown` if its state can't be observed.
+         * Start a service
+         * @description Waits for readiness and joins any start already in progress. A manual start
+         *     bypasses the cooldown after a failed attempt.
          */
         post: operations["start_service"];
         delete?: never;
@@ -228,9 +245,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Stop Service
-         * @description Stop the service: closes admission, waits for in-flight requests
-         *     (unless `force`), stops it. The next proxied request wakes it again.
+         * Stop a service
+         * @description Waits for in-flight requests unless `force` is set. The next proxied request
+         *     can wake the service again.
          */
         post: operations["stop_service"];
         delete?: never;
@@ -246,14 +263,21 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Session */
+        /**
+         * Check authentication
+         * @description Reports whether Hestia accepted the bearer key or session cookie.
+         */
         get: operations["get_session"];
         put?: never;
-        /** Create Session */
+        /**
+         * Sign in
+         * @description Returns an HttpOnly session cookie. For direct sign-in, set `Origin` to the
+         *     management origin. On 429, wait the number of seconds in `Retry-After`.
+         */
         post: operations["create_session"];
         /**
-         * Delete Session
-         * @description Clear the cookies. A stateless token remains valid until it expires or the API key rotates.
+         * Sign out
+         * @description Previously issued tokens remain valid until expiry or API key rotation.
          */
         delete: operations["delete_session"];
         options?: never;
@@ -298,10 +322,17 @@ export interface components {
         };
         /**
          * ConfigUpdate
-         * @description The whole set of services (replaces every one).
+         * @description The complete service registry, keyed by service ID.
          */
         ConfigUpdate: {
-            /** Services */
+            /**
+             * Services
+             * @example {
+             *       "example": {
+             *         "upstream": "http://example.test:8080"
+             *       }
+             *     }
+             */
             services: {
                 [key: string]: {
                     [key: string]: unknown;
@@ -315,17 +346,29 @@ export interface components {
              * @enum {string}
              */
             edit_level: "off" | "tuning" | "routing" | "exec";
-            /** Revision */
+            /**
+             * Revision
+             * @description Revision of the config file on disk.
+             */
             revision: string;
-            /** Running Revision */
+            /**
+             * Running Revision
+             * @description Revision loaded by the gateway, or null if it did not load a file.
+             */
             running_revision: string | null;
-            /** Services */
+            /**
+             * Services
+             * @description Service definitions as written on disk, with environment variable values omitted.
+             */
             services: {
                 [key: string]: {
                     [key: string]: unknown;
                 };
             };
-            /** Tiers */
+            /**
+             * Tiers
+             * @description Edit tier for each service field.
+             */
             tiers: {
                 [key: string]: "tuning" | "routing" | "exec";
             };
@@ -470,13 +513,23 @@ export interface components {
              * @enum {string}
              */
             action: "start" | "stop" | "restart";
-            /** Duration S */
+            /**
+             * Duration S
+             * @description How many seconds this call waited.
+             */
             duration_s: number;
             error: components["schemas"]["OperationErrorView"] | null;
-            /** Ok */
+            /**
+             * Ok
+             * @description True once the action finishes successfully.
+             */
             ok: boolean;
-            /** Pending */
+            /**
+             * Pending
+             * @description True if the action is still running after the API stops waiting.
+             */
             pending: boolean;
+            /** @description Service state when Hestia returned the response. */
             service: components["schemas"]["ServiceView"];
             /** Service Id */
             service_id: string;
@@ -594,6 +647,7 @@ export interface components {
             /**
              * Key
              * Format: password
+             * @description The configured Hestia API key.
              */
             key: string;
         };
@@ -604,7 +658,10 @@ export interface components {
              * @constant
              */
             authenticated: true;
-            /** Expires At */
+            /**
+             * Expires At
+             * @description Session expiry as a Unix timestamp in seconds, or null for bearer authentication.
+             */
             expires_at: number | null;
             /**
              * Via
@@ -680,14 +737,43 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
+                    /** @description The quoted revision of the config file. */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ConfigView"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -701,6 +787,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                /** @description The ETag from the latest config response, including its quotes. */
                 "if-match"?: string | null;
             };
             path?: never;
@@ -715,13 +802,24 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
+                    /** @description The quoted revision of the config file. */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ConfigView"];
                 };
             };
-            /** @description Forbidden */
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The origin or current edit level blocks the change. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -730,16 +828,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Conflict */
+            /** @description A service is busy. Retry when it is idle. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -748,7 +837,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Precondition Failed */
+            /** @description The file changed since you read it. */
             412: {
                 headers: {
                     [name: string]: unknown;
@@ -757,7 +846,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request body or resulting config is invalid. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -766,8 +864,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Precondition Required */
+            /** @description Send the current revision in If-Match. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -795,12 +911,40 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChangeView"][];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     put_config_service: {
         parameters: {
             query?: never;
             header?: {
+                /** @description The ETag from the latest config response, including its quotes. */
                 "if-match"?: string | null;
             };
             path: {
@@ -819,13 +963,24 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
+                    /** @description The quoted revision of the config file. */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ConfigView"];
                 };
             };
-            /** @description Forbidden */
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The origin or current edit level blocks the change. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -834,16 +989,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Not Found */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorBody"];
-                };
-            };
-            /** @description Conflict */
+            /** @description A service is busy. Retry when it is idle. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -852,7 +998,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Precondition Failed */
+            /** @description The file changed since you read it. */
             412: {
                 headers: {
                     [name: string]: unknown;
@@ -861,7 +1007,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request body or resulting config is invalid. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -870,8 +1025,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Precondition Required */
+            /** @description Send the current revision in If-Match. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -885,6 +1058,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                /** @description The ETag from the latest config response, including its quotes. */
                 "if-match"?: string | null;
             };
             path: {
@@ -897,13 +1071,24 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
+                    /** @description The quoted revision of the config file. */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ConfigView"];
                 };
             };
-            /** @description Forbidden */
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The origin or current edit level blocks the change. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -921,7 +1106,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Conflict */
+            /** @description A service is busy. Retry when it is idle. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -930,7 +1115,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Precondition Failed */
+            /** @description The file changed since you read it. */
             412: {
                 headers: {
                     [name: string]: unknown;
@@ -939,7 +1124,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Unprocessable Entity */
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description The request body or resulting config is invalid. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -948,8 +1142,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Precondition Required */
+            /** @description Send the current revision in If-Match. */
             428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -968,13 +1180,40 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description A `text/event-stream`. Each SSE event's `event:` field names which payload its `data:` JSON is (see `x-sse-events`); `id:` is the event's `seq`. Starts with `snapshot`; `reset` is last, sent before the server closes a stream that fell behind. */
+            /** @description A `text/event-stream` response. Read the payload type from `event:` and the JSON payload from `data:`. When present, `id:` matches the payload's `seq`. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "text/event-stream": components["schemas"]["SnapshotEvent"] | components["schemas"]["ServiceUpdatedEvent"] | components["schemas"]["ServiceRemovedEvent"] | components["schemas"]["OperationFinishedEvent"] | components["schemas"]["ConfigChangedEvent"] | components["schemas"]["ResetEvent"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -999,6 +1238,15 @@ export interface operations {
             };
             /** @description Unauthorized */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1035,6 +1283,33 @@ export interface operations {
                     "application/json": components["schemas"]["ServiceView"][];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     get_service: {
@@ -1057,6 +1332,15 @@ export interface operations {
                     "application/json": components["schemas"]["ServiceView"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -1073,6 +1357,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -1097,6 +1399,15 @@ export interface operations {
                     "application/json": components["schemas"]["HealthView"];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -1113,6 +1424,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -1137,6 +1466,15 @@ export interface operations {
                     "application/json": components["schemas"]["OperationRecordView"][];
                 };
             };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Not Found */
             404: {
                 headers: {
@@ -1155,12 +1493,30 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     restart_service: {
         parameters: {
             query?: {
-                /** @description Don't wait for in-flight requests */
+                /** @description Skip the wait for in-flight proxy requests. */
                 force?: boolean;
             };
             header?: never;
@@ -1171,7 +1527,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description The action finished. Check ok and error for the outcome. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1180,13 +1536,31 @@ export interface operations {
                     "application/json": components["schemas"]["OperationResultView"];
                 };
             };
-            /** @description Still running (pending) */
+            /** @description The action is still running. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["OperationResultView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Not Found */
@@ -1207,6 +1581,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -1214,6 +1597,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Service Unavailable */
@@ -1238,7 +1630,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description The action finished. Check ok and error for the outcome. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1247,13 +1639,31 @@ export interface operations {
                     "application/json": components["schemas"]["OperationResultView"];
                 };
             };
-            /** @description Still running (pending) */
+            /** @description The action is still running. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["OperationResultView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Not Found */
@@ -1274,6 +1684,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -1281,6 +1700,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Service Unavailable */
@@ -1297,7 +1725,7 @@ export interface operations {
     stop_service: {
         parameters: {
             query?: {
-                /** @description Don't wait for in-flight requests */
+                /** @description Skip the wait for in-flight proxy requests. */
                 force?: boolean;
             };
             header?: never;
@@ -1308,7 +1736,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description The action finished. Check ok and error for the outcome. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -1317,13 +1745,31 @@ export interface operations {
                     "application/json": components["schemas"]["OperationResultView"];
                 };
             };
-            /** @description Still running (pending) */
+            /** @description The action is still running. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["OperationResultView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Not Found */
@@ -1344,6 +1790,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -1351,6 +1806,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Service Unavailable */
@@ -1391,6 +1855,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Service Unavailable */
             503: {
                 headers: {
@@ -1415,7 +1888,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description Session cookie set. The response body is empty. */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -1487,7 +1960,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description Session cookies cleared. The response body is empty. */
             204: {
                 headers: {
                     [name: string]: unknown;

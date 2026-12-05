@@ -9,7 +9,7 @@ client goes away; every start/stop ends with an SSE `operation.finished`.
 """
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from hestia.api.errors import ApiError, errors
 from hestia.api.views import (
@@ -46,21 +46,20 @@ class OperationResultView(BaseModel):
 
     service_id: str
     action: ControlAction
-    # The operation finished and succeeded.
-    ok: bool
-    # The wait bound passed first (HTTP 202); the operation is still running
-    # and its result arrives as SSE `operation.finished`. `ok` is false.
-    pending: bool
+    ok: bool = Field(description="True once the action finishes successfully.")
+    pending: bool = Field(
+        description="True if the action is still running after the API stops waiting."
+    )
     error: OperationErrorView | None
-    # How long this call waited.
-    duration_s: float
-    # The service right after the operation (or now, if pending).
-    service: ServiceView
+    duration_s: float = Field(description="How many seconds this call waited.")
+    service: ServiceView = Field(
+        description="Service state when Hestia returned the response."
+    )
 
 
 _CONTROL_RESPONSES = {
-    202: {"model": OperationResultView, "description": "Still running (pending)"},
-    **errors(404, 409, 503),
+    202: {"model": OperationResultView, "description": "The action is still running."},
+    **errors(403, 404, 409, 415, 503),
 }
 
 
@@ -101,18 +100,30 @@ async def _control(
     )
 
 
-@router.get("", response_model=list[ServiceView])
+@router.get("", summary="List services", response_model=list[ServiceView])
 async def list_services(rt: Runtime = Depends(get_runtime)):
     return [service_view(i) for i in rt.instances.values()]
 
 
-@router.get("/{service_id}", response_model=ServiceView, responses=errors(404))
+@router.get(
+    "/{service_id}",
+    summary="Get service state",
+    response_model=ServiceView,
+    responses=errors(404),
+)
 async def get_service(service_id: str, rt: Runtime = Depends(get_runtime)):
     return service_view(_instance(rt, service_id))
 
 
-@router.get("/{service_id}/health", response_model=HealthView, responses=errors(404))
+@router.get(
+    "/{service_id}/health",
+    summary="Probe a service",
+    response_model=HealthView,
+    responses=errors(404),
+)
 async def service_health(service_id: str, rt: Runtime = Depends(get_runtime)):
+    """Uses HTTP GET if a health path is configured, or TCP otherwise. The probe
+    leaves sleeping services asleep. A failed probe returns 200 with `ok: false`."""
     s = _instance(rt, service_id).service
     assert rt.client is not None
     r = await probe(rt.client, s)
@@ -127,56 +138,66 @@ async def service_health(service_id: str, rt: Runtime = Depends(get_runtime)):
 
 @router.post(
     "/{service_id}/start",
+    summary="Start a service",
+    response_description="The action finished. Check ok and error for the outcome.",
     response_model=OperationResultView,
     responses=_CONTROL_RESPONSES,
 )
 async def start_service(
     service_id: str, response: Response, rt: Runtime = Depends(get_runtime)
 ):
-    """Start the service (or join a start in progress) and wait until ready.
-    Ignores a failed-start cooldown. 409 `no_driver` for a `none` service,
-    409 `state_unknown` if its state can't be observed."""
+    """Waits for readiness and joins any start already in progress. A manual start
+    bypasses the cooldown after a failed attempt."""
     return await _control(rt, service_id, "start", False, response)
 
 
 @router.post(
     "/{service_id}/stop",
+    summary="Stop a service",
+    response_description="The action finished. Check ok and error for the outcome.",
     response_model=OperationResultView,
     responses=_CONTROL_RESPONSES,
 )
 async def stop_service(
     service_id: str,
     response: Response,
-    force: bool = Query(False, description="Don't wait for in-flight requests"),
+    force: bool = Query(
+        False, description="Skip the wait for in-flight proxy requests."
+    ),
     rt: Runtime = Depends(get_runtime),
 ):
-    """Stop the service: closes admission, waits for in-flight requests
-    (unless `force`), stops it. The next proxied request wakes it again."""
+    """Waits for in-flight requests unless `force` is set. The next proxied request
+    can wake the service again."""
     return await _control(rt, service_id, "stop", force, response)
 
 
 @router.post(
     "/{service_id}/restart",
+    summary="Restart a service",
+    response_description="The action finished. Check ok and error for the outcome.",
     response_model=OperationResultView,
     responses=_CONTROL_RESPONSES,
 )
 async def restart_service(
     service_id: str,
     response: Response,
-    force: bool = Query(False, description="Don't wait for in-flight requests"),
+    force: bool = Query(
+        False, description="Skip the wait for in-flight proxy requests."
+    ),
     rt: Runtime = Depends(get_runtime),
 ):
-    """A stop (drained unless `force`) then a start; one result. If the stop
-    fails, the start isn't attempted."""
+    """Starts the service only if the stop succeeds."""
     return await _control(rt, service_id, "restart", force, response)
 
 
 @router.get(
     "/{service_id}/operations",
+    summary="List recent service operations",
     response_model=list[OperationRecordView],
     responses=errors(404),
 )
 async def service_operations(service_id: str, rt: Runtime = Depends(get_runtime)):
-    """Recent starts and stops of this service (last 50), oldest first."""
+    """Returns up to 50 starts and stops, oldest first. History clears on restart or
+    when the service is removed."""
     _instance(rt, service_id)
     return [operation_record_view(r) for r in rt.history.operations(service_id)]

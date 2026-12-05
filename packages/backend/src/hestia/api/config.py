@@ -9,9 +9,9 @@ Logic: `services/config_store.py`.
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
-from hestia.api.errors import ApiError, errors
+from hestia.api.errors import ApiError, ErrorBody, errors
 from hestia.api.views import ConfigChangeView, config_change_view
 from hestia.services import config_store
 from hestia.services.config_store import ConfigEditError, ConfigFile, Services
@@ -28,29 +28,57 @@ _STATUS = {
     "service_busy": 409,
     "unknown_service": 404,
 }
-_WRITE_ERRORS = errors(403, 404, 409, 412, 422, 428)
+_IF_MATCH = "The ETag from the latest config response, including its quotes."
+_CONFIG_RESPONSE = {
+    200: {
+        "headers": {
+            "ETag": {
+                "description": "The quoted revision of the config file.",
+                "schema": {"type": "string"},
+            },
+        },
+    },
+}
+_WRITE_RESPONSES = {
+    **_CONFIG_RESPONSE,
+    **errors(415),
+    403: {
+        "model": ErrorBody,
+        "description": "The origin or current edit level blocks the change.",
+    },
+    409: {
+        "model": ErrorBody,
+        "description": "A service is busy. Retry when it is idle.",
+    },
+    412: {"model": ErrorBody, "description": "The file changed since you read it."},
+    422: {
+        "model": ErrorBody,
+        "description": "The request body or resulting config is invalid.",
+    },
+    428: {"model": ErrorBody, "description": "Send the current revision in If-Match."},
+}
 
 
 class ConfigView(BaseModel):
-    # Revision of the file's bytes now; send it back as If-Match.
-    revision: str
-    # Revision the running services were loaded from (differs after a hand edit
-    # until the next write or restart; None if not loaded from a file).
-    running_revision: str | None
+    revision: str = Field(description="Revision of the config file on disk.")
+    running_revision: str | None = Field(
+        description="Revision loaded by the gateway, or null if it did not load a file."
+    )
     edit_level: EditLevel
-    # Edit tier of every service field (D27).
-    tiers: dict[str, EditTier]
-    # Services as written in the file: only the fields set there, no defaults.
-    # (A hand-edited `env` with values shows its names only.)
-    services: dict[str, dict[str, Any]]
+    tiers: dict[str, EditTier] = Field(description="Edit tier for each service field.")
+    services: dict[str, dict[str, Any]] = Field(
+        description="Service definitions as written on disk, with environment variable values omitted."
+    )
 
 
 class ConfigUpdate(BaseModel):
-    """The whole set of services (replaces every one)."""
+    """The complete service registry, keyed by service ID."""
 
     model_config = ConfigDict(extra="forbid")
 
-    services: dict[str, dict[str, Any]]
+    services: dict[str, dict[str, Any]] = Field(
+        examples=[{"example": {"upstream": "http://example.test:8080"}}]
+    )
 
 
 def _view(rt: Runtime, f: ConfigFile, response: Response) -> ConfigView:
@@ -76,8 +104,15 @@ async def _write(rt: Runtime, if_match: str | None, edit, response: Response):
     return _view(rt, written, response)
 
 
-@router.get("", response_model=ConfigView, responses=errors(422))
+@router.get(
+    "",
+    summary="Read the service registry",
+    response_model=ConfigView,
+    responses={**_CONFIG_RESPONSE, **errors(422)},
+)
 async def get_config(response: Response, rt: Runtime = Depends(get_runtime)):
+    """Compare `revision` with `running_revision` to see whether the gateway has
+    loaded the file on disk."""
     try:
         f = config_store.read_config(rt.settings.config_path)
     except ConfigEditError as e:
@@ -85,27 +120,37 @@ async def get_config(response: Response, rt: Runtime = Depends(get_runtime)):
     return _view(rt, f, response)
 
 
-@router.put("", response_model=ConfigView, responses=_WRITE_ERRORS)
+@router.put(
+    "",
+    summary="Replace the service registry",
+    response_model=ConfigView,
+    responses=_WRITE_RESPONSES,
+)
 async def replace_config(
     body: ConfigUpdate,
     response: Response,
-    if_match: str | None = Header(None),
+    if_match: str | None = Header(None, description=_IF_MATCH),
     rt: Runtime = Depends(get_runtime),
 ):
+    """Any service omitted from the request is removed."""
     return await _write(rt, if_match, lambda _: body.services, response)
 
 
 @router.put(
-    "/services/{service_id}", response_model=ConfigView, responses=_WRITE_ERRORS
+    "/services/{service_id}",
+    summary="Create or replace a service definition",
+    response_model=ConfigView,
+    responses=_WRITE_RESPONSES,
 )
 async def put_config_service(
     service_id: str,
     body: dict[str, Any],
     response: Response,
-    if_match: str | None = Header(None),
+    if_match: str | None = Header(None, description=_IF_MATCH),
     rt: Runtime = Depends(get_runtime),
 ):
-    """Create or replace one service (its whole definition)."""
+    """Send the full definition, such as `{"upstream": "http://example.test:8080"}`.
+    The path supplies the ID."""
 
     def edit(current: Services) -> Services:
         return {**current, service_id: body}
@@ -114,16 +159,18 @@ async def put_config_service(
 
 
 @router.delete(
-    "/services/{service_id}", response_model=ConfigView, responses=_WRITE_ERRORS
+    "/services/{service_id}",
+    summary="Remove a service definition",
+    response_model=ConfigView,
+    responses={**_WRITE_RESPONSES, **errors(404)},
 )
 async def delete_config_service(
     service_id: str,
     response: Response,
-    if_match: str | None = Header(None),
+    if_match: str | None = Header(None, description=_IF_MATCH),
     rt: Runtime = Depends(get_runtime),
 ):
-    """Remove a service. Its instance is relinquished: left as it is (a running
-    service keeps running), its in-flight requests finish."""
+    """The upstream stays in its current state, and in-flight requests can finish."""
 
     def edit(current: Services) -> Services:
         if service_id not in current and rt.instance(service_id) is None:
@@ -133,7 +180,12 @@ async def delete_config_service(
     return await _write(rt, if_match, edit, response)
 
 
-@router.get("/history", response_model=list[ConfigChangeView])
+@router.get(
+    "/history",
+    summary="List recent config changes",
+    response_model=list[ConfigChangeView],
+)
 async def config_history(rt: Runtime = Depends(get_runtime)):
-    """Config changes made through the API since startup, oldest first."""
+    """Returns up to 50 changes applied through the API, oldest first. History clears
+    on restart."""
     return [config_change_view(r) for r in rt.history.config_changes()]
