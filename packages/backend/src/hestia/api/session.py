@@ -109,7 +109,8 @@ async def delete_session() -> Response:
     responses=errors(401, 429, 503),
 )
 async def get_session(request: Request) -> SessionStatus:
-    """Reports whether Hestia accepted the bearer key or session cookie."""
+    """Requires authentication. Reports how Hestia accepted the request (bearer key or
+    session cookie). Signed-out callers get 401, never `authenticated: false`."""
     expires_at = request.state.session_expires_at
     return SessionStatus(
         authenticated=True,

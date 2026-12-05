@@ -265,7 +265,8 @@ export interface paths {
         };
         /**
          * Check authentication
-         * @description Reports whether Hestia accepted the bearer key or session cookie.
+         * @description Requires authentication. Reports how Hestia accepted the request (bearer key or
+         *     session cookie). Signed-out callers get 401, never `authenticated: false`.
          */
         get: operations["get_session"];
         put?: never;

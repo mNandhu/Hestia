@@ -7,28 +7,42 @@ API_DESCRIPTION = """Select **Authorize** and enter your `HESTIA_API_KEY`, or se
 `Authorization: Bearer <key>` from a script. The browser can also use a
 same-origin dashboard session cookie.
 
+**Authentication.** Operations marked with a lock require it; without valid
+credentials they return **401**. Only these need none: `POST /api/v1/session`
+(sign in), `DELETE /api/v1/session` (sign out), and `GET /health`.
+
 Application traffic goes to `/services/{service_id}/{path}` on the proxy
 listener. Both listeners expose `GET /health` for liveness.
 """
 
 API_TAGS = [
-    {"name": "session"},
+    {
+        "name": "session",
+        "description": """Sign in and sign out need no credentials. **Check authentication**
+requires them and never returns `authenticated: false`: a missing or invalid
+credential is a **401**, so a 200 always means signed in.
+""",
+    },
     {
         "name": "services",
-        "description": """For start, stop, and restart, **200** means the action finished.
+        "description": """Requires authentication.
+
+For start, stop, and restart, **200** means the action finished.
 Check `ok` and `error` for the outcome. With **202**, the action is still
 running. Follow `operation.finished` or check operation history.
 """,
     },
     {
         "name": "config",
-        "description": """Writes update the file and reload the registry. Copy the latest
+        "description": """Requires authentication.
+
+Writes update the file and reload the registry. Copy the latest
 `ETag` into `If-Match`. A missing header returns **428** and a stale revision
 returns **412**. Check `edit_level` and `tiers` for allowed changes.
 """,
     },
-    {"name": "events"},
-    {"name": "metrics"},
+    {"name": "events", "description": "Requires authentication."},
+    {"name": "metrics", "description": "Requires authentication."},
 ]
 
 # This release includes Swagger UI's native dark-mode styles.

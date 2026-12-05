@@ -1065,7 +1065,7 @@
     }
   },
   "info": {
-    "description": "Select **Authorize** and enter your `HESTIA_API_KEY`, or send\n`Authorization: Bearer <key>` from a script. The browser can also use a\nsame-origin dashboard session cookie.\n\nApplication traffic goes to `/services/{service_id}/{path}` on the proxy\nlistener. Both listeners expose `GET /health` for liveness.\n",
+    "description": "Select **Authorize** and enter your `HESTIA_API_KEY`, or send\n`Authorization: Bearer <key>` from a script. The browser can also use a\nsame-origin dashboard session cookie.\n\n**Authentication.** Operations marked with a lock require it; without valid\ncredentials they return **401**. Only these need none: `POST /api/v1/session`\n(sign in), `DELETE /api/v1/session` (sign out), and `GET /health`.\n\nApplication traffic goes to `/services/{service_id}/{path}` on the proxy\nlistener. Both listeners expose `GET /health` for liveness.\n",
     "title": "Hestia management API",
     "version": "0.1.0"
   },
@@ -2600,7 +2600,7 @@
         ]
       },
       "get": {
-        "description": "Reports whether Hestia accepted the bearer key or session cookie.",
+        "description": "Requires authentication. Reports how Hestia accepted the request (bearer key or\nsession cookie). Signed-out callers get 401, never `authenticated: false`.",
         "operationId": "get_session",
         "responses": {
           "200": {
@@ -2741,20 +2741,23 @@
   },
   "tags": [
     {
+      "description": "Sign in and sign out need no credentials. **Check authentication**\nrequires them and never returns `authenticated: false`: a missing or invalid\ncredential is a **401**, so a 200 always means signed in.\n",
       "name": "session"
     },
     {
-      "description": "For start, stop, and restart, **200** means the action finished.\nCheck `ok` and `error` for the outcome. With **202**, the action is still\nrunning. Follow `operation.finished` or check operation history.\n",
+      "description": "Requires authentication.\n\nFor start, stop, and restart, **200** means the action finished.\nCheck `ok` and `error` for the outcome. With **202**, the action is still\nrunning. Follow `operation.finished` or check operation history.\n",
       "name": "services"
     },
     {
-      "description": "Writes update the file and reload the registry. Copy the latest\n`ETag` into `If-Match`. A missing header returns **428** and a stale revision\nreturns **412**. Check `edit_level` and `tiers` for allowed changes.\n",
+      "description": "Requires authentication.\n\nWrites update the file and reload the registry. Copy the latest\n`ETag` into `If-Match`. A missing header returns **428** and a stale revision\nreturns **412**. Check `edit_level` and `tiers` for allowed changes.\n",
       "name": "config"
     },
     {
+      "description": "Requires authentication.",
       "name": "events"
     },
     {
+      "description": "Requires authentication.",
       "name": "metrics"
     }
   ]
