@@ -1,155 +1,117 @@
-"""/api/v1/services — read-only view of the registry plus live lifecycle state.
+"""/api/v1/services — the registry plus live lifecycle state, and the control
+routes (start/stop/restart, D23/D24). Auth is applied by the admin app.
 
-Unauthenticated (management auth is phase 3), so errors carry kind, message,
-exit code and hint, never command output (D16).
+Control routes wait for the operation's final result, bounded by its own
+timeouts (`Runtime.control_bound_s`): 200 when it finished, whether it
+succeeded (`ok`) or failed (`ok: false` plus `error`); 202 `pending` when the
+bound passed first. The operation keeps running either way, and also if the
+client goes away; every start/stop ends with an SSE `operation.finished`.
 """
 
-import time
-
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel
 
-from hestia.services.driver_base import (
-    Observation,
-    ObservationSource,
-    ObserveResult,
-    OperationError,
-    OperationErrorKind,
+from hestia.api.errors import ApiError, errors
+from hestia.api.views import (
+    HealthView,
+    OperationErrorView,
+    OperationRecordView,
+    ServiceView,
+    error_view,
+    operation_record_view,
+    service_view,
 )
 from hestia.services.health_probe import probe
-from hestia.services.lifecycle_service import LifecycleState, OperationKind
-from hestia.services.registry import DriverKind, ReadinessMode
-from hestia.services.runtime import Runtime, get_runtime
+from hestia.services.lifecycle_service import LifecycleError
+from hestia.services.runtime import (
+    ControlAction,
+    Runtime,
+    UnknownServiceError,
+    get_runtime,
+)
 from hestia.services.service_instance import ServiceInstance
 
 router = APIRouter(prefix="/services", tags=["services"])
 
-
-class ObservationView(BaseModel):
-    """The last look at whether the service is up (D18)."""
-
-    state: Observation
-    source: ObservationSource
-    detail: str | None
-    status_code: int | None
-    exit_code: int | None
-    age_s: float
+_LIFECYCLE_STATUS = {
+    "no_driver": 409,
+    "state_unknown": 409,
+    "reconfigured": 409,
+    "closed": 503,
+}
 
 
-class OperationErrorView(BaseModel):
-    """The last failed start/stop. No command output (D16)."""
+class OperationResultView(BaseModel):
+    """The outcome of a start, stop or restart."""
 
-    kind: OperationErrorKind
-    message: str
-    exit_code: int | None
-    hint: str | None
-
-
-class ServiceProblemView(BaseModel):
-    """A config problem found at load, e.g. a missing executable (P2.17)."""
-
-    kind: str
-    purpose: str
-    message: str
-    hint: str | None
-
-
-class ServiceView(BaseModel):
-    id: str
-    upstream: str
-    health_path: str | None
-    driver: DriverKind
-    # Lifecycle state; None for driver `none` (Hestia doesn't track it).
-    state: LifecycleState | None
-    in_flight: int
-    waiting: int
-    idle_s: float
-    idle_timeout_s: float | None
-    readiness: ReadinessMode
-    # `ready` came from readiness `none`: nothing was checked (D22).
-    ready_assumed: bool
-    last_observation: ObservationView | None
-    last_error: OperationErrorView | None
-    # Seconds until a request may trigger another start after failures.
-    cooldown_s: float
-    current_operation: OperationKind | None
-    problems: list[ServiceProblemView]
-
-
-class HealthView(BaseModel):
-    id: str
+    service_id: str
+    action: ControlAction
+    # The operation finished and succeeded.
     ok: bool
-    status_code: int | None
-    latency_ms: float
-    error: str | None
+    # The wait bound passed first (HTTP 202); the operation is still running
+    # and its result arrives as SSE `operation.finished`. `ok` is false.
+    pending: bool
+    error: OperationErrorView | None
+    # How long this call waited.
+    duration_s: float
+    # The service right after the operation (or now, if pending).
+    service: ServiceView
 
 
-def _observation(o: ObserveResult | None) -> ObservationView | None:
-    if o is None:
-        return None
-    return ObservationView(
-        state=o.state,
-        source=o.source,
-        detail=o.detail,
-        status_code=o.status_code,
-        exit_code=o.exit_code,
-        age_s=round(time.monotonic() - o.at, 1),
-    )
+_CONTROL_RESPONSES = {
+    202: {"model": OperationResultView, "description": "Still running (pending)"},
+    **errors(404, 409, 503),
+}
 
 
-def _error(e: OperationError | None) -> OperationErrorView | None:
-    if e is None:
-        return None
-    return OperationErrorView(
-        kind=e.kind, message=str(e), exit_code=e.exit_code, hint=e.hint
-    )
-
-
-def _view(inst: ServiceInstance) -> ServiceView:
-    s, lc = inst.service, inst.lifecycle
-    return ServiceView(
-        id=s.id,
-        upstream=s.upstream_base,
-        health_path=s.health_path,
-        driver=s.driver,
-        state=lc.state if lc.manages_lifecycle else None,
-        in_flight=lc.in_flight,
-        waiting=lc.waiting,
-        idle_s=round(lc.idle_for(), 1),
-        idle_timeout_s=s.idle_timeout_s if s.has_driver else None,
-        readiness=s.readiness_mode,
-        ready_assumed=lc.ready_assumed,
-        last_observation=_observation(lc.last_observation),
-        last_error=_error(lc.last_error),
-        cooldown_s=round(lc.cooldown_remaining_s(), 1),
-        current_operation=lc.current_operation,
-        problems=[
-            ServiceProblemView(
-                kind=p.kind, purpose=p.purpose, message=p.message, hint=p.hint
-            )
-            for p in inst.problems
-        ],
-    )
+def _unknown(service_id: str) -> ApiError:
+    return ApiError(404, "unknown_service", f"unknown service {service_id!r}")
 
 
 def _instance(rt: Runtime, service_id: str) -> ServiceInstance:
     inst = rt.instance(service_id)
     if inst is None:
-        raise HTTPException(404, f"unknown service {service_id!r}")
+        raise _unknown(service_id)
     return inst
+
+
+async def _control(
+    rt: Runtime,
+    service_id: str,
+    action: ControlAction,
+    force: bool,
+    response: Response,
+) -> OperationResultView:
+    try:
+        r = await rt.control(service_id, action, force)
+    except UnknownServiceError:
+        raise _unknown(service_id) from None
+    except LifecycleError as e:
+        raise ApiError(_LIFECYCLE_STATUS[e.kind], e.kind, e.message) from None
+    if r.pending:
+        response.status_code = 202
+    return OperationResultView(
+        service_id=service_id,
+        action=action,
+        ok=r.ok,
+        pending=r.pending,
+        error=error_view(r.error),
+        duration_s=round(r.duration_s, 3),
+        service=service_view(r.instance),
+    )
 
 
 @router.get("", response_model=list[ServiceView])
 async def list_services(rt: Runtime = Depends(get_runtime)):
-    return [_view(i) for i in rt.instances.values()]
+    return [service_view(i) for i in rt.instances.values()]
 
 
-@router.get("/{service_id}", response_model=ServiceView)
+@router.get("/{service_id}", response_model=ServiceView, responses=errors(404))
 async def get_service(service_id: str, rt: Runtime = Depends(get_runtime)):
-    return _view(_instance(rt, service_id))
+    return service_view(_instance(rt, service_id))
 
 
-@router.get("/{service_id}/health", response_model=HealthView)
+@router.get("/{service_id}/health", response_model=HealthView, responses=errors(404))
 async def service_health(service_id: str, rt: Runtime = Depends(get_runtime)):
     s = _instance(rt, service_id).service
     assert rt.client is not None
@@ -161,3 +123,60 @@ async def service_health(service_id: str, rt: Runtime = Depends(get_runtime)):
         latency_ms=r.latency_ms,
         error=r.error,
     )
+
+
+@router.post(
+    "/{service_id}/start",
+    response_model=OperationResultView,
+    responses=_CONTROL_RESPONSES,
+)
+async def start_service(
+    service_id: str, response: Response, rt: Runtime = Depends(get_runtime)
+):
+    """Start the service (or join a start in progress) and wait until ready.
+    Ignores a failed-start cooldown. 409 `no_driver` for a `none` service,
+    409 `state_unknown` if its state can't be observed."""
+    return await _control(rt, service_id, "start", False, response)
+
+
+@router.post(
+    "/{service_id}/stop",
+    response_model=OperationResultView,
+    responses=_CONTROL_RESPONSES,
+)
+async def stop_service(
+    service_id: str,
+    response: Response,
+    force: bool = Query(False, description="Don't wait for in-flight requests"),
+    rt: Runtime = Depends(get_runtime),
+):
+    """Stop the service: closes admission, waits for in-flight requests
+    (unless `force`), stops it. The next proxied request wakes it again."""
+    return await _control(rt, service_id, "stop", force, response)
+
+
+@router.post(
+    "/{service_id}/restart",
+    response_model=OperationResultView,
+    responses=_CONTROL_RESPONSES,
+)
+async def restart_service(
+    service_id: str,
+    response: Response,
+    force: bool = Query(False, description="Don't wait for in-flight requests"),
+    rt: Runtime = Depends(get_runtime),
+):
+    """A stop (drained unless `force`) then a start; one result. If the stop
+    fails, the start isn't attempted."""
+    return await _control(rt, service_id, "restart", force, response)
+
+
+@router.get(
+    "/{service_id}/operations",
+    response_model=list[OperationRecordView],
+    responses=errors(404),
+)
+async def service_operations(service_id: str, rt: Runtime = Depends(get_runtime)):
+    """Recent starts and stops of this service (last 50), oldest first."""
+    _instance(rt, service_id)
+    return [operation_record_view(r) for r in rt.history.operations(service_id)]

@@ -1,0 +1,256 @@
+"""Response models shared by management routes and the SSE stream (D15).
+
+`service_view(instance)` is the one rendering of a service's live state: the
+REST views, control results and SSE `snapshot`/`service.updated` events all use
+it. Views never carry command output (D16).
+"""
+
+import time
+from typing import Literal
+
+from pydantic import BaseModel
+
+from hestia.services.driver_base import (
+    Observation,
+    ObservationSource,
+    ObserveResult,
+    OperationError,
+    OperationErrorKind,
+)
+from hestia.services.history import (
+    ConfigChangeRecord,
+    OperationOutcome,
+    OperationRecord,
+    OperationTrigger,
+)
+from hestia.services.lifecycle_service import LifecycleState, OperationKind
+from hestia.services.registry import DriverKind, ReadinessMode
+from hestia.services.service_instance import ServiceInstance
+
+
+class ObservationView(BaseModel):
+    """The last look at whether the service is up (D18)."""
+
+    state: Observation
+    source: ObservationSource
+    detail: str | None
+    status_code: int | None
+    exit_code: int | None
+    age_s: float
+
+
+class OperationErrorView(BaseModel):
+    """The last failed start/stop. No command output (D16)."""
+
+    kind: OperationErrorKind
+    message: str
+    exit_code: int | None
+    hint: str | None
+
+
+class ServiceProblemView(BaseModel):
+    """A config problem found at load, e.g. a missing executable (P2.17)."""
+
+    kind: str
+    purpose: str
+    message: str
+    hint: str | None
+
+
+class ServiceView(BaseModel):
+    id: str
+    upstream: str
+    health_path: str | None
+    driver: DriverKind
+    # Lifecycle state; None for driver `none` (Hestia doesn't track it).
+    state: LifecycleState | None
+    in_flight: int
+    waiting: int
+    idle_s: float
+    idle_timeout_s: float | None
+    readiness: ReadinessMode
+    # `ready` came from readiness `none`: nothing was checked (D22).
+    ready_assumed: bool
+    last_observation: ObservationView | None
+    last_error: OperationErrorView | None
+    # Seconds until a request may trigger another start after failures.
+    cooldown_s: float
+    current_operation: OperationKind | None
+    problems: list[ServiceProblemView]
+
+
+class HealthView(BaseModel):
+    id: str
+    ok: bool
+    status_code: int | None
+    latency_ms: float
+    error: str | None
+
+
+def observation_view(o: ObserveResult | None) -> ObservationView | None:
+    if o is None:
+        return None
+    return ObservationView(
+        state=o.state,
+        source=o.source,
+        detail=o.detail,
+        status_code=o.status_code,
+        exit_code=o.exit_code,
+        age_s=round(time.monotonic() - o.at, 1),
+    )
+
+
+def error_view(e: OperationError | None) -> OperationErrorView | None:
+    if e is None:
+        return None
+    return OperationErrorView(
+        kind=e.kind, message=str(e), exit_code=e.exit_code, hint=e.hint
+    )
+
+
+def service_view(inst: ServiceInstance) -> ServiceView:
+    s, lc = inst.service, inst.lifecycle
+    return ServiceView(
+        id=s.id,
+        upstream=s.upstream_base,
+        health_path=s.health_path,
+        driver=s.driver,
+        state=lc.state if lc.manages_lifecycle else None,
+        in_flight=lc.in_flight,
+        waiting=lc.waiting,
+        idle_s=round(lc.idle_for(), 1),
+        idle_timeout_s=s.idle_timeout_s if s.has_driver else None,
+        readiness=s.readiness_mode,
+        ready_assumed=lc.ready_assumed,
+        last_observation=observation_view(lc.last_observation),
+        last_error=error_view(lc.last_error),
+        cooldown_s=round(lc.cooldown_remaining_s(), 1),
+        current_operation=lc.current_operation,
+        problems=[
+            ServiceProblemView(
+                kind=p.kind, purpose=p.purpose, message=p.message, hint=p.hint
+            )
+            for p in inst.problems
+        ],
+    )
+
+
+class OperationRecordView(BaseModel):
+    """A finished start or stop (history, SSE `operation.finished`)."""
+
+    service_id: str
+    kind: OperationKind
+    trigger: OperationTrigger
+    started_at: float  # unix time
+    duration_s: float
+    outcome: OperationOutcome
+    final_state: LifecycleState
+    error: OperationErrorView | None
+    force: bool
+
+
+def operation_record_view(rec: OperationRecord) -> OperationRecordView:
+    return OperationRecordView(
+        service_id=rec.service_id,
+        kind=rec.kind,
+        trigger=rec.trigger,
+        started_at=rec.started_at,
+        duration_s=round(rec.duration_s, 3),
+        outcome=rec.outcome,
+        final_state=LifecycleState(rec.final_state),
+        error=error_view(rec.error),
+        force=rec.force,
+    )
+
+
+class ConfigChangeView(BaseModel):
+    """A config rewrite through the API (history, SSE `config.changed`)."""
+
+    at: float  # unix time
+    revision_before: str | None
+    revision_after: str
+    added: list[str]
+    removed: list[str]
+    changed: dict[str, list[str]]
+
+
+def config_change_view(rec: ConfigChangeRecord) -> ConfigChangeView:
+    return ConfigChangeView(
+        at=rec.at,
+        revision_before=rec.revision_before,
+        revision_after=rec.revision_after,
+        added=list(rec.added),
+        removed=list(rec.removed),
+        changed={k: list(v) for k, v in rec.changed.items()},
+    )
+
+
+# --- SSE payloads (`GET /api/v1/events`, D23) ---------------------------------
+# Each is the `data:` JSON of one SSE event; the event name is in the comment.
+# `v` is `EVENTS_VERSION`; `seq` is the bus sequence number (also the SSE `id`).
+
+
+class SnapshotEvent(BaseModel):
+    """`event: snapshot` — first event on every connect: the full current state.
+    Later deltas have `seq` > this one's."""
+
+    v: int
+    seq: int
+    services: list[ServiceView]
+    # Service id -> its last 10 finished operations, oldest first. Every
+    # current service has a key.
+    operations: dict[str, list[OperationRecordView]]
+    # Hash of the config file the registry was loaded from; None if not file-based.
+    config_revision: str | None
+
+
+class ServiceUpdatedEvent(BaseModel):
+    """`event: service.updated` — the service's current view (rendered when
+    sent, so it is never older than the event's `seq`)."""
+
+    v: int
+    seq: int
+    service: ServiceView
+
+
+class ServiceRemovedEvent(BaseModel):
+    """`event: service.removed` — the service left the registry."""
+
+    v: int
+    seq: int
+    service_id: str
+
+
+class OperationFinishedEvent(BaseModel):
+    """`event: operation.finished` — a start or stop ended."""
+
+    v: int
+    seq: int
+    operation: OperationRecordView
+
+
+class ConfigChangedEvent(BaseModel):
+    """`event: config.changed` — the config was rewritten through the API."""
+
+    v: int
+    seq: int
+    change: ConfigChangeView
+
+
+class ResetEvent(BaseModel):
+    """`event: reset` — final event before the server closes the stream:
+    reconnect to get a fresh snapshot. (Sent when the client fell too far behind.)"""
+
+    v: int
+    reason: Literal["overflow"]
+
+
+# Every payload the stream can carry, for the OpenAPI document.
+StreamEvent = (
+    SnapshotEvent
+    | ServiceUpdatedEvent
+    | ServiceRemovedEvent
+    | OperationFinishedEvent
+    | ConfigChangedEvent
+    | ResetEvent
+)

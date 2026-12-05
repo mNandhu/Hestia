@@ -18,12 +18,13 @@ the first chunk), so cleanup can't live only in the body generator.
 import asyncio
 import logging
 from collections.abc import Callable
+from time import perf_counter
 
 import anyio
 import httpx
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 
 from hestia.core.config import PROXY_PREFIX
 from hestia.services.lifecycle_service import (
@@ -33,6 +34,7 @@ from hestia.services.lifecycle_service import (
     ServiceLifecycle,
 )
 from hestia.services.registry import Service
+from hestia.services.session_tokens import SESSION_COOKIE_NAMES
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +70,7 @@ class UpstreamTimeout(UpstreamError):
 
 
 ErrorRenderer = Callable[[AdmissionError | UpstreamError], Response]
+RequestRecorder = Callable[[int, str | None, float], None]
 
 
 def strip_hop_by_hop(raw: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
@@ -82,9 +85,44 @@ def strip_hop_by_hop(raw: list[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]
     return [(k, v) for k, v in raw if k.lower() not in drop]
 
 
+_SESSION_COOKIES = frozenset(n.encode() for n in SESSION_COOKIE_NAMES)
+
+
+def _cookie_name(pair: bytes) -> bytes:
+    return pair.split(b"=", 1)[0].strip()
+
+
+def strip_session_cookies(
+    raw: list[tuple[bytes, bytes]], header: bytes
+) -> list[tuple[bytes, bytes]]:
+    """Keep Hestia's dashboard session away from upstreams (D26): cookies
+    ignore ports, so the browser sends it to the proxy listener too. On the
+    way in drop it from `Cookie`; on the way out drop any upstream
+    `Set-Cookie` that would overwrite it."""
+    out = []
+    for k, v in raw:
+        if k.lower() != header:
+            out.append((k, v))
+        elif header == b"cookie":
+            kept = [
+                p
+                for p in v.split(b";")
+                if p.strip() and _cookie_name(p) not in _SESSION_COOKIES
+            ]
+            if kept:
+                out.append((k, b";".join(kept).strip()))
+        elif _cookie_name(v.split(b";", 1)[0]) not in _SESSION_COOKIES:
+            out.append((k, v))
+    return out
+
+
 def _request_headers(request: Request, service: Service) -> list[tuple[bytes, bytes]]:
     headers = [
-        (k, v) for k, v in strip_hop_by_hop(request.headers.raw) if k.lower() != b"host"
+        (k, v)
+        for k, v in strip_session_cookies(
+            strip_hop_by_hop(request.headers.raw), b"cookie"
+        )
+        if k.lower() != b"host"
     ]
     client_ip = request.client.host if request.client else None
     prior = request.headers.get("x-forwarded-for")
@@ -127,6 +165,8 @@ class ProxyResponse(Response):
         path: str,
         request: Request,
         render_error: ErrorRenderer,
+        *,
+        record_request: RequestRecorder | None = None,
     ):
         self.background = None  # FastAPI may set it; nothing here schedules any
         self._lifecycle = lifecycle
@@ -135,12 +175,44 @@ class ProxyResponse(Response):
         self._path = path
         self._request = request
         self._render_error = render_error
+        self._record_request = record_request
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        started = perf_counter()
+        status = 0
+        error_kind = None
+
+        async def observe_send(message: Message) -> None:
+            nonlocal status
+            await send(message)
+            if message["type"] == "http.response.start":
+                status = message["status"]
+
+        def render_error(error: AdmissionError | UpstreamError) -> Response:
+            nonlocal error_kind
+            error_kind = error.kind
+            return self._render_error(error)
+
+        try:
+            await self._forward(scope, receive, observe_send, render_error)
+        finally:
+            if status == 0 and error_kind is None:
+                # Nothing was sent: the client left before an answer.
+                error_kind = "client_closed"
+            if self._record_request is not None:
+                try:
+                    self._record_request(status, error_kind, perf_counter() - started)
+                except Exception:
+                    # Metrics must never turn a served request into an error.
+                    log.exception("recording metrics for %s failed", self._service.id)
+
+    async def _forward(
+        self, scope: Scope, receive: Receive, send: Send, render_error: ErrorRenderer
+    ) -> None:
         try:
             lease = await admit(self._lifecycle, self._request, receive)
         except AdmissionError as e:
-            await self._render_error(e)(scope, receive, send)
+            await render_error(e)(scope, receive, send)
             return
         if lease is None:
             return  # client left while waiting for a start; nobody to answer
@@ -151,7 +223,7 @@ class ProxyResponse(Response):
                 )
             except UpstreamError as e:
                 lease.release()
-                await self._render_error(e)(scope, receive, send)
+                await render_error(e)(scope, receive, send)
                 return
             try:
                 response = StreamingResponse(
@@ -160,7 +232,9 @@ class ProxyResponse(Response):
                 )
                 # Raw list keeps repeated headers (Set-Cookie) and the upstream's own
                 # content-length / content-encoding, which match the raw bytes we relay.
-                response.raw_headers = strip_hop_by_hop(upstream.headers.raw)
+                response.raw_headers = strip_session_cookies(
+                    strip_hop_by_hop(upstream.headers.raw), b"set-cookie"
+                )
                 await response(scope, receive, send)
             finally:
                 # Also covers a body generator that was never started. Close

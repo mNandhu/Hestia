@@ -152,3 +152,30 @@ async def test_upstream_cookies_are_not_shared_between_clients(make_client):
     assert r.headers["set-cookie"] == "session=alice; Path=/"
     assert "cookie" not in up.requests[1].headers
     assert up.requests[2].headers["cookie"] == "session=bob"
+
+
+async def test_dashboard_session_never_reaches_or_leaves_upstreams(make_client):
+    # Cookies ignore ports: a browser logged into the management listener also
+    # sends its session cookie to the proxy listener (D26).
+    up = FakeUpstream(
+        lambda r: httpx.Response(
+            200,
+            headers=[
+                ("set-cookie", "hestia_session=evil; Path=/"),
+                ("set-cookie", "__Host-hestia_session=evil; Path=/; Secure"),
+                ("set-cookie", "app=1; Path=/"),
+            ],
+        )
+    )
+    async with make_client(up) as (c, _):
+        r = await c.get(
+            "/services/ollama/x",
+            headers={
+                "cookie": "a=1; hestia_session=tok; b=2; __Host-hestia_session=tok"
+            },
+        )
+        c.cookies.clear()
+        await c.get("/services/ollama/x", headers={"cookie": "hestia_session=tok"})
+    assert up.requests[0].headers["cookie"] == "a=1; b=2"
+    assert "cookie" not in up.requests[1].headers
+    assert r.headers.get_list("set-cookie") == ["app=1; Path=/"]

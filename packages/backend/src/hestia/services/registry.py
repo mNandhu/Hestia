@@ -4,6 +4,7 @@ The YAML never holds secrets: `env:` lists the *names* of variables passed to
 commands, whose values come from Hestia's own environment (D12).
 """
 
+import hashlib
 import os
 import re
 from collections.abc import Mapping
@@ -45,6 +46,49 @@ DRIVER_OPTIONS = frozenset(
         "max_waiting",
     }
 )
+
+
+# Edit tiers (D27): how dangerous changing a field through the API is.
+# `HESTIA_CONFIG_EDITS=<tier>` allows that tier and every tier before it here.
+EditTier = Literal["tuning", "routing", "exec"]
+EditLevel = Literal["off", "tuning", "routing", "exec"]
+TIER_ORDER: tuple[EditTier, ...] = ("tuning", "routing", "exec")
+
+# Every Service field must be listed (a test enforces it). Adding or removing a
+# whole service is `routing`. `id` is the key, never edited in place.
+FIELD_TIERS: dict[str, EditTier] = {
+    # Timing and limits: harmless.
+    "timeouts": "tuning",
+    "health_ok_status": "tuning",
+    "stopped_exit_codes": "tuning",
+    "command_timeout_s": "tuning",
+    "idle_timeout_s": "tuning",
+    "start_timeout_s": "tuning",
+    "stop_confirm_s": "tuning",
+    "max_waiting": "tuning",
+    # Read at each probe. (Null <-> a path also flips the default readiness
+    # mode, a lifecycle change: D19's busy check still applies.)
+    "health_path": "tuning",
+    # Where traffic goes and how readiness is decided.
+    "upstream": "routing",
+    "readiness": "routing",
+    # Runs code on other hosts.
+    "driver": "exec",
+    "start": "exec",
+    "stop": "exec",
+    "status": "exec",
+    "env": "exec",
+    "ssh_agent": "exec",
+}
+
+
+def tier_allowed(tier: EditTier, level: EditLevel) -> bool:
+    return level != "off" and TIER_ORDER.index(tier) <= TIER_ORDER.index(level)
+
+
+def config_revision(raw: bytes) -> str:
+    """Revision of the config file's exact bytes (D27 `ETag`)."""
+    return hashlib.sha256(raw).hexdigest()[:16]
 
 
 class RegistryError(Exception):
@@ -128,9 +172,14 @@ class Service(BaseModel):
     @field_validator("env")
     @classmethod
     def _env_names(cls, v: list[str]) -> list[str]:
-        for name in v:
+        for i, name in enumerate(v):
             if not ENV_NAME.match(name):
-                raise ValueError(f"invalid env var name {name!r}")
+                # Never echo the item: it may be a value (`NAME=value`, a
+                # pasted token) and this message reaches API responses.
+                raise ValueError(
+                    f"env item {i} is not a variable name (list names only;"
+                    " values come from Hestia's environment)"
+                )
             if name.upper().startswith("HESTIA_"):
                 raise ValueError(f"{name!r}: Hestia's own settings are never passed")
             if name == "SSH_AUTH_SOCK":
@@ -170,19 +219,24 @@ class Service(BaseModel):
         return self.driver != "none"
 
     def lifecycle_key(self) -> tuple:
-        """Fields whose change makes a running instance stale (D19)."""
+        """Fields whose change makes a running instance stale (D19): a change
+        needs a new instance, so it's refused (409) while the service is busy.
+        Every other field is applied to the live instance (`rebind`). All of
+        these are `routing` or `exec` tier (a test enforces it)."""
         return (
             self.upstream_base,
             self.driver,
             self.start,
             self.stop,
             self.status,
-            tuple(self.stopped_exit_codes),
             tuple(self.env),
             self.ssh_agent,
-            self.health_path,
             self.readiness_mode,
         )
+
+    def changed_fields(self, other: "Service") -> list[str]:
+        """Names of fields that differ from `other` (same id assumed)."""
+        return [f for f in FIELD_TIERS if getattr(self, f) != getattr(other, f)]
 
     @property
     def upstream_base(self) -> str:
@@ -190,8 +244,10 @@ class Service(BaseModel):
 
 
 class Registry:
-    def __init__(self, services: list[Service]):
+    def __init__(self, services: list[Service], revision: str | None = None):
         self._by_id = {s.id: s for s in services}
+        # Revision of the file this was loaded from (D27); None if not from a file.
+        self.revision = revision
 
     def get(self, service_id: str) -> Service | None:
         return self._by_id.get(service_id)
@@ -230,13 +286,16 @@ class Registry:
     def load(cls, path: Path, environ: Mapping[str, str] | None = None) -> "Registry":
         if not path.exists():
             raise RegistryError(f"registry file not found: {path}")
+        raw = path.read_bytes()
         try:
-            data = yaml.safe_load(path.read_text())
+            data = yaml.safe_load(raw)
         except yaml.YAMLError as e:
             raise RegistryError(f"{path}: invalid YAML: {e}") from e
         if data is not None and not isinstance(data, dict):
             raise RegistryError(f"{path}: top level must be a mapping")
-        return cls.from_dict(data, environ)
+        registry = cls.from_dict(data, environ)
+        registry.revision = config_revision(raw)
+        return registry
 
 
 def _errors(e: ValidationError) -> str:

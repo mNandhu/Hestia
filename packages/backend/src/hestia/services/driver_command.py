@@ -34,6 +34,12 @@ class CommandDriver:
         if service.ssh_agent and "SSH_AUTH_SOCK" in environ:
             self._env["SSH_AUTH_SOCK"] = environ["SSH_AUTH_SOCK"]
 
+    def rebind(self, service: Service) -> None:
+        """Use an edited definition with the same lifecycle key (D19): the
+        argv, env and ssh_agent are unchanged, so `_env` still holds."""
+        assert service.lifecycle_key() == self._service.lifecycle_key()
+        self._service = service
+
     @property
     def env(self) -> dict[str, str]:
         return self._env.copy()

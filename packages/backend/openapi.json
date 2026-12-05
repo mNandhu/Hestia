@@ -1,0 +1,2143 @@
+{
+  "components": {
+    "schemas": {
+      "ConfigChangeView": {
+        "description": "A config rewrite through the API (history, SSE `config.changed`).",
+        "properties": {
+          "added": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Added",
+            "type": "array"
+          },
+          "at": {
+            "title": "At",
+            "type": "number"
+          },
+          "changed": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Changed",
+            "type": "object"
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          },
+          "revision_after": {
+            "title": "Revision After",
+            "type": "string"
+          },
+          "revision_before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision Before"
+          }
+        },
+        "required": [
+          "at",
+          "revision_before",
+          "revision_after",
+          "added",
+          "removed",
+          "changed"
+        ],
+        "title": "ConfigChangeView",
+        "type": "object"
+      },
+      "ConfigChangedEvent": {
+        "description": "`event: config.changed` \u2014 the config was rewritten through the API.",
+        "properties": {
+          "change": {
+            "$ref": "#/components/schemas/ConfigChangeView"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "v": {
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "seq",
+          "change"
+        ],
+        "title": "ConfigChangedEvent",
+        "type": "object"
+      },
+      "ConfigUpdate": {
+        "additionalProperties": false,
+        "description": "The whole set of services (replaces every one).",
+        "properties": {
+          "services": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Services",
+            "type": "object"
+          }
+        },
+        "required": [
+          "services"
+        ],
+        "title": "ConfigUpdate",
+        "type": "object"
+      },
+      "ConfigView": {
+        "properties": {
+          "edit_level": {
+            "enum": [
+              "off",
+              "tuning",
+              "routing",
+              "exec"
+            ],
+            "title": "Edit Level",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "running_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running Revision"
+          },
+          "services": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Services",
+            "type": "object"
+          },
+          "tiers": {
+            "additionalProperties": {
+              "enum": [
+                "tuning",
+                "routing",
+                "exec"
+              ],
+              "type": "string"
+            },
+            "title": "Tiers",
+            "type": "object"
+          }
+        },
+        "required": [
+          "revision",
+          "running_revision",
+          "edit_level",
+          "tiers",
+          "services"
+        ],
+        "title": "ConfigView",
+        "type": "object"
+      },
+      "ErrorBody": {
+        "additionalProperties": true,
+        "description": "Every management error. `kind` is stable and machine-readable;\n`detail` is for humans. Some kinds add fields (documented per route).",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "detail"
+        ],
+        "title": "ErrorBody",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthView": {
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "latency_ms": {
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Code"
+          }
+        },
+        "required": [
+          "id",
+          "ok",
+          "status_code",
+          "latency_ms",
+          "error"
+        ],
+        "title": "HealthView",
+        "type": "object"
+      },
+      "LifecycleState": {
+        "enum": [
+          "cold",
+          "starting",
+          "ready",
+          "stopping",
+          "failed",
+          "unknown"
+        ],
+        "title": "LifecycleState",
+        "type": "string"
+      },
+      "MetricsView": {
+        "properties": {
+          "services": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ServiceMetricsView"
+            },
+            "title": "Services",
+            "type": "object"
+          },
+          "uptime_s": {
+            "title": "Uptime S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "uptime_s",
+          "services"
+        ],
+        "title": "MetricsView",
+        "type": "object"
+      },
+      "Observation": {
+        "description": "One look at whether a service is up (D18). Only definite answers count.",
+        "enum": [
+          "running",
+          "stopped",
+          "unknown"
+        ],
+        "title": "Observation",
+        "type": "string"
+      },
+      "ObservationView": {
+        "description": "The last look at whether the service is up (D18).",
+        "properties": {
+          "age_s": {
+            "title": "Age S",
+            "type": "number"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "source": {
+            "enum": [
+              "http",
+              "tcp",
+              "status"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/Observation"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Code"
+          }
+        },
+        "required": [
+          "state",
+          "source",
+          "detail",
+          "status_code",
+          "exit_code",
+          "age_s"
+        ],
+        "title": "ObservationView",
+        "type": "object"
+      },
+      "OperationErrorView": {
+        "description": "The last failed start/stop. No command output (D16).",
+        "properties": {
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "kind": {
+            "enum": [
+              "executable_not_found",
+              "exec_failed",
+              "command_failed",
+              "command_timeout",
+              "start_timeout",
+              "stop_unconfirmed",
+              "state_unknown",
+              "reconfigured",
+              "no_driver"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "message",
+          "exit_code",
+          "hint"
+        ],
+        "title": "OperationErrorView",
+        "type": "object"
+      },
+      "OperationFinishedEvent": {
+        "description": "`event: operation.finished` \u2014 a start or stop ended.",
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/OperationRecordView"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "v": {
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "seq",
+          "operation"
+        ],
+        "title": "OperationFinishedEvent",
+        "type": "object"
+      },
+      "OperationRecordView": {
+        "description": "A finished start or stop (history, SSE `operation.finished`).",
+        "properties": {
+          "duration_s": {
+            "title": "Duration S",
+            "type": "number"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationErrorView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "final_state": {
+            "$ref": "#/components/schemas/LifecycleState"
+          },
+          "force": {
+            "title": "Force",
+            "type": "boolean"
+          },
+          "kind": {
+            "enum": [
+              "start",
+              "stop",
+              "observe"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "ok",
+              "error",
+              "cancelled"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "service_id": {
+            "title": "Service Id",
+            "type": "string"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "number"
+          },
+          "trigger": {
+            "enum": [
+              "request",
+              "idle",
+              "manual"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service_id",
+          "kind",
+          "trigger",
+          "started_at",
+          "duration_s",
+          "outcome",
+          "final_state",
+          "error",
+          "force"
+        ],
+        "title": "OperationRecordView",
+        "type": "object"
+      },
+      "OperationResultView": {
+        "description": "The outcome of a start, stop or restart.",
+        "properties": {
+          "action": {
+            "enum": [
+              "start",
+              "stop",
+              "restart"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "duration_s": {
+            "title": "Duration S",
+            "type": "number"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationErrorView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "service": {
+            "$ref": "#/components/schemas/ServiceView"
+          },
+          "service_id": {
+            "title": "Service Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service_id",
+          "action",
+          "ok",
+          "pending",
+          "error",
+          "duration_s",
+          "service"
+        ],
+        "title": "OperationResultView",
+        "type": "object"
+      },
+      "ResetEvent": {
+        "description": "`event: reset` \u2014 final event before the server closes the stream:\nreconnect to get a fresh snapshot. (Sent when the client fell too far behind.)",
+        "properties": {
+          "reason": {
+            "const": "overflow",
+            "title": "Reason",
+            "type": "string"
+          },
+          "v": {
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "reason"
+        ],
+        "title": "ResetEvent",
+        "type": "object"
+      },
+      "ServiceMetricsView": {
+        "properties": {
+          "errors": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Errors",
+            "type": "object"
+          },
+          "requests_total": {
+            "title": "Requests Total",
+            "type": "integer"
+          },
+          "status_classes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "2xx",
+                "3xx",
+                "4xx",
+                "5xx"
+              ]
+            },
+            "title": "Status Classes",
+            "type": "object"
+          },
+          "stops": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "request",
+                "idle",
+                "manual"
+              ]
+            },
+            "title": "Stops",
+            "type": "object"
+          },
+          "wakes": {
+            "$ref": "#/components/schemas/WakeMetricsView"
+          }
+        },
+        "required": [
+          "requests_total",
+          "status_classes",
+          "errors",
+          "wakes",
+          "stops"
+        ],
+        "title": "ServiceMetricsView",
+        "type": "object"
+      },
+      "ServiceProblemView": {
+        "description": "A config problem found at load, e.g. a missing executable (P2.17).",
+        "properties": {
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "purpose",
+          "message",
+          "hint"
+        ],
+        "title": "ServiceProblemView",
+        "type": "object"
+      },
+      "ServiceRemovedEvent": {
+        "description": "`event: service.removed` \u2014 the service left the registry.",
+        "properties": {
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "service_id": {
+            "title": "Service Id",
+            "type": "string"
+          },
+          "v": {
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "seq",
+          "service_id"
+        ],
+        "title": "ServiceRemovedEvent",
+        "type": "object"
+      },
+      "ServiceUpdatedEvent": {
+        "description": "`event: service.updated` \u2014 the service's current view (rendered when\nsent, so it is never older than the event's `seq`).",
+        "properties": {
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "service": {
+            "$ref": "#/components/schemas/ServiceView"
+          },
+          "v": {
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "seq",
+          "service"
+        ],
+        "title": "ServiceUpdatedEvent",
+        "type": "object"
+      },
+      "ServiceView": {
+        "properties": {
+          "cooldown_s": {
+            "title": "Cooldown S",
+            "type": "number"
+          },
+          "current_operation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "start",
+                  "stop",
+                  "observe"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Operation"
+          },
+          "driver": {
+            "enum": [
+              "none",
+              "command"
+            ],
+            "title": "Driver",
+            "type": "string"
+          },
+          "health_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Health Path"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "idle_s": {
+            "title": "Idle S",
+            "type": "number"
+          },
+          "idle_timeout_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idle Timeout S"
+          },
+          "in_flight": {
+            "title": "In Flight",
+            "type": "integer"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationErrorView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_observation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObservationView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceProblemView"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "readiness": {
+            "enum": [
+              "http",
+              "tcp",
+              "command",
+              "none"
+            ],
+            "title": "Readiness",
+            "type": "string"
+          },
+          "ready_assumed": {
+            "title": "Ready Assumed",
+            "type": "boolean"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LifecycleState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "upstream": {
+            "title": "Upstream",
+            "type": "string"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "upstream",
+          "health_path",
+          "driver",
+          "state",
+          "in_flight",
+          "waiting",
+          "idle_s",
+          "idle_timeout_s",
+          "readiness",
+          "ready_assumed",
+          "last_observation",
+          "last_error",
+          "cooldown_s",
+          "current_operation",
+          "problems"
+        ],
+        "title": "ServiceView",
+        "type": "object"
+      },
+      "SessionLogin": {
+        "properties": {
+          "key": {
+            "format": "password",
+            "title": "Key",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "SessionLogin",
+        "type": "object"
+      },
+      "SessionStatus": {
+        "properties": {
+          "authenticated": {
+            "const": true,
+            "title": "Authenticated",
+            "type": "boolean"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "via": {
+            "enum": [
+              "bearer",
+              "cookie"
+            ],
+            "title": "Via",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authenticated",
+          "via",
+          "expires_at"
+        ],
+        "title": "SessionStatus",
+        "type": "object"
+      },
+      "SnapshotEvent": {
+        "description": "`event: snapshot` \u2014 first event on every connect: the full current state.\nLater deltas have `seq` > this one's.",
+        "properties": {
+          "config_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Revision"
+          },
+          "operations": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/OperationRecordView"
+              },
+              "type": "array"
+            },
+            "title": "Operations",
+            "type": "object"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceView"
+            },
+            "title": "Services",
+            "type": "array"
+          },
+          "v": {
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "seq",
+          "services",
+          "operations",
+          "config_revision"
+        ],
+        "title": "SnapshotEvent",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "WakeMetricsView": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "last_duration_s": {
+            "title": "Last Duration S",
+            "type": "number"
+          },
+          "max_duration_s": {
+            "title": "Max Duration S",
+            "type": "number"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "integer"
+          },
+          "total_duration_s": {
+            "title": "Total Duration S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "count",
+          "ok",
+          "failed",
+          "total_duration_s",
+          "last_duration_s",
+          "max_duration_s"
+        ],
+        "title": "WakeMetricsView",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Hestia management API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/config": {
+      "get": {
+        "operationId": "get_config",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Get Config",
+        "tags": [
+          "config"
+        ]
+      },
+      "put": {
+        "operationId": "replace_config",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "if-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          }
+        },
+        "summary": "Replace Config",
+        "tags": [
+          "config"
+        ]
+      }
+    },
+    "/api/v1/config/history": {
+      "get": {
+        "description": "Config changes made through the API since startup, oldest first.",
+        "operationId": "config_history",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ConfigChangeView"
+                  },
+                  "title": "Response Config History",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Config History",
+        "tags": [
+          "config"
+        ]
+      }
+    },
+    "/api/v1/config/services/{service_id}": {
+      "delete": {
+        "description": "Remove a service. Its instance is relinquished: left as it is (a running\nservice keeps running), its in-flight requests finish.",
+        "operationId": "delete_config_service",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "if-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          }
+        },
+        "summary": "Delete Config Service",
+        "tags": [
+          "config"
+        ]
+      },
+      "put": {
+        "description": "Create or replace one service (its whole definition).",
+        "operationId": "put_config_service",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "if-match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Body",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Precondition Failed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Precondition Required"
+          }
+        },
+        "summary": "Put Config Service",
+        "tags": [
+          "config"
+        ]
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "description": "Live state: a full `snapshot`, then deltas. No replay; reconnect to resync.",
+        "operationId": "stream_events",
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SnapshotEvent"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ServiceUpdatedEvent"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ServiceRemovedEvent"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OperationFinishedEvent"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ConfigChangedEvent"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ResetEvent"
+                    }
+                  ],
+                  "title": "Response 200 Stream Events"
+                }
+              }
+            },
+            "description": "A `text/event-stream`. Each SSE event's `event:` field names which payload its `data:` JSON is (see `x-sse-events`); `id:` is the event's `seq`. Starts with `snapshot`; `reset` is last, sent before the server closes a stream that fell behind."
+          }
+        },
+        "summary": "Stream Events",
+        "tags": [
+          "events"
+        ],
+        "x-sse-events": {
+          "config.changed": "ConfigChangedEvent",
+          "operation.finished": "OperationFinishedEvent",
+          "reset": "ResetEvent",
+          "service.removed": "ServiceRemovedEvent",
+          "service.updated": "ServiceUpdatedEvent",
+          "snapshot": "SnapshotEvent"
+        }
+      }
+    },
+    "/api/v1/metrics": {
+      "get": {
+        "operationId": "get_metrics",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Metrics",
+        "tags": [
+          "metrics"
+        ]
+      }
+    },
+    "/api/v1/services": {
+      "get": {
+        "operationId": "list_services",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ServiceView"
+                  },
+                  "title": "Response List Services",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Services",
+        "tags": [
+          "services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}": {
+      "get": {
+        "operationId": "get_service",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Service",
+        "tags": [
+          "services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}/health": {
+      "get": {
+        "operationId": "service_health",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Service Health",
+        "tags": [
+          "services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}/operations": {
+      "get": {
+        "description": "Recent starts and stops of this service (last 50), oldest first.",
+        "operationId": "service_operations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OperationRecordView"
+                  },
+                  "title": "Response Service Operations",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Service Operations",
+        "tags": [
+          "services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}/restart": {
+      "post": {
+        "description": "A stop (drained unless `force`) then a start; one result. If the stop\nfails, the start isn't attempted.",
+        "operationId": "restart_service",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Don't wait for in-flight requests",
+            "in": "query",
+            "name": "force",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Don't wait for in-flight requests",
+              "title": "Force",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResultView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResultView"
+                }
+              }
+            },
+            "description": "Still running (pending)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Restart Service",
+        "tags": [
+          "services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}/start": {
+      "post": {
+        "description": "Start the service (or join a start in progress) and wait until ready.\nIgnores a failed-start cooldown. 409 `no_driver` for a `none` service,\n409 `state_unknown` if its state can't be observed.",
+        "operationId": "start_service",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResultView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResultView"
+                }
+              }
+            },
+            "description": "Still running (pending)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Start Service",
+        "tags": [
+          "services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}/stop": {
+      "post": {
+        "description": "Stop the service: closes admission, waits for in-flight requests\n(unless `force`), stops it. The next proxied request wakes it again.",
+        "operationId": "stop_service",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Don't wait for in-flight requests",
+            "in": "query",
+            "name": "force",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Don't wait for in-flight requests",
+              "title": "Force",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResultView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationResultView"
+                }
+              }
+            },
+            "description": "Still running (pending)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Stop Service",
+        "tags": [
+          "services"
+        ]
+      }
+    },
+    "/api/v1/session": {
+      "delete": {
+        "description": "Clear the cookies. A stateless token remains valid until it expires or the API key rotates.",
+        "operationId": "delete_session",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          }
+        },
+        "summary": "Delete Session",
+        "tags": [
+          "session"
+        ]
+      },
+      "get": {
+        "operationId": "get_session",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Session",
+        "tags": [
+          "session"
+        ]
+      },
+      "post": {
+        "operationId": "create_session",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionLogin"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Create Session",
+        "tags": [
+          "session"
+        ]
+      }
+    }
+  }
+}

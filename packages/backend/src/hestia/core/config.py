@@ -1,12 +1,14 @@
 """Process settings (env / .env). Service definitions live in the registry YAML, not here."""
 
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 API_PREFIX = "/api/v1"
 PROXY_PREFIX = "/services"
+MIN_API_KEY_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -18,9 +20,20 @@ class Settings(BaseSettings):
     home: Path = Field(default_factory=Path.cwd)
     # Service registry YAML. Relative paths resolve against `home`.
     config_file: Path = Path("hestia.yml")
-    # Bind address for `hestia serve`.
+    # Proxy listener (`/services/...`), open to the tailnet (D3).
     host: str = "0.0.0.0"
     port: int = 8080
+    # Management listener (`/api/...`, later the dashboard). Separate port so
+    # proxied apps never share an origin with it (D3, D16). None = `host`.
+    admin_host: str | None = None
+    admin_port: int = 8081
+    # Management API key (D26). Unset = every management route answers 503
+    # `auth_not_configured` (fail closed); the proxy keeps working.
+    api_key: SecretStr | None = None
+    # Dashboard session lifetime (D26).
+    session_ttl_s: float = Field(default=7 * 24 * 3600, gt=0, allow_inf_nan=False)
+    # Which config fields the API may change (D27): exec > routing > tuning > off.
+    config_edits: Literal["exec", "routing", "tuning", "off"] = "exec"
     # Root log level (DEBUG, INFO, WARNING, ...).
     log_level: str = "INFO"
     # Max start/stop/status commands running at once, across all services. One
@@ -28,6 +41,25 @@ class Settings(BaseSettings):
     max_commands: int = Field(default=4, ge=2)
     # How often the idle monitor looks for services to stop (D8).
     idle_check_interval_s: float = Field(default=5.0, gt=0)
+
+    # Seconds of silence on the SSE stream before a `: ping` comment (D23).
+    sse_heartbeat_s: float = Field(default=15.0, gt=0)
+
+    def api_key_warning(self) -> str | None:
+        """Why the API key is unusable or weak, if it is."""
+        key = self.api_key.get_secret_value() if self.api_key is not None else ""
+        if not key:
+            return "HESTIA_API_KEY is not set: the management API answers 503"
+        if len(key) < MIN_API_KEY_LENGTH:
+            return (
+                f"HESTIA_API_KEY is shorter than {MIN_API_KEY_LENGTH} characters;"
+                " use a random one (e.g. `openssl rand -hex 32`)"
+            )
+        return None
+
+    @property
+    def admin_bind_host(self) -> str:
+        return self.admin_host if self.admin_host is not None else self.host
 
     @property
     def config_path(self) -> Path:

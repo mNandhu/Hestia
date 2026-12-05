@@ -10,7 +10,9 @@ without checking the plan's "dropped" list).
 
 ## Commands
 
-`just` lists them. Common: `just dev` (reload on :8080), `just test [-k x]`,
+`just` lists them. Common: `just dev` (proxy :8080 + management :8081, restarted on
+code changes via watchfiles), `just test [-k x]`, `just openapi` (regenerate
+`packages/backend/openapi.json` after changing management routes; a test fails if stale),
 `just lint`, `just fmt`, `just check` (validate `hestia.yml`).
 Backend venv lives in `packages/backend/.venv`; run Python via
 `uv run --project packages/backend ...` or from inside `packages/backend`.
@@ -20,7 +22,9 @@ Backend venv lives in `packages/backend/.venv`; run Python via
 - `api/` — thin routers. Map domain errors to HTTP; no logic.
 - `services/` — logic, flat `<area>_<thing>.py` files.
 - `core/` — settings, logging.
-- `main.py` — `create_app(settings, registry, transport)`; the last two are test injection points.
+- `main.py` — `create_app(settings, registry, transport)` returns the proxy app (owns the
+  lifespan); the management app (`/api`, own port, API key) is `app.state.admin`, same `Runtime`.
+  The last two args are test injection points.
 - Tests in `packages/backend/tests/`: `test_<module>.py` unit,
   `test_<x>_integration.py` through the ASGI app, `test_*_live.py` through real uvicorn.
 
@@ -50,6 +54,9 @@ Backend venv lives in `packages/backend/.venv`; run Python via
 
 - `httpx.MockTransport` and `httpx.Response(text=/json=)` pre-read bodies, so
   streaming can't be tested with them; use `tests/fake_upstream.py` (`FakeUpstream`, `Stream`).
+- `make_client` (conftest) reaches both apps: `/api/...` goes to the management app with the
+  test API key added; use `admin_client(app)` to test auth itself.
+- FastAPI ≥0.162 includes routers lazily: list routes with `fastapi.routing.iter_route_contexts`.
 - `tests/command_service.py` (`Marker`): a `command` service run by real tiny shell
   commands around a marker file; use it for lifecycle tests through the app.
 - `httpx.ASGITransport` buffers the full response — streaming/disconnect behavior

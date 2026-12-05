@@ -26,14 +26,27 @@ async def proxy(
 ) -> Response:
     inst = rt.instance(service_id)
     if inst is None:
+        # Unknown IDs have no metric bucket.
         return JSONResponse(
             {"detail": f"unknown service {service_id!r}", "kind": "unknown_service"},
             404,
         )
     assert rt.client is not None, "proxy used outside app lifespan"
+
+    def record_request(status: int, error_kind: str | None, duration_s: float) -> None:
+        # A request can outlive its instance during a config edit.
+        if rt.instance(service_id) is inst:
+            rt.metrics.record_request(service_id, status, error_kind, duration_s)
+
     # Lazy: admission and forwarding run when the server sends the response.
     return ProxyResponse(
-        inst.lifecycle, rt.client, inst.service, path, request, error_response
+        inst.lifecycle,
+        rt.client,
+        inst.service,
+        path,
+        request,
+        error_response,
+        record_request=record_request,
     )
 
 

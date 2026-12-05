@@ -90,7 +90,7 @@ def test_env_names_must_be_set():
         ({**CMD, "health_path": None, "readiness": "http"}, "needs a health_path"),
         ({**CMD, "env": ["HESTIA_API_KEY"]}, "never passed"),
         ({**CMD, "env": ["SSH_AUTH_SOCK"]}, "ssh_agent"),
-        ({**CMD, "env": ["1BAD"]}, "invalid env var name"),
+        ({**CMD, "env": ["1BAD"]}, "env item 0 is not a variable name"),
         ({**CMD, "driver": "semaphore"}, "driver"),
         ({**CMD, "health_ok_status": [99]}, "status codes"),
     ],

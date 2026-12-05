@@ -218,6 +218,10 @@ class ServiceHealth:
         self._poll_interval_s = poll_interval_s
         self._probe_timeout_s = probe_timeout_s
 
+    def rebind(self, service: Service) -> None:
+        """Use an edited definition with the same lifecycle key (D19)."""
+        self._service = service
+
     async def observe(self) -> ObserveResult:
         return await self._observe(self._probe_timeout_s)
 

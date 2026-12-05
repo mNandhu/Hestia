@@ -1,18 +1,66 @@
-"""App factory. Wires Runtime, routers, the shared upstream HTTP client and the
-lifecycle background tasks (via Runtime.open / aclose)."""
+"""App factory: two ASGI apps over one Runtime (D3, D16).
+
+- The **proxy app** (`/services/...`, `/health`) is open to the tailnet. It owns
+  the lifespan: the shared upstream HTTP client and `Runtime.open`/`aclose`.
+- The **management app** (`/api/v1/...`, `/health`; the dashboard later) runs
+  on its own port, behind the API key. It has no lifespan of its own: it reads
+  the same Runtime, so serve it only while the proxy app's lifespan is open
+  (`hestia serve` starts it after the proxy and stops it first).
+
+`create_app` returns the proxy app; the management app is `app.state.admin`.
+"""
 
 from contextlib import asynccontextmanager
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+from fastapi.routing import APIRoute
 
 from hestia import __version__
-from hestia.api import proxy, services
+from hestia.api import config, events, metrics, proxy, services, session
+from hestia.api import errors as api_errors
+from hestia.api.auth import AuthRateLimiter, require_auth
+from hestia.api.csrf import ManagementGuard
+from hestia.core.access_log import AccessLog
 from hestia.core.config import API_PREFIX, Settings
 from hestia.core.logging_setup import setup_logging
 from hestia.services.registry import Registry
 from hestia.services.runtime import Runtime
+
+
+def _operation_id(route: APIRoute) -> str:
+    """Stable `operationId` = the endpoint function's name (D15). Renaming a
+    route function renames the generated client method: treat it as API."""
+    return route.name
+
+
+def create_admin_app(runtime: Runtime) -> FastAPI:
+    from time import time
+
+    app = FastAPI(
+        title="Hestia management API",
+        version=__version__,
+        generate_unique_id_function=_operation_id,
+    )
+    app.state.runtime = runtime
+    app.state.session_clock = time
+    app.state.auth_rate_limiter = AuthRateLimiter()
+    api_errors.install(app)
+
+    @app.get("/health", include_in_schema=False)
+    async def health():
+        return {"status": "ok"}
+
+    # The session router protects its status endpoint directly, leaving login
+    # and logout accessible without credentials.
+    app.include_router(session.router, prefix=API_PREFIX)
+    protected = [Depends(require_auth)]
+    for module in (services, config, events, metrics):
+        app.include_router(module.router, prefix=API_PREFIX, dependencies=protected)
+    app.add_middleware(ManagementGuard)
+    app.add_middleware(AccessLog, listener="admin")
+    return app
 
 
 def create_app(
@@ -20,7 +68,8 @@ def create_app(
     registry: Registry | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
-    """`registry` and `transport` are injection points for tests."""
+    """The proxy app (owns the lifespan); the management app is
+    `app.state.admin`. `registry` and `transport` are injection points for tests."""
     settings = settings or Settings()
     setup_logging(settings.log_level)
     runtime = Runtime(
@@ -48,18 +97,16 @@ def create_app(
             finally:
                 await runtime.aclose()
 
-    app = FastAPI(title="Hestia", version=__version__, lifespan=lifespan)
+    app = FastAPI(
+        title="Hestia", version=__version__, lifespan=lifespan, openapi_url=None
+    )
     app.state.runtime = runtime
+    app.state.admin = create_admin_app(runtime)
 
     @app.get("/health", include_in_schema=False)
     async def health():
         return {"status": "ok"}
 
-    app.include_router(services.router, prefix=API_PREFIX)
     app.include_router(proxy.router)
+    app.add_middleware(AccessLog, listener="proxy")
     return app
-
-
-def app_factory() -> FastAPI:
-    """Entry for `uvicorn --factory hestia.main:app_factory` (dev reload)."""
-    return create_app()

@@ -15,6 +15,9 @@ Concurrency rules this module keeps:
   so a caller's cancellation (client disconnect) never cancels the operation and
   a caller never reads the result of an older attempt.
 - An operation always leaves `starting`/`stopping` when it ends, however it ends.
+- Every start or stop produces one `OperationRecord` when it ends (ok, error or
+  cancelled), built at that moment and handed to `on_operation` deferred. The
+  trigger is whoever *claimed* the operation; callers that join keep it.
 """
 
 import asyncio
@@ -33,6 +36,7 @@ from hestia.services.driver_base import (
     ObserveResult,
     OperationError,
 )
+from hestia.services.history import OperationRecord, OperationTrigger
 from hestia.services.registry import Service
 
 log = logging.getLogger(__name__)
@@ -54,7 +58,7 @@ AdmissionKind = Literal[
     "queue_full", "start_failed", "start_timeout", "start_cooldown", "state_unknown"
 ]
 OperationKind = Literal["start", "stop", "observe"]
-LifecycleErrorKind = Literal["no_driver", "state_unknown", "closed"]
+LifecycleErrorKind = Literal["no_driver", "state_unknown", "closed", "reconfigured"]
 
 
 class AdmissionError(Exception):
@@ -89,6 +93,10 @@ class LifecycleError(Exception):
 class _Operation:
     kind: OperationKind
     force: bool = False  # stop: skip the drain
+    # Who claimed it (observes are never recorded; their trigger is unused).
+    trigger: OperationTrigger = "manual"
+    started_mono: float = field(default_factory=time.monotonic)
+    started_at: float = field(default_factory=time.time)
     done: asyncio.Event = field(default_factory=asyncio.Event)
     # Set by a release() that brings leases to 0, or by a force escalation.
     drain_wake: asyncio.Event = field(default_factory=asyncio.Event)
@@ -138,6 +146,7 @@ class ServiceLifecycle:
         health: HealthCheck,
         *,
         on_change: Callable[[], None] | None = None,
+        on_operation: Callable[[OperationRecord], None] | None = None,
         backoff_base_s: float = BACKOFF_BASE_S,
         backoff_cap_s: float = BACKOFF_CAP_S,
     ):
@@ -145,6 +154,7 @@ class ServiceLifecycle:
         self._driver = driver
         self._health = health
         self._on_change = on_change
+        self._on_operation = on_operation
         self._backoff_base_s = backoff_base_s
         self._backoff_cap_s = backoff_cap_s
 
@@ -163,6 +173,7 @@ class ServiceLifecycle:
         self._failures = 0
         self._cooldown_until = 0.0
         self._closed = False
+        self._relinquished = False
         self._notify_pending = False
 
     # --- views ---
@@ -257,7 +268,9 @@ class ServiceLifecycle:
                 if self._state is LifecycleState.READY:
                     # Same step as seeing `ready`: no stop can slip in between.
                     return self._grant()
-                op = self._op or self._claim_toward_ready(respect_cooldown=True)
+                op = self._op or self._claim_toward_ready(
+                    respect_cooldown=True, trigger="request"
+                )
             await op.done.wait()
             # Judge by the operation we waited on, never by newer state.
             if op.cancelled:
@@ -275,11 +288,21 @@ class ServiceLifecycle:
                 )
             # Stops, successful starts and decided observations: look again.
 
-    def _claim_toward_ready(self, *, respect_cooldown: bool) -> _Operation:
+    def _claim_toward_ready(
+        self, *, respect_cooldown: bool, trigger: OperationTrigger
+    ) -> _Operation:
         """Under the lock, with no operation running and the state not ready:
         begin the operation that moves toward `ready`."""
         if self._closed:
             raise AdmissionError("start_failed", "Hestia is shutting down")
+        if self._relinquished:
+            # A config edit replaced or removed this instance. It still serves
+            # leases while ready, but must never start the service with a stale
+            # definition (D19). The caller retries against the new instance.
+            raise AdmissionError(
+                "start_failed",
+                f"{self.service.id!r} was reconfigured or removed; retry",
+            )
         if respect_cooldown:
             remaining = self.cooldown_remaining_s()
             if remaining > 0:
@@ -294,7 +317,9 @@ class ServiceLifecycle:
             # Never start from `unknown` without a fresh observation (D18).
             return self._begin("observe", self._run_observe)
         if self._state in (LifecycleState.COLD, LifecycleState.FAILED):
-            return self._begin("start", self._run_start, LifecycleState.STARTING)
+            return self._begin(
+                "start", self._run_start, LifecycleState.STARTING, trigger=trigger
+            )
         raise AssertionError(f"{self._state} with no operation running")
 
     def _grant(self) -> Lease:
@@ -325,7 +350,12 @@ class ServiceLifecycle:
                     return
                 if self._closed:
                     raise LifecycleError("closed", "Hestia is shutting down")
-                op = self._op or self._claim_toward_ready(respect_cooldown=False)
+                try:
+                    op = self._op or self._claim_toward_ready(
+                        respect_cooldown=False, trigger="manual"
+                    )
+                except AdmissionError as e:
+                    raise LifecycleError("closed", e.message) from None
             await op.done.wait()
             if op.kind == "start" and not op.cancelled:
                 if op.error is not None:
@@ -367,7 +397,7 @@ class ServiceLifecycle:
                     ):
                         op = self._begin("observe", self._run_observe)
                     else:
-                        op = self._claim_stop(force)
+                        op = self._claim_stop(force, trigger="manual")
             await op.done.wait()
             if op.kind == "stop" and not op.cancelled:
                 if op.error is not None:
@@ -396,12 +426,18 @@ class ServiceLifecycle:
                 or self._activity.idle_for(now) < idle_timeout_s
             ):
                 return False
-            self._claim_stop(force=False)
+            self._claim_stop(force=False, trigger="idle")
             return True
 
-    def _claim_stop(self, force: bool) -> _Operation:
+    def _claim_stop(self, force: bool, *, trigger: OperationTrigger) -> _Operation:
         # Closes admission: new requests now wait for the stop, then wake it again.
-        return self._begin("stop", self._run_stop, LifecycleState.STOPPING, force=force)
+        return self._begin(
+            "stop",
+            self._run_stop,
+            LifecycleState.STOPPING,
+            force=force,
+            trigger=trigger,
+        )
 
     async def reconcile(self) -> ObserveResult | None:
         """Observe and adopt the result (boot, D24): running → `ready` (the idle
@@ -418,6 +454,18 @@ class ServiceLifecycle:
                 return None
         await op.done.wait()
         return op.observation
+
+    def relinquish(self) -> None:
+        """A config edit replaced or removed this instance (D19). It is left as
+        it is: leases already granted finish here, and requests that reach it
+        while `ready` are still served. It never starts the service again and
+        its operation records are no longer wanted."""
+        self._relinquished = True
+        self._on_operation = None
+
+    @property
+    def relinquished(self) -> bool:
+        return self._relinquished
 
     async def aclose(self) -> None:
         """Shutdown: cancel the running operation, if any."""
@@ -439,6 +487,12 @@ class ServiceLifecycle:
                 "no_driver",
                 f"{self.service.id!r} has driver 'none': Hestia doesn't start or stop it",
             )
+        if self._relinquished:
+            # Never expected (control actions keep their instance busy, so a
+            # config edit can't replace it meanwhile); never act on a stale one.
+            raise LifecycleError(
+                "reconfigured", f"{self.service.id!r} was reconfigured; retry"
+            )
 
     # --- operations ---
 
@@ -449,11 +503,12 @@ class ServiceLifecycle:
         state: LifecycleState | None = None,
         *,
         force: bool = False,
+        trigger: OperationTrigger = "manual",
     ) -> _Operation:
         """Under the lock: set the new state first so the next caller sees it,
         then launch the operation task. Everything the body reads is set before
         the task exists (an eager task factory runs it inline)."""
-        op = _Operation(kind, force=force)
+        op = _Operation(kind, force=force, trigger=trigger)
         self._op = op
         if state is not None:
             self._set_state(state)
@@ -490,6 +545,45 @@ class ServiceLifecycle:
             self._op = None
         op.done.set()
         self._changed()
+        if op.kind != "observe":
+            self._record(op)
+
+    def _record(self, op: _Operation) -> None:
+        # Built now, so `final_state` and the duration are this operation's;
+        # only the hook call is deferred (same reasons as `_changed`).
+        if self._on_operation is None:
+            return
+        if op.cancelled:
+            outcome = "cancelled"
+        elif op.error is not None:
+            outcome = "error"
+        else:
+            outcome = "ok"
+        rec = OperationRecord(
+            service_id=self.service.id,
+            kind="start" if op.kind == "start" else "stop",
+            trigger=op.trigger,
+            started_at=op.started_at,
+            duration_s=time.monotonic() - op.started_mono,
+            outcome=outcome,
+            final_state=self._state.value,
+            error=op.error,
+            force=op.force,
+        )
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.call_soon(self._emit, rec)
+
+    def _emit(self, rec: OperationRecord) -> None:
+        hook = self._on_operation
+        if hook is None:
+            return  # relinquished meanwhile
+        try:
+            hook(rec)
+        except BaseException:
+            log.exception("%s: on_operation hook failed", self.service.id)
 
     def _finish_cancelled(self, op: _Operation) -> None:
         # Interrupted mid-start/stop: nothing can tell us the outcome now (D20).

@@ -5,9 +5,9 @@ backend := "packages/backend"
 default:
     @just --list
 
-# Backend with auto-reload on :8080 (reads ./hestia.yml)
+# Proxy on :8080 + management on :8081, restarted on code changes (reads ./hestia.yml)
 dev:
-    uv run --project {{backend}} uvicorn --factory hestia.main:app_factory --reload --reload-dir {{backend}}/src --host 0.0.0.0 --port 8080
+    uv run --project {{backend}} watchfiles --filter python "hestia serve" {{backend}}/src
 
 # Run the gateway as in production
 serve:
@@ -28,3 +28,11 @@ lint:
 # Auto-fix lint and format
 fmt:
     cd {{backend}} && uv run ruff check --fix . && uv run ruff format .
+
+# Export the management API schema
+openapi:
+    uv run --project {{backend}} hestia openapi --output {{backend}}/openapi.json
+
+# Check that the committed management API schema is current
+openapi-check:
+    uv run --project {{backend}} hestia openapi --check --output {{backend}}/openapi.json

@@ -6,7 +6,7 @@ without an old lease or operation touching the new one.
 """
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +16,7 @@ from hestia.services.command_runner import CommandRunner
 from hestia.services.driver_base import Driver, NoneDriver
 from hestia.services.driver_command import CommandDriver
 from hestia.services.health_check import ServiceHealth
+from hestia.services.history import OperationRecord
 from hestia.services.lifecycle_service import ServiceLifecycle
 from hestia.services.registry import Service
 
@@ -38,6 +39,27 @@ class ServiceInstance:
     health: ServiceHealth
     lifecycle: ServiceLifecycle
     problems: tuple[Problem, ...] = ()
+    # Control actions (start/stop/restart) accepted for this instance and not
+    # yet finished. Taken synchronously when the route accepts the action, so
+    # a config edit sees the instance as busy before its operation is claimed.
+    reservations: int = 0
+
+    def rebind(self, service: Service) -> None:
+        """Apply an edit that keeps the lifecycle key (tuning fields such as
+        timeouts, idle_timeout_s, max_waiting): driver, health check and
+        lifecycle all read the new definition from now on. Leases, operations
+        and activity are untouched. Synchronous: no await can interleave."""
+        if service.id != self.service.id:
+            raise ValueError("rebind can't change a service's id")
+        if service.lifecycle_key() != self.service.lifecycle_key():
+            raise ValueError(
+                f"{service.id!r}: lifecycle fields changed; needs a new instance"
+            )
+        if isinstance(self.driver, CommandDriver):
+            self.driver.rebind(service)
+        self.health.rebind(service)
+        self.lifecycle.service = service
+        self.service = service
 
 
 def build_instance(
@@ -47,7 +69,12 @@ def build_instance(
     *,
     cwd: Path,
     environ: Mapping[str, str] = os.environ,
+    on_change: Callable[[ServiceInstance], None] | None = None,
+    on_operation: Callable[[ServiceInstance, OperationRecord], None] | None = None,
 ) -> ServiceInstance:
+    """`on_change(instance)` runs (deferred, coalesced) after any change of the
+    instance's lifecycle state, counters or operation. `on_operation(instance,
+    record)` runs (deferred) once per finished start or stop."""
     driver: Driver
     problems: tuple[Problem, ...] = ()
     if service.driver == "command":
@@ -60,10 +87,23 @@ def build_instance(
     else:
         driver = NoneDriver()
     health = ServiceHealth(service, client, driver)
-    return ServiceInstance(
+    inst: ServiceInstance | None = None
+
+    def changed() -> None:
+        if on_change is not None and inst is not None:
+            on_change(inst)
+
+    def operation(rec: OperationRecord) -> None:
+        if on_operation is not None and inst is not None:
+            on_operation(inst, rec)
+
+    inst = ServiceInstance(
         service=service,
         driver=driver,
         health=health,
-        lifecycle=ServiceLifecycle(service, driver, health),
+        lifecycle=ServiceLifecycle(
+            service, driver, health, on_change=changed, on_operation=operation
+        ),
         problems=problems,
     )
+    return inst

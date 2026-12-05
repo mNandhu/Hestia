@@ -13,3 +13,7 @@ def setup_logging(level: str = "INFO") -> None:
         handler._hestia = True  # type: ignore[attr-defined]
         root.addHandler(handler)
     root.setLevel(level.upper())
+    # Their INFO/DEBUG lines include full outbound URLs, query strings and all
+    # (which may carry tokens). Hestia logs its own requests (`hestia.access`).
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)

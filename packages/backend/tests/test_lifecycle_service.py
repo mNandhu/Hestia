@@ -37,7 +37,12 @@ def make_service(**kw) -> Service:
 
 
 def make(
-    *, manages: bool = True, on_change=None, backoff=(5.0, 300.0), **kw
+    *,
+    manages: bool = True,
+    on_change=None,
+    on_operation=None,
+    backoff=(5.0, 300.0),
+    **kw,
 ) -> tuple[ServiceLifecycle, FakeDriver, FakeHealth]:
     health = FakeHealth()
     driver = FakeDriver(health, manages=manages)
@@ -47,6 +52,7 @@ def make(
         driver,
         health,
         on_change=on_change,
+        on_operation=on_operation,
         backoff_base_s=backoff[0],
         backoff_cap_s=backoff[1],
     )
@@ -773,3 +779,142 @@ async def test_driver_bug_does_not_wedge_the_service():
     assert e.value.kind == "start_failed"
     assert lc.state is S.FAILED
     assert lc.current_operation is None
+
+
+# --- operation records (P3.10) ----------------------------------------------
+
+
+async def settle() -> None:
+    """Let deferred callbacks (call_soon) run."""
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def recorded(**kw):
+    """A cold lifecycle whose records land in the returned list."""
+    records = []
+    lc, driver, health = await cold(on_operation=records.append, **kw)
+    await settle()
+    assert records == []  # observations are never recorded
+    return lc, driver, health, records
+
+
+async def test_request_start_and_idle_stop_are_recorded():
+    lc, _, _, records = await recorded()
+    before = time.time()
+    (await bounded(lc.acquire())).release()
+    await until(lambda: len(records) == 1)
+    start = records[0]
+    assert (start.service_id, start.kind, start.trigger) == ("svc", "start", "request")
+    assert (start.outcome, start.final_state, start.error) == ("ok", "ready", None)
+    assert before <= start.started_at <= time.time()
+    assert start.duration_s >= 0 and start.force is False
+
+    assert await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+    await until(lambda: len(records) == 2)
+    stop = records[1]
+    assert (stop.kind, stop.trigger, stop.outcome, stop.final_state) == (
+        "stop",
+        "idle",
+        "ok",
+        "cold",
+    )
+
+
+async def test_manual_operations_are_recorded_as_manual():
+    lc, _, _, records = await recorded()
+    await bounded(lc.start())
+    await bounded(lc.stop(force=True))
+    await until(lambda: len(records) == 2)
+    assert [(r.kind, r.trigger, r.force) for r in records] == [
+        ("start", "manual", False),
+        ("stop", "manual", True),
+    ]
+
+
+async def test_joining_keeps_the_original_trigger():
+    lc, driver, _, records = await recorded()
+    driver.start_gate = asyncio.Event()
+    wake = asyncio.create_task(lc.acquire())
+    await until(lambda: driver.start_calls == 1)
+    manual = asyncio.create_task(lc.start())
+    await settle()
+    driver.start_gate.set()
+    (await bounded(wake)).release()
+    await bounded(manual)
+    await settle()
+    assert [(r.kind, r.trigger) for r in records] == [("start", "request")]
+
+
+async def test_escalated_stop_is_recorded_forced():
+    lc, _, _ = await ready()
+    records = []
+    lc._on_operation = records.append
+    lease = await lc.acquire()
+    draining = asyncio.create_task(lc.stop())
+    await until(lambda: lc.state is S.STOPPING)
+    await bounded(lc.stop(force=True))
+    await bounded(draining)
+    lease.release()
+    await until(lambda: len(records) == 1)
+    assert (records[0].trigger, records[0].force) == ("manual", True)
+
+
+async def test_failed_start_is_recorded_with_its_error():
+    lc, driver, _, records = await recorded()
+    driver.start_error = OperationError("command_failed", "exit 2", exit_code=2)
+    with pytest.raises(OperationError):
+        await bounded(lc.start())
+    await until(lambda: len(records) == 1)
+    rec = records[0]
+    assert (rec.outcome, rec.final_state) == ("error", "failed")
+    assert rec.error is driver.start_error
+
+
+async def test_cancelled_operation_is_recorded():
+    lc, driver, _, records = await recorded()
+    driver.start_gate = asyncio.Event()
+    waiter = asyncio.create_task(lc.acquire())
+    await until(lambda: driver.start_calls == 1)
+    await bounded(lc.aclose())
+    await until(lambda: len(records) == 1)
+    assert (records[0].outcome, records[0].final_state) == ("cancelled", "unknown")
+    with pytest.raises(AdmissionError):
+        await waiter
+
+
+async def test_record_hook_is_deferred_and_contained():
+    calls = []
+
+    def hook(rec):
+        # Never inline: the operation has fully ended when the hook runs.
+        calls.append((lc.current_operation, lc._lock.locked()))
+        raise RuntimeError("listener bug")
+
+    lc, _, _ = await cold(on_operation=hook)
+    await bounded(lc.start())
+    await until(lambda: calls)
+    assert calls == [(None, False)]
+    assert lc.state is S.READY
+
+
+async def test_relinquished_lifecycle_records_nothing_and_never_starts():
+    lc, _, _, records = await recorded()
+    await bounded(lc.start())
+    await until(lambda: len(records) == 1)
+    lc.relinquish()
+    assert lc.relinquished
+    # Still serves while ready: in-flight and late requests finish here.
+    lease = await bounded(lc.acquire())
+    lease.release()
+    # Control actions refuse a stale instance.
+    for action in (lc.stop, lc.start):
+        with pytest.raises(LifecycleError) as le:
+            await bounded(action())
+        assert le.value.kind == "reconfigured"
+    lc._set_state(LifecycleState.COLD)  # e.g. stopped by an operation in flight
+    with pytest.raises(AdmissionError) as e:
+        await bounded(lc.acquire())
+    assert e.value.kind == "start_failed"
+    await settle()
+    assert len(records) == 1

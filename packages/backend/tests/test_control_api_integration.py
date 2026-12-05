@@ -1,0 +1,354 @@
+"""Control routes (P3.1, D23, D24) and operation records (P3.10) through the
+management app, with real `command` services (Marker)."""
+
+import asyncio
+
+import pytest
+from config_app import (
+    file_client,
+    gated_upstream,
+    jdelete,
+    jpost,
+    jput,
+    services_yaml,
+    settle_boot,
+)
+
+from hestia.services.driver_base import Observation, ObserveResult
+from hestia.services.lifecycle_service import LifecycleState
+from hestia.services.registry import Registry
+from hestia.services.runtime import ServiceBusyError
+
+from command_service import Marker, wait_for
+
+PLAIN = {"upstream": "http://plain.test", "health_path": None, "readiness": "tcp"}
+
+
+def text(m: Marker, **overrides) -> str:
+    return services_yaml({"plain": PLAIN, "cmd": m.service(**overrides)})
+
+
+async def operations(c, sid: str = "cmd") -> list[dict]:
+    r = await c.get(f"/api/v1/services/{sid}/operations")
+    assert r.status_code == 200
+    return r.json()
+
+
+async def test_start_stop_and_records(tmp_path):
+    m = Marker(tmp_path)
+    async with file_client(tmp_path, text(m)) as (c, app):
+        await settle_boot(app)
+        with app.state.runtime.events.subscribe() as sub:
+            r = await jpost(c, "/api/v1/services/cmd/start")
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["service_id"] == "cmd" and body["action"] == "start"
+            assert (body["ok"], body["pending"], body["error"]) == (True, False, None)
+            assert body["service"]["state"] == "ready" and m.up
+            assert body["duration_s"] >= 0
+
+            r = await jpost(c, "/api/v1/services/cmd/stop")
+            assert r.status_code == 200 and r.json()["ok"]
+            assert r.json()["service"]["state"] == "cold" and not m.up
+
+            finished = []
+            while len(finished) < 2:
+                ev = await asyncio.wait_for(anext(sub), 2)
+                if ev.type == "operation.finished":
+                    finished.append(ev)
+        assert [(e.service_id, e.data.kind) for e in finished] == [
+            ("cmd", "start"),
+            ("cmd", "stop"),
+        ]
+        ops = await operations(c)
+        assert [
+            (o["kind"], o["trigger"], o["outcome"], o["final_state"]) for o in ops
+        ] == [
+            ("start", "manual", "ok", "ready"),
+            ("stop", "manual", "ok", "cold"),
+        ]
+
+
+async def test_request_wake_and_idle_stop_are_recorded(tmp_path):
+    m = Marker(tmp_path)
+    async with file_client(
+        tmp_path, text(m, idle_timeout_s=0.1), idle_check_interval_s=0.05
+    ) as (c, app):
+        await settle_boot(app)
+        assert (await c.get("/services/cmd/x")).status_code == 200
+        await wait_for(lambda: not m.up)
+        await wait_for(lambda: len(app.state.runtime.history.operations("cmd")) == 2)
+        ops = await operations(c)
+    assert [(o["kind"], o["trigger"]) for o in ops] == [
+        ("start", "request"),
+        ("stop", "idle"),
+    ]
+
+
+async def test_restart(tmp_path):
+    m = Marker(tmp_path)
+    async with file_client(tmp_path, text(m)) as (c, app):
+        await settle_boot(app)
+        assert (await jpost(c, "/api/v1/services/cmd/start")).status_code == 200
+        r = await jpost(c, "/api/v1/services/cmd/restart")
+        assert r.status_code == 200, r.text
+        assert r.json()["action"] == "restart" and r.json()["ok"]
+        assert r.json()["service"]["state"] == "ready"
+        assert (m.starts, m.stops) == (2, 1) and m.up
+        await wait_for(lambda: len(app.state.runtime.history.operations("cmd")) == 3)
+        ops = await operations(c)
+    assert [(o["kind"], o["trigger"]) for o in ops] == [
+        ("start", "manual"),
+        ("stop", "manual"),
+        ("start", "manual"),
+    ]
+
+
+async def test_failed_start_is_ok_false_without_output(tmp_path):
+    m = Marker(tmp_path)
+    async with file_client(tmp_path, text(m, start_exit=3)) as (c, app):
+        await settle_boot(app)
+        r = await jpost(c, "/api/v1/services/cmd/start")
+        assert r.status_code == 200
+        body = r.json()
+        assert (body["ok"], body["pending"]) == (False, False)
+        assert body["error"]["kind"] == "command_failed"
+        assert body["error"]["exit_code"] == 3
+        assert body["service"]["state"] == "failed"
+        assert "secret-output" not in r.text
+        await wait_for(lambda: app.state.runtime.history.operations("cmd"))
+        ops = await operations(c)
+    assert ops[0]["outcome"] == "error" and ops[0]["error"]["kind"] == "command_failed"
+
+
+async def test_control_errors(tmp_path):
+    m = Marker(tmp_path)
+    async with file_client(tmp_path, text(m)) as (c, app):
+        await settle_boot(app)
+        for action in ("start", "stop", "restart"):
+            r = await jpost(c, f"/api/v1/services/plain/{action}")
+            assert r.status_code == 409 and r.json()["kind"] == "no_driver"
+            r = await jpost(c, f"/api/v1/services/nope/{action}")
+            assert r.status_code == 404 and r.json()["kind"] == "unknown_service"
+        r = await c.get("/api/v1/services/nope/operations")
+        assert r.status_code == 404
+
+        await app.state.runtime.instance("cmd").lifecycle.aclose()
+        r = await jpost(c, "/api/v1/services/cmd/start")
+        assert r.status_code == 503 and r.json()["kind"] == "closed"
+
+
+async def test_state_unknown_is_409(tmp_path):
+    m = Marker(tmp_path)
+    # status exits 2: neither running nor stopped (D18)
+    async with file_client(tmp_path, text(m, status=["sh", "-c", "exit 2"])) as (
+        c,
+        app,
+    ):
+        lc = app.state.runtime.instance("cmd").lifecycle
+        await wait_for(lambda: lc.last_observation is not None)
+        await wait_for(lambda: lc.current_operation is None)
+        r = await jpost(c, "/api/v1/services/cmd/start")
+        assert r.status_code == 409 and r.json()["kind"] == "state_unknown"
+        assert m.starts == 0
+
+
+async def test_pending_after_the_bound_then_finishes(tmp_path):
+    m = Marker(tmp_path)
+    gate = tmp_path / "start.go"
+    svc = text(m, start_gate=gate, start_timeout_s=0.2, command_timeout_s=10)
+    async with file_client(tmp_path, svc) as (c, app):
+        rt = app.state.runtime
+        await settle_boot(app)
+        rt.control_margin_s = 0.0
+        with rt.events.subscribe() as sub:
+            r = await jpost(c, "/api/v1/services/cmd/start")
+            assert r.status_code == 202, r.text
+            body = r.json()
+            assert (body["ok"], body["pending"], body["error"]) == (False, True, None)
+            assert body["service"]["current_operation"] == "start"
+
+            gate.touch()  # the operation went on without the caller
+            while True:
+                ev = await asyncio.wait_for(anext(sub), 5)
+                if ev.type == "operation.finished":
+                    break
+        assert (ev.data.kind, ev.data.trigger) == ("start", "manual")
+        assert m.starts == 1
+
+
+async def test_client_going_away_never_cancels_the_operation(tmp_path):
+    m = Marker(tmp_path)
+    gate = tmp_path / "start.go"
+    async with file_client(tmp_path, text(m, start_gate=gate)) as (_, app):
+        rt = app.state.runtime
+        await settle_boot(app)
+        caller = asyncio.create_task(rt.control("cmd", "start"))
+        lc = rt.instance("cmd").lifecycle
+        await wait_for(lambda: lc.current_operation == "start")
+        caller.cancel()
+        gate.touch()
+        await wait_for(lambda: lc.state == "ready")
+        assert m.up and m.starts == 1
+
+
+async def test_force_stop_during_a_stream(tmp_path):
+    m = Marker(tmp_path)
+    up, release = gated_upstream()
+    # Short command bounds: the drained stop below waits out its whole bound.
+    svc = text(m, idle_timeout_s=None, command_timeout_s=1, stop_confirm_s=0.2)
+    async with file_client(tmp_path, svc, up) as (c, app):
+        rt = app.state.runtime
+        await settle_boot(app)
+        lc = rt.instance("cmd").lifecycle
+        streaming = asyncio.create_task(c.get("/services/cmd/stream"))
+        await wait_for(lambda: lc.in_flight == 1)
+
+        # A drained stop waits for the stream; past its bound it's pending.
+        rt.drain_wait_s, rt.control_margin_s = 0.0, 0.0
+        r = await jpost(c, "/api/v1/services/cmd/stop")
+        assert r.status_code == 202 and r.json()["pending"]
+        assert lc.state == "stopping" and m.up and m.stops == 0
+
+        # force escalates it: stopped with the stream still in flight.
+        r = await jpost(c, "/api/v1/services/cmd/stop?force=true")
+        assert r.status_code == 200 and r.json()["ok"], r.text
+        assert r.json()["service"]["state"] == "cold"
+        assert r.json()["service"]["in_flight"] == 1
+        assert not m.up and m.stops == 1
+
+        release.set()
+        assert (await asyncio.wait_for(streaming, 5)).status_code == 200
+        assert lc.in_flight == 0
+        await wait_for(lambda: rt.history.operations("cmd"))
+        ops = rt.history.operations("cmd")
+    assert [(o.kind, o.force) for o in ops][-1] == ("stop", True)
+
+
+async def test_removal_waits_for_operations_but_not_for_requests(tmp_path):
+    m = Marker(tmp_path)
+    gate = tmp_path / "start.go"
+    up, stream_gate = gated_upstream()
+    async with file_client(tmp_path, text(m, start_gate=gate), up) as (c, app):
+        rt = app.state.runtime
+        await settle_boot(app)
+        old = rt.instance("cmd")
+
+        async def delete():
+            cfg = (await c.get("/api/v1/config")).json()
+            return await jdelete(c, "/api/v1/config/services/cmd", cfg["revision"])
+
+        async def re_add():
+            cfg = (await c.get("/api/v1/config")).json()
+            return await jput(
+                c, "/api/v1/config/services/cmd", m.service(), cfg["revision"]
+            )
+
+        # A start is running: the instance would keep acting on its target.
+        waking = asyncio.create_task(c.get("/services/cmd/x"))
+        await wait_for(lambda: old.lifecycle.current_operation == "start")
+        r = await delete()
+        assert r.status_code == 409 and r.json()["services"] == ["cmd"]
+        gate.touch()
+        # Only a streaming request is left: removal is fine, it finishes on
+        # the old instance.
+        await wait_for(lambda: old.lifecycle.state == "ready")
+        assert (await delete()).status_code == 200
+        assert rt.instance("cmd") is None and rt.history.operations("cmd") == []
+        # Re-adding it now would give the target a second owner with no leases
+        # (whose idle stop could cut the stream).
+        r = await re_add()
+        assert r.status_code == 409 and r.json()["services"] == ["cmd"]
+        stream_gate.set()
+        assert (await waking).status_code == 200
+        assert old.lifecycle.in_flight == 0
+        assert (await re_add()).status_code == 200
+        assert rt.instance("cmd") is not old
+
+
+async def test_control_action_keeps_its_instance_through_a_config_edit(tmp_path):
+    """Accepted control actions reserve their instance before any await: an
+    edit that would replace or remove it is 409 until the action ends, and
+    restart stops and starts the same instance."""
+    m = Marker(tmp_path)
+    gate = tmp_path / "stop.go"
+    async with file_client(tmp_path, text(m, stop_gate=gate)) as (c, app):
+        rt = app.state.runtime
+        await settle_boot(app)
+        await jpost(c, "/api/v1/services/cmd/start")
+        inst = rt.instance("cmd")
+        restarting = asyncio.create_task(jpost(c, "/api/v1/services/cmd/restart"))
+        await wait_for(lambda: inst.reservations == 1)
+        cfg = (await c.get("/api/v1/config")).json()
+        moved = m.service(stop_gate=gate, env=["HOME"])  # lifecycle change
+        r = await jput(c, "/api/v1/config/services/cmd", moved, cfg["revision"])
+        assert r.status_code == 409
+        r = await jdelete(c, "/api/v1/config/services/cmd", cfg["revision"])
+        assert r.status_code == 409
+        gate.touch()
+        r = await restarting
+        assert r.status_code == 200, r.text
+        assert rt.instance("cmd") is inst and inst.reservations == 0
+        assert [o["kind"] for o in await operations(c)][-2:] == ["stop", "start"]
+        assert m.starts == 2 and m.stops == 1
+
+
+async def test_a_reserved_instance_is_busy_before_its_operation_starts(tmp_path):
+    # The gap between accepting a control action and its task claiming an
+    # operation: a config edit must already see the instance as busy.
+    m = Marker(tmp_path)
+    m.path.touch()
+    svc = m.service()
+    async with file_client(tmp_path, services_yaml({"cmd": svc})) as (_, app):
+        rt = app.state.runtime
+        await settle_boot(app)
+        inst = rt.instance("cmd")
+        stopping = asyncio.create_task(rt.control("cmd", "stop"))
+        await asyncio.sleep(0)  # control() ran up to its wait; task not yet run
+        assert inst.lifecycle.current_operation is None and inst.reservations == 1
+        moved = Registry.from_dict(
+            {"services": {"cmd": {**svc, "upstream": "http://changed.test"}}}
+        )
+        with pytest.raises(ServiceBusyError):
+            rt.plan_swap(moved)
+        with pytest.raises(ServiceBusyError):
+            rt.plan_swap(Registry.from_dict({"services": {}}))
+        assert (await stopping).ok and inst.reservations == 0
+        rt.plan_swap(moved)  # fine once it's done
+
+
+async def test_a_pending_action_that_ends_without_an_operation_is_recorded(
+    tmp_path, monkeypatch
+):
+    # 202, then the observation it waited on stays undecided: no start ran,
+    # yet watchers must see how the action ended.
+    m = Marker(tmp_path)
+    async with file_client(
+        tmp_path, services_yaml({"cmd": m.service(start_timeout_s=0.03)})
+    ) as (c, app):
+        await settle_boot(app)
+        rt = app.state.runtime
+        lc = rt.instance("cmd").lifecycle
+        lc._set_state(LifecycleState.UNKNOWN)
+        gate = asyncio.Event()
+
+        async def observe():
+            await gate.wait()
+            return ObserveResult(Observation.UNKNOWN, "status")
+
+        monkeypatch.setattr(lc._health, "observe", observe)
+        rt.control_margin_s = 0
+        with rt.events.subscribe() as sub:
+            assert (await jpost(c, "/api/v1/services/cmd/start")).status_code == 202
+            gate.set()
+
+            async def finished():
+                async for e in sub:
+                    if e.type == "operation.finished":
+                        return e
+
+            ev = await asyncio.wait_for(finished(), 2)
+        assert ev.data.outcome == "error" and ev.data.error.kind == "state_unknown"
+        [rec] = await operations(c)
+        assert rec["kind"] == "start" and rec["outcome"] == "error"
+        assert rec["error"]["kind"] == "state_unknown"
