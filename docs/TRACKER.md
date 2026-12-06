@@ -1,6 +1,6 @@
 # Hestia tracker
 
-Status of every piece of work in the redesign. Reasoning, decisions (D1–D26) and
+Status of every piece of work in the redesign. Reasoning, decisions (D1–D27) and
 the per-phase design live in `redesign-plan.md`; terms in `../CONTEXT.md`.
 
 Legend: `[ ]` open, `[x]` done (commit hash), `[-]` dropped (reason). Phase 1 shipped
@@ -18,6 +18,32 @@ New items get the next free ID; never reuse one.
 - [x] **H6** New public `mNandhu/Hestia` created and pushed; AGPL-3.0-or-later (initial commit)
 - [x] **H4** CI green on GitHub (initial commit)
 - [ ] **H5** Pre-commit hook (ruff check + format on staged `.py`)
+- [x] **H7** Audit 2026-12-06 (`docs/reviews/2026-12-06-audit.md`). Bugs are B2–B18. Hardening:
+  - docs assets vendored with a nonce CSP (PR-1);
+  - config staging off the event loop (PR-2);
+  - narrower probe errors and distinct error kinds (PR-3, PR-4);
+  - auth, login and SSE logic moved out of `api/` (PR-6, PR-7, PR-8);
+  - one body check (PR-9);
+  - the control margin derived from the kill grace (PR-10);
+  - precise types and declared deps (PR-11, PR-12);
+  - test synchronisation and the e2e harness/locator fixes (WK-3–6, WK-8–12);
+  - stale code removed (ST-1–8, ST-10, ST-11, ST-13);
+  - docs brought in line (DOC-1–13).
+
+  (bd6a61f, 2f2e292)
+- [ ] **H8** Audit leftovers, each small and independent:
+  - a bounded worker pool for config `_off_loop`;
+  - a startup sweep of stale `.hestia.yml.*.tmp` files;
+  - keep aliases to surviving inherited nodes when flattening a parent;
+  - report a directory fsync failure as its own outcome (now a warning plus 200);
+  - the control route may answer `202 pending` more often since start clipping;
+  - rename the internal tone `always` (ST-12, needs prototype CSS);
+  - remove test-only public members (ST-8 rest);
+  - a marker StreamHandler instead of the `type: ignore` in `core/logging_setup.py`;
+  - re-enable `react/only-export-components`;
+  - docs-asset nits (`sourceMappingURL`, LICENSE content type, `nosniff` on `/_docs`);
+  - e2e tests: a session 500 on refetch keeps the app up, no stale toast after sign-out then sign-in, Config "Remove service".
+- [ ] **H9** Architecture review: the candidates in `docs/reviews/2026-12-06-audit.md`. Folds in PR-5, PR-13, WK-1, WK-2, WK-7 and ST-9.
 
 ## Phase 1 — Registry + streaming proxy
 
@@ -38,12 +64,12 @@ New items get the next free ID; never reuse one.
 - [x] **P2.3** Single-flight wake: concurrent requests to a cold Service trigger exactly one start (9c41f89)
 - [x] **P2.4** Ready only after readiness passes within `start_timeout_s` (D22); failure wakes every waiter → 503 `start_failed` (9c41f89)
 - [x] **P2.5** Bounded wait per Service (`max_waiting`) → 503 `queue_full`; total wait bounded by `start_timeout_s`; slot freed on success/failure/timeout/disconnect without reading the body (D21) (9c41f89)
-- [x] **P2.6** Driver interface (`start`, `stop`, optional `is_running`) + `none` driver (probe only; Hestia never starts/stops it) (70fe55a)
+- [x] **P2.6** Driver interface (`start`, `stop`, optional `status`) + `none` driver (probe only; Hestia never starts/stops it) (70fe55a)
 - [-] **P2.7** ~~`semaphore` driver~~ — dropped 2026-12-04 (D7): replaced by P2.14
 - [x] **P2.8** Idle monitor: one asyncio task; stop when `idle_for() > idle_timeout_s` and `in_flight == 0`; driver services only (1255bdb)
 - [x] **P2.9** Request arriving during `stopping` waits for stop, then wakes again (9c41f89)
 - [x] **P2.10** Startup reconciliation: observe every Service concurrently on boot without blocking startup; adopt running ones; undecidable → `unknown` (D24) (1255bdb)
-- [x] **P2.11** Service views: lifecycle state, last observation, readiness mode (incl. *assumed*), last operation error kind/exit code; output tail only on authenticated views (D16, D18) (1255bdb)
+- [x] **P2.11** Service views: lifecycle state, last observation, readiness mode (incl. *assumed*), last operation error kind/exit code; command output tails stay internal, never in views or SSE (D16, D18) (1255bdb)
 - [-] **P2.12** ~~Fake Semaphore tests~~ — dropped 2026-12-04 (D7): replaced by P2.18
 - [-] **P2.13** ~~Live check via real Semaphore~~ — dropped 2026-12-04 (D7): replaced by P2.19
 - [x] **P2.14** `command` driver: `start`/`stop`/optional `status` argv lists, no shell, `command_timeout_s`, exit 0 = success; runner per D20 (process group, TERM→KILL, stdin null, cwd, 16 KiB output tail, typed errors) (70fe55a)
@@ -111,6 +137,41 @@ regression test before the squash.
 ## Bugs found later
 
 - [x] **B1** Shared upstream client kept a cookie jar: one caller's upstream `Set-Cookie` was replayed on other callers' requests (session leak). Jar now rejects all cookies; cookies pass through as headers only. Regression test in `test_proxy_integration.py` (64ffc50)
+- [x] **B2** A start that timed out but then came up stayed `failed` and was never idle-stopped. Late starts are now ready only if readiness passes; a service that is up but not ready owes a stop (bd6a61f)
+- [x] **B3** `readiness: none` could report ready after `start_timeout_s`. The start command now runs within the start budget, under one absolute deadline (bd6a61f)
+- [x] **B4** `upstream` kept userinfo (`user:pass@`), which got persisted and echoed. Userinfo, query and fragment are now rejected, and older files are redacted in views and errors (bd6a61f)
+- [x] **B5** Client `X-Forwarded-Proto/Host/Prefix`, `Forwarded` and `X-Forwarded-Port` reached upstreams next to Hestia's own (bd6a61f)
+- [x] **B6** The upstream URL join let a base query absorb the path and lost raw encoding (`%2F`); `//x` became `////x`. The raw path suffix is now forwarded (bd6a61f)
+- [x] **B7** Registry shape: `$` accepted a trailing newline in ids and env names, a list in place of a service body raised `TypeError`, and `services: []` now loads as empty (bd6a61f)
+- [x] **B8** Editing one service failed when the YAML used anchors or aliases (bd6a61f)
+- [x] **B9** A comment-only hand edit changed the revision without `config.changed` (bd6a61f)
+- [x] **B10** Metrics counted a mid-stream failure after a 2xx as success, and pre-header errors and cancellations as `client_closed` (`upstream_stream_error`, `internal_error`) (bd6a61f)
+- [x] **B11** A failed session refetch replaced the dashboard with the setup screen and stopped the stream. A first-load gate now separates setup, session and outage errors (2f2e292)
+- [x] **B12** A new session could inherit an old session's pending action or toast. Sign-in now waits for an in-flight sign-out, and a session epoch guards results (2f2e292)
+- [x] **B13** `hestia check` passed a path that exists but isn't executable (bd6a61f)
+- [x] **B14** `hestia serve --port 0` was ignored (bd6a61f)
+- [x] **B15** A timed-out stop check was labelled `http`/`tcp` when a `status` command ran it (bd6a61f)
+- [x] **B16** Lifecycle hardening from review:
+  - every path into `ready` (late start, `unknown` recovery, boot adoption) requires readiness; liveness only decides cleanup;
+  - an unconfirmed stop no longer reopens admission;
+  - no launch after the start deadline;
+  - a possibly effective failed launch gets one follow-up look (D20, D22, D24) (bd6a61f)
+- [x] **B17** Config writes:
+  - a symlink retarget or swap during staging could overwrite another file; writes are now pinned to the file read (device and inode), and a mismatch gives 412;
+  - credentials leaked through the YAML duplicate-key error and a list-valued `upstream`;
+  - temp-file mode is now set before fsync (D27) (bd6a61f)
+- [x] **B18** Shutdown:
+  - a second signal hung on open connections or skipped the lifespan;
+  - a signal during startup raised `IndexError`;
+  - a third signal could cut a shielded upstream close.
+
+  Management drains first. Requests are cancelled through their AnyIO scopes. Config writes during shutdown get 503 `shutting_down` (bd6a61f)
+- [ ] **B19** Lifecycle follow-up look gaps:
+  - a manual stop that confirms `cold` drops a pending look;
+  - a timeout edit can move the single look earlier;
+  - plain `unknown` rechecks wait max(idle, start) instead of the idle timeout.
+- [ ] **B20** Config writes still race external editors: an atomic save after the final check is overwritten, and a `chmod` during staging is reverted. A directory or FIFO repoint makes the 412 path raise or block. Fix: pin the parent dir fd and recheck just before the rename; use a nonblocking regular-file check.
+- [ ] **B21** `X-Forwarded-For`: no trusted-hop handling; the incoming chain is appended to as is.
 
 ## Open questions
 

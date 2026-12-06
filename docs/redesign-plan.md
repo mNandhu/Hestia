@@ -1,8 +1,7 @@
 # Hestia redesign plan
 
 - **Date started:** 2026-11-09
-- **Status:** Phase 1 done (initial commit); Phase 2 next (driver model revised and
-  adversarially reviewed 2026-12-04)
+- **Status:** Registry, streaming proxy, lifecycle, management API and dashboard implemented.
 - **Glossary:** `CONTEXT.md`
 - **Tracker:** `docs/TRACKER.md` — item-level status lives there, not here
 
@@ -29,8 +28,8 @@ task-runner API, routing strategies), not v2. Neither is a source of code.
 A small, standalone gateway that puts any HTTP service on a home lab behind one
 stable address, starts it when a request arrives and stops it when idle. It is
 generic: it knows nothing about any particular upstream. Ollama and ComfyUI are
-the reference services we test against (streaming tokens; websockets and long
-cold starts), not what Hestia is for.
+reference services for streaming tokens and long cold starts. WebSocket support
+is planned for phase 5.
 
 Who realistically uses it (drives which drivers come first):
 
@@ -44,7 +43,7 @@ Who realistically uses it (drives which drivers come first):
 Phase 1 scope: API clients (Ollama, OpenAI-style APIs, ComfyUI's API) and web apps
 that work under a sub-path. Hestia does not rewrite root-relative redirects or HTML,
 so a browser app that redirects to `/login` leaves the `/services/<id>` prefix.
-Host-based routing (`<id>.hestia`) is the later answer (L6), not rewriting (D25).
+Host-based routing (`<id>.hestia`) is planned (D25).
 
 Comparable tools: Sablier (scale-to-zero for containers behind Traefik/Caddy),
 llama-swap (on-demand llama.cpp processes). Both are tied to one runtime; Hestia's
@@ -55,32 +54,58 @@ niche is any service, any host, any start mechanism, behind one small proxy.
 | # | Decision | Why |
 |---|---|---|
 | D1 | Rebuild in a new repo; legacy kept as archive | Little worth keeping; structure was the problem |
-| D2 | Monorepo: `packages/backend` (FastAPI, uv), later `packages/frontend`, `packages/e2e` | Frontend and e2e slot in without restructuring |
-| D3 | Proxy open on the tailnet; control/config API needs an API key. Proxy and management (API + dashboard) listen on **separate ports** (revised 2026-12-04, D16) | Tailnet is the perimeter; protect mutations; proxied apps must never share an origin with the dashboard |
+| D2 | Monorepo: `packages/backend` (FastAPI, uv), `packages/frontend` (React, pnpm), `packages/e2e` (Playwright) | Gateway, dashboard and browser tests live together |
+| D3 | Proxy open on the tailnet; control/config API requires bearer or session auth. Proxy and management (API + dashboard) listen on **separate ports** (revised 2026-12-04, D16) | Tailnet is the perimeter; protect mutations; proxied apps must never share an origin with the dashboard |
 | D4 | `hestia.yml` is the source of truth; the dashboard edits it atomically | Git-friendly, readable |
 | D5 | Secrets only from env; never written to YAML | Legacy PUT /config leaked env secrets into YAML |
 | D6 | Websocket proxy deferred to phase 5 | Not needed for current use |
 | D7 | Per-service **driver**. Phase 2: `none`, `command`. Later: `docker`, `http`, maybe `process`. **No Semaphore driver** (revised 2026-12-04) | Hestia stays standalone; `command` covers SSH, systemd, docker CLI, tmux and Ansible (`ansible-playbook`) without a server in between; `http` will cover Semaphore/Proxmox/HA if anyone wants them |
-| D8 | Idle = no requests **in flight** for `idle_timeout_s` | Never stop a service mid-stream |
-| D9 | A driver only *initiates* start/stop. Readiness is decided by Hestia's health probe, the same for every driver | Keeps drivers tiny and swappable; no per-driver "is it done?" polling |
+| D8 | Idle stop requires at least `idle_timeout_s` without activity, zero leases and waiters, and no lifecycle operation. The monitor can stop a `ready` service or a `failed` one owing a stop (D24) | Automatic cleanup waits for in-flight streams and requests awaiting admission |
+| D9 | A driver initiates start/stop and may report status. Hestia decides readiness using the configured mode (D22) | One readiness policy across drivers |
 | D10 | `command` runs an argv list (no shell), with a timeout; exit 0 = success. Start must return (launch in background), never run the server in the foreground. Commands should be idempotent | Predictable, no quoting/injection surprises; `[sh, -c, "..."]` is the explicit opt-in to a shell |
-| D11 | Stopped = stop command exited 0, then a short check that *observes* `stopped` (D18). If the check sees `running` or `unknown`, the service goes to `unknown`, not `cold`/`failed` | Exit code alone can lie; a failed probe isn't proof of shutdown |
-| D12 | Child processes get a minimal env (`PATH`, `HOME`, `LANG`, `SSH_AUTH_SOCK`) plus the vars the service lists in `env:`. No `${VAR}` interpolation into argv | Secrets stay in env, never in YAML or on the command line (`ps`); Hestia's own secrets (`HESTIA_API_KEY`) never leak to children |
-| D13 | Missing executables are a per-service problem, not a startup crash: `hestia check` and the service view report `executable_not_found` with an install hint (e.g. `ansible-playbook` → `uv tool install ansible-core`). Base image stays slim; an `-ansible` image variant is offered | Light by default; tools like Ansible are the user's choice, and failure should say how to fix it |
-| D14 | Health check is optional: `health_path: null` disables HTTP probing; readiness then falls back to `tcp` (D22). Optional `status` command for things a probe can't see, e.g. tmux (exit codes in D18) | Some services have no health endpoint; tmux has no other way to report state |
-| D15 | API is the product surface for the future dashboard: response/error models declared in FastAPI, stable `operationId`s, OpenAPI schema exported for generated TypeScript types; live state over SSE (`GET /api/v1/events`, details D23) | Frontend gets typed client for free and doesn't poll |
-| D16 | The dashboard/API **can** create and edit services including commands and `env:` grants. Holding the API key = shell on every host Hestia reaches; it is protected as such: management on its own port (`HESTIA_ADMIN_PORT`), dashboard auth is an HttpOnly `SameSite=Strict` cookie (key never in JS storage), every config change kept in a bounded change history, `HESTIA_CONFIG_EDITS` limits which fields the API may change (D27). `SSH_AUTH_SOCK` passed only when a service opts in (`ssh_agent: true`). Raw command output only on authenticated endpoints; unauthenticated views and SSE carry the error kind + exit code | Editing from the UI is the point of the dashboard; the risk is made explicit and the key is kept out of reach of proxied apps |
-| D17 | **Request lease.** Under the service lock a request either takes a lease (service `ready` → `in_flight += 1`) or waits; a stop is claimed only when leases == 0, closing admission atomically. A lease is released exactly once, including cancellation before the response starts (extends the `activity.end()` invariant) | Without it a waiter can see `ready` and be forwarded to a service that is stopping |
-| D18 | **Observation** is tri-state: `running` / `stopped` / `unknown`. HTTP probe: 2xx (or `health_ok_status`) → running; connection refused → stopped; timeout, 5xx, DNS/route errors → unknown. `status` command: exit 0 → running; exit in `stopped_exit_codes` (default `[3]`, LSB "not running") → stopped; anything else (e.g. ssh 255) → unknown. Lifecycle state, last observation and last operation error are separate fields | A 503 or a tailnet outage must not read as "stopped" |
-| D19 | **Ownership.** Activity, leases and operations hang off a per-service runtime *instance*, not the id. Config reload keeps the instance for unchanged definitions; a change to lifecycle fields (upstream, driver, commands, readiness) is rejected with 409 while that service has leases or a pending operation. Removed services are relinquished (left as they are; the UI warns). One Hestia per managed target — no cross-process coordination | Hot-swap must not corrupt counts or let an old instance stop the new one |
-| D20 | **Command execution.** Each command runs in its own process group, stdin `/dev/null`, cwd = config directory; stdout/stderr drained concurrently into a bounded buffer (16 KiB tail). `command_timeout_s` → SIGTERM the group → 5 s grace → SIGKILL. A global cap on concurrent commands (default 4) with one slot reserved for stops. A start that times out or is interrupted is followed by an observation; if that can't decide, the service is `unknown`. Errors are typed: `executable_not_found`, `exec_failed`, `command_failed` (exit code), `command_timeout`. Executables are checked with a PATH lookup, never by running them. Unknown `env:` names are config errors. Docs note that `ssh host a b` is re-parsed by the remote shell | Commands are the riskiest moving part; bound every resource and every wait |
-| D21 | **Waiting.** Each start/stop is one operation with one result, owned by the lifecycle and shielded from waiter cancellation. A waiter's total wait (including a stop in progress) is bounded by `start_timeout_s` from its arrival; its `max_waiting` slot is freed on success, failure, timeout or client disconnect, without reading the request body before admission | No stale wakeups from an old attempt; disconnected clients don't hold slots. Known gap: a request *with a body* that disconnects while waiting can't be noticed without reading its body (ASGI reports disconnect only via `receive()`), so it holds its slot until the start ends or `start_timeout_s` (2026-12-04) |
-| D22 | **Readiness modes** (`readiness:`): `http` (default when `health_path` is set), `tcp` (port accepts connections; default when `health_path: null`), `command` (`status` exit 0, which must mean "serving"), `none` (assumed ready once start exits 0; shown as *assumed* in views) | "Process running" is not "HTTP serving"; the first request must not hit a closed port |
-| D23 | **SSE.** On every connect and reconnect the stream starts with a full `snapshot` event, then typed deltas with a monotonic `seq` and a schema version; no replay (`Last-Event-ID` answered with a fresh snapshot). Heartbeat every 15 s; a slow consumer's bounded queue overflowing closes the stream (client reconnects → snapshot). Auth via the dashboard cookie (`EventSource` can't send headers) or the API-key header. Control routes return the final result of the operation (bounded by its timeout) and emit it on SSE. Recent operations: in-memory ring per service (last 50), lost on restart | Snapshot-on-connect removes every gap/replay edge case at homelab scale |
-| D24 | **Owner policy.** Manual stop drains (closes admission, waits for leases) unless `force=true`; the next request wakes it again (a "keep off" hold is later, L5). Services found running at boot are adopted and idle-stopped — giving a service a driver is the opt-in; docs warn that traffic bypassing Hestia is invisible. Anyone on the tailnet may wake a service; failed starts back off (exponential cooldown, 503 `start_cooldown`) and wakes share the global command cap | Simple, predictable, matches homelab expectations |
-| D25 | Root-relative redirects and HTML are never rewritten; sub-path-unaware browser apps get host-based routing later (L6) | Rewriting is a bottomless pit |
-| D26 | **Management auth.** One principal, full access (no roles). Scripts send `Authorization: Bearer <key>` (constant-time compare). Dashboard: `POST /api/v1/session` exchanges the key for a stateless session cookie (HttpOnly, `SameSite=Strict`, expiry inside, HMAC-signed with a key derived from `HESTIA_API_KEY` — rotating the key ends all sessions); `DELETE` logs out; login attempts rate-limited. Cookies ignore ports, so the proxy port is the *same site*: every non-GET management request must be `application/json` **and** carry `Origin`/`Sec-Fetch-Site` matching the management origin, else 403 (pure ASGI middleware). Cookie named `__Host-hestia_session` when served over HTTPS (`tailscale serve` recommended). The proxy strips Hestia's session cookie from forwarded `Cookie` headers and drops upstream `Set-Cookie` for it. Wrong bearer keys count against the login rate limit. All proxied apps share one origin and can read each other's cookies/storage — documented; host-based routing (L6) is the fix. Refined 2026-12-04: the `Origin`/`Sec-Fetch-Site` check is mandatory for requests without an `Authorization` header (cookie auth, login); a bearer request may omit `Origin` (a cross-site page can't attach the key), but a present, mismatched one is still 403 | The port split stops proxied apps from *reading* management responses but not from *sending* requests with the cookie attached |
-| D27 | **Config edits** (2026-12-04). `GET /api/v1/config` returns the services plus a `revision` (hash of the file) as `ETag`; every write sends `If-Match` (412 if stale, 428 if missing), so concurrent tabs or hand edits are never overwritten. Writes: `PUT /api/v1/config` (whole), `PUT`/`DELETE /api/v1/config/services/{id}` (one service; DELETE relinquishes). No JSON merge-patch: `null` already means something (`health_path`, `idle_timeout_s`). Every service field has an **edit tier**: `tuning` (timeouts, idle, queue, health path/status), `routing` (add/remove a service, `upstream`, `readiness`), `exec` (`driver`, commands, `env`, `ssh_agent`). `HESTIA_CONFIG_EDITS=exec|routing|tuning|off` (default `exec`) allows that tier and the ones below; others get 403 `edit_locked` listing the fields. Independently, D19's busy-service 409 applies to any change of lifecycle fields, to removing a service while an operation or accepted control action runs on it (requests in flight alone don't block removal: they finish on the old instance), and to re-adding an id whose removed instance still serves requests. A control action reserves its instance when accepted, so a restart stops and starts the same instance. The file stays fully editable by hand; writes keep its comments (round-trip YAML) | Partial edits without merge-patch ambiguity; harmless tuning stays editable while code execution can be locked to the file |
+| D11 | After stop exits 0, liveness must observe `stopped` within `stop_confirm_s` or the result is `stop_unconfirmed` and the service goes to `unknown`. After a stop command error, assess once: observed `stopped` still means success (the command error remains in `last_error`); otherwise the stop fails and the assessment settles the state. It can restore `ready` only if readiness passes, leave a service that's up without readiness `failed` owing a stop, or leave it `unknown` if undecided | Exit code alone can lie; a failed probe isn't proof of shutdown |
+| D12 | Child processes get `PATH`, `HOME`, `LANG` plus the vars listed in `env:`; `SSH_AUTH_SOCK` is opt-in (D16). No `${VAR}` interpolation into argv | Secrets stay in env; the registry rejects `HESTIA_*` names in `env:` |
+| D13 | `hestia check` and the service view report per-service `executable_not_found` problems with an install hint (e.g. `ansible-playbook` → `uv tool install ansible-core`). The gateway can still start | Report missing tools without taking other services down |
+| D14 | Health check is optional: `health_path: null` disables HTTP probing and makes `tcp` the default readiness mode (D22). Optional `status` command for things a probe can't see, e.g. tmux (exit codes in D18) | Some services have no health endpoint; tmux has no other way to report state |
+| D15 | Management API contract: response/error models declared in FastAPI, stable `operationId`s, OpenAPI schema exported for the dashboard's generated TypeScript types; live state over SSE (`GET /api/v1/events`, D23) | The dashboard gets a typed client and live service state |
+| D16 | The dashboard/API can edit services including commands and `env:` grants. A key holder can execute commands on hosts Hestia can reach when the edit tier permits it. Management has its own port (`HESTIA_ADMIN_PORT`), and the dashboard uses an HttpOnly `SameSite=Strict` cookie (D26). Config changes go into bounded history; `HESTIA_CONFIG_EDITS` controls write access (D27). `SSH_AUTH_SOCK` passes only with `ssh_agent: true`. The runner captures bounded output tails internally. API views and SSE expose error kind and exit code without command output | Protect the key from proxied apps and keep command output out of views |
+| D17 | **Request lease.** Under the service lock, a managed request takes a lease when `ready` (`in_flight += 1`) or waits. Claiming a stop closes admission atomically. Idle stops require zero leases; manual stops drain unless forced (D24). A lease is released exactly once, including cancellation before the response starts | An admitted stream is counted until its response closes |
+| D18 | **Observation** is tri-state: `running` / `stopped` / `unknown`. HTTP readiness accepts `health_ok_status` when configured, otherwise any 2xx. Liveness uses `status` if configured (exit 0 → running, an exit in `stopped_exit_codes`, default `[3]`, → stopped, otherwise unknown), else TCP (connected → running, all addresses refuse → stopped). An inconclusive look, such as a timeout or DNS failure, is `unknown`. Assessments check readiness first and use liveness when needed (D22); stop confirmation uses liveness. Service state, last observation and last operation error are separate fields | A tailnet outage must not read as stopped; a listening port alone cannot identify a service on a shared port, so give those services a `status` command |
+| D19 | **Ownership.** Activity, leases and operations belong to a runtime instance. Definitions with the same lifecycle key keep the instance. A change to its lifecycle key (upstream, driver, start/stop/status, env grants, SSH agent access or effective readiness mode) is rejected with 409 while it has a lease, waiter, operation or control reservation. Replaced and removed instances are relinquished (D27). One Hestia per managed target | Keep an old instance's work from interfering with its replacement |
+| D20 | **Command execution.** Commands run in their own process groups with stdin at `/dev/null`, cwd at the config directory and stdout/stderr drained into a combined 16 KiB tail. The global cap (default 4) reserves one slot for stops. `command_timeout_s` runs from slot acquisition. Start also has an absolute deadline covering slot wait, setup, spawn and execution (D21), checked inside the spawn task. Timeout ends the process group with SIGTERM, a 5 s grace and SIGKILL if needed. A launch that may have run (command timeout, signal exit or readiness timeout) gets a bounded assessment; if it still appears down, a follow-up look is owed (D24). Errors include `executable_not_found`, `exec_failed`, `command_failed` (exit code) and `command_timeout`. Executables are checked by PATH lookup and unset `env:` names fail config validation. SSH commands are re-parsed by the remote shell | Bound execution and account for launches that may already have taken effect |
+| D21 | **Waiting.** A lifecycle operation has one shared result and outlives individual waiters. Each request's wait (including a stop already in progress) is bounded by `start_timeout_s` at admission. The start operation has its own `start_timeout_s` budget for the command and readiness together. Command cleanup and the assessment of a late start have separate bounds (D20, D22). Waiters free their `max_waiting` slot on exit. Admission leaves the request body unread | Bodyless requests free their slot on disconnect. A disconnect on a request with a body can go unnoticed until the wait ends because ASGI reports it through `receive()` |
+| D22 | **Readiness modes** (`readiness:`): `http` (default with a health path), `tcp` (port accepts connections, default with `health_path: null`), `command` (`status` exit 0 must mean serving), `none` (on-time start exit 0 is assumed ready). When assessing a late start, boot state or recovery, a service is ready only if its readiness check passes. If it fails, liveness establishes whether the service needs cleanup. For `none`, an assessment assumes readiness only if liveness (`status`, else TCP) finds it running. Assumed readiness is marked in views | A service that is up can still be unready |
+| D23 | **SSE.** On connect and reconnect the stream starts with a full snapshot, then sends typed deltas with a monotonic sequence and schema version. Heartbeat defaults to 15 s of silence. On queue overflow the server sends `reset` and closes the stream. The dashboard reconnects for a fresh snapshot. Auth uses the dashboard cookie or API-key header. Control routes wait a bounded time for the result and otherwise return 202 pending. SSE emits finished operations. Each service has an in-memory ring of its last 50 operations. The snapshot sends up to 10 per service | A fresh snapshot handles gaps without replay |
+| D24 | **Owner policy.** Manual stop drains unless `force=true`; a subsequent request can wake the service again. Boot assesses managed services in the background: ready → `ready`, up without readiness → `failed` owing a stop, down → `cold`, undecided → `unknown`. The idle monitor stops idle services that are ready or owe a stop (D8). With idle monitoring enabled, it also looks again at `unknown` services and at `failed` services that owe a look, after the longer of the current idle and start timeouts. A down result clears an owed look and leaves the failed state. Failed starts back off for proxy requests (503 `start_cooldown`); manual starts bypass the cooldown. Anyone on the tailnet may wake a service, and traffic bypassing Hestia is invisible to the idle monitor | Giving a service a driver opts it into lifecycle management |
+| D25 | Root-relative redirects and HTML are never rewritten; host-based routing for sub-path-unaware apps is in [Later](#later-not-scheduled) | Rewriting is a bottomless pit |
+| D26 | **Management auth.** One principal, full access. Scripts send `Authorization: Bearer <key>` (constant-time compare). `POST /api/v1/session` trades the key for a signed, expiring HttpOnly `SameSite=Strict` cookie. Rotating the key invalidates it; `DELETE` clears it. Login attempts and wrong bearer keys are rate-limited. A rejected key returns 401 `unauthorized` when under the limit. The guard applies to methods other than GET, HEAD and OPTIONS. If headers indicate a body, the guard requires `application/json` (415 otherwise). A present `Origin` must match the management origin (403 otherwise). Without `Origin`, the guard requires `Sec-Fetch-Site: same-origin` or an `Authorization` header. HTTPS uses the `__Host-hestia_session` cookie name. The proxy strips Hestia's session cookies in both directions. Proxied apps share one origin | Cookies ignore ports; the separate management listener and origin guard protect the dashboard |
+| D27 | **Config edits.** `GET /api/v1/config` returns the disk revision (file hash) as `ETag` and also reports the running revision. Writes require `If-Match` (428 if missing, 412 if stale): `PUT /api/v1/config` for the whole registry or `PUT`/`DELETE /api/v1/config/services/{id}` for one service. `HESTIA_CONFIG_EDITS` sets the highest allowed tier (default `exec`, above `routing` and `tuning`); `off` disables writes. Adding or removing a service requires `routing`; supplied fields on a new service also need their own tiers. Disallowed edits get 403 `edit_locked`. D19 also blocks removal during operations or reserved control actions, and reusing an id while its removed instance still has work. Existing leases can finish on the removed instance. A reserved restart keeps the same instance through both steps. See the write path below | Single-service edits avoid merge-patch ambiguity for fields where `null` is meaningful |
+
+**D27 write path.** Under the config lock, resolve and read the target through
+one descriptor with `O_NOFOLLOW`, recording its device, inode and mode. Validate
+and stage a temp file with the original permission bits set before file fsync.
+The disk view masks upstream credentials and omits values from malformed `env:`
+entries. YAML parse errors use fixed wording and a location when available.
+Round-trip YAML keeps comments where possible. Inherited keys get local
+overrides, and dropping an inherited key flattens the merge. Shared nodes are
+never edited in place. An alias can become a merge with overrides when its
+anchor is defined elsewhere, or the edited node can become a plain copy.
+Flattening can drop aliases to surviving inherited nodes. If needed, retry with
+edited services as plain copies. The rendered YAML must
+read back with the intended services and the full mapping outside `services`
+unchanged.
+
+Before committing, refuse writes while `Runtime.closing` (503 `shutting_down`).
+Recheck the resolved path, file identity and revision (412 on conflict, including
+a symlink retarget to another regular file). Check D19, atomically replace the
+file if changed, swap the running registry and publish changes in one synchronous
+step. Then attempt to sync the directory. A directory fsync failure is logged
+as a warning and the write still returns 200. An external save between the final check and
+the rename can be overwritten, as can a permissions change during staging.
+History and SSE describe the running transition:
+`revision_before` is the previous running revision, or the pre-write disk
+revision when there was no running revision. Hand edits load on restart or as
+part of a successful API write against the current file.
 
 ### Dropped from legacy (don't port)
 
@@ -99,23 +124,25 @@ Done; items P1.1–P1.9 in the tracker (P1.9, a live streamed generate, still op
 ### Phase 2 — Lifecycle, `command` driver, idle shutdown
 - `ServiceLifecycle` owner per Service instance (D19): states `cold`, `starting`,
   `ready`, `stopping`, `failed`, `unknown` + `asyncio.Lock`; request leases (D17);
-  one result per operation (D21); ready only after readiness passes within
-  `start_timeout_s` (D9, D22); failure wakes every waiter with an error
-  (→ 503 `start_failed`, then `start_cooldown` while backing off, D24).
+  one result per operation (D21); readiness gates admission, including when an
+  assessment finds a service ready after the start deadline (D22). Waiters
+  still have their own deadlines. A failed start returns an error to its waiters
+  that are still waiting (503 `start_failed`). New requests can get
+  `start_cooldown` while backing off (D24).
 - `unknown` is left only by a fresh observation; no start/stop is issued from it
   without one (D18).
 - Single-flight wake: concurrent requests to a cold Service trigger one start.
 - Bounded wait queue per Service (`max_waiting`) → 503 `queue_full`.
-- Drivers behind one small interface (`start()`, `stop()`, optional `is_running()`):
-  - `none` — Hestia never starts/stops it; state from probes only.
+- Drivers behind one small interface (`start()`, `stop()`, `status()` with an
+  optional status command):
+  - `none` — proxy only, with on-demand health checks.
   - `command` — `start`, `stop`, optional `status` argv lists; `command_timeout_s`;
     `env:` passthrough, `ssh_agent` opt-in (D10–D13, D16). Runs via
     `asyncio.create_subprocess_exec` under the rules in D20.
-- Idle monitor: one asyncio task, checks `activity.idle_for()` against
-  `idle_timeout_s`; never stops while in flight; a request arriving during
-  `stopping` waits, then wakes again.
-- Startup reconciliation: on boot, observe each Service concurrently without
-  blocking app startup; running services are adopted (D24); undecidable → `unknown`.
+- Idle monitor: one asyncio task claims idle stops and scheduled reassessments
+  (D8, D24). Requests arriving during `stopping` wait before seeking admission.
+- Startup reconciliation assesses managed services concurrently without blocking
+  app startup (D24).
 - Tests with real tiny scripts as commands (no mocks of subprocess): success,
   non-zero exit, timeout + process-group kill, missing executable, concurrent
   wake, both sides of the lease/stop race, request during stop, idle stop skipped
@@ -123,7 +150,8 @@ Done; items P1.1–P1.9 in the tracker (P1.9, a live streamed generate, still op
   (uvicorn) tests for a cold POST with a streamed body and a client disconnecting
   while waiting.
 
-Example:
+Example entry under `services`.
+
 ```yaml
 comfyui:
   upstream: http://gpu-box:8188
@@ -137,14 +165,20 @@ comfyui:
 ### Phase 3 — Control API + auth
 - Separate listeners: proxy (`/services`, `/health`) and management (`/api`,
   dashboard) on `HESTIA_ADMIN_PORT` (D3, D16).
+- Shutdown: the first SIGINT or SIGTERM closes both listeners to new connections
+  and ends SSE. Management gets up to 10 s to drain requests while the runtime
+  stays live, then the proxy drains. The second signal refuses config commits, aborts connections
+  and cancels requests through their AnyIO scopes. The proxy lifespan still
+  cleans up the runtime. Further signals add no cancellation.
 - `POST /api/v1/services/{id}/start|stop|restart` (driver services only; stop
-  drains unless `force=true`, D24); returns the operation's final result.
+  drains unless `force=true`, D24); returns the result or 202 pending (D23).
 - `GET/PUT /api/v1/config`, `PUT/DELETE /api/v1/config/services/{id}` (D27):
   `If-Match` revision → validate → atomic write (temp file + rename in the config
   directory) → hot-swap Registry under D19; edit tiers via `HESTIA_CONFIG_EDITS`;
   bounded config change history.
-- API key (`HESTIA_API_KEY`) required on management routes (bearer header or
-  session cookie; `hestia serve` refuses to start without one, 2026-12-05); origin checks on every mutating request (D26). Proxy stays open.
+- `hestia serve` requires `HESTIA_API_KEY`. Protected management routes accept
+  bearer or session auth. Login and logout are public and subject to the
+  management origin guard (D26). Proxy stays open.
 - Structured access log as pure ASGI middleware; basic metrics as JSON (`GET /api/v1/metrics`).
 - API contract (D15): declared response + error models, stable `operationId`s,
   `openapi.json` exported by a `just` recipe and checked in CI.
@@ -155,10 +189,10 @@ comfyui:
   into the backend package, served on the management port; Vite proxies `/api` in dev.
   API types generated from `openapi.json`; live updates from the SSE stream.
 - Service list with state, in-flight, idle time, last error and recent start/stop
-  history (from what the backend already tracks — no separate audit log); start/stop; config editor.
+  history, start/stop/restart controls, and a config editor.
 - `packages/e2e`: Playwright against a fake upstream and script-based `command` drivers.
 
-### Phase 5 — Websockets
+### Phase 5 — Websockets (planned)
 - Websocket proxy on the same route; open sockets count as in flight.
 - Route a ComfyUI client through Hestia; verify long cold start tolerance.
 
@@ -170,7 +204,7 @@ comfyui:
 - "Keep off" hold: a manually stopped service doesn't wake on requests until resumed.
 - Host-based routing (`<id>.hestia`) for browser apps that can't live under a sub-path.
 
-### Deployment (alongside phase 2/3)
+### Deployment (planned)
 - Single Dockerfile (frontend build stage → uv runtime), slim but with
   `openssh-client` (the main `command` use is SSH); `-ansible` variant adds
   `ansible-core`. Compose with Tailscale sidecar, config *directory* mounted

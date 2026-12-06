@@ -1,8 +1,8 @@
 # Hestia
 
-On-demand service gateway for home labs: proxies `/services/<id>/...` to any HTTP
-service on the tailnet; phase 2 adds wake-on-request and sleep-when-idle via drivers
-(`none`, `command`). Generic — Ollama/ComfyUI are test references, not the purpose.
+On-demand service gateway for home labs. Proxies `/services/<id>/...` to HTTP
+services on the tailnet. Drivers are `none` (proxy only) and `command` (wake on
+request, stop when idle). Ollama/ComfyUI are test references.
 Glossary: `CONTEXT.md`. Plan: `docs/redesign-plan.md`. Work items:
 `docs/TRACKER.md` — tick the item (with commit hash) in the same commit as the work.
 Previous implementations: `Hestia-Legacy-v2` on GitHub, older generation cloned at `../Hestia-Legacy` (archives — don't port code from it
@@ -10,16 +10,19 @@ without checking the plan's "dropped" list).
 
 ## Commands
 
-`just` lists them. Common: `just dev` (gateway: proxy :8080 + management :8081, restarted on
-code changes via watchfiles, plus the Vite dev server; `just dev-api` is the gateway alone), `just test [-k x]`, `just openapi` (regenerate
-`packages/backend/openapi.json` and the dashboard's types after changing management
-routes; a test fails if the schema is stale, CI also checks the types), `just lint`
-(backend + dashboard), `just fmt`, `just check` (validate `hestia.yml`), `just web`
-(dashboard dev server alone; it reads `HESTIA_ADMIN_PORT`/`HESTIA_ADMIN_URL` from the root `.env`), `just web-build`, `just e2e`
-(dashboard end-to-end tests after `pnpm install` and `pnpm exec playwright install chromium`).
-Backend venv lives in `packages/backend/.venv`; run Python via
-`uv run --project packages/backend ...` or from inside `packages/backend`.
-Dashboard: pnpm workspace at the root; run its scripts with `pnpm --dir packages/frontend <script>`.
+`just` lists recipes. `just dev` runs the gateway (proxy :8080, management :8081,
+Python reload) and Vite. `just dev-api` runs the gateway alone. Both sync the
+backend venv and check the API key and registry before starting. `just web` runs
+Vite alone, using `HESTIA_ADMIN_URL` or `HESTIA_ADMIN_PORT` from env or root `.env`.
+
+- `just test [-k x]` runs pytest from `packages/backend`, where its config lives.
+  From the root, use `uv run --project packages/backend ...` for other Python commands.
+- `just openapi` regenerates the schema and dashboard types. CI runs
+  `uv run hestia openapi --check` in the backend and `pnpm gen:check` in the frontend.
+- `just lint` runs Ruff, dashboard Oxlint and `tsc -b`. `just fmt` fixes backend
+  formatting. `just check` validates the registry. `just web-build` builds the dashboard.
+- `just e2e` needs `pnpm install` and `pnpm --dir packages/e2e exec playwright install chromium`.
+  Run other dashboard scripts with `pnpm --dir packages/frontend <script>`.
 
 ## Layout (`packages/backend/src/hestia/`)
 
@@ -32,6 +35,7 @@ Dashboard: pnpm workspace at the root; run its scripts with `pnpm --dir packages
 - `web/` — the built dashboard (gitignored; `just web-build` writes it). `api/web.py`:
   the management listener serves it after the API routes with an SPA fallback.
   `HESTIA_WEB_DIR` overrides the package directory.
+- For vendored API docs assets, see `api/docs_assets/README.md`.
 - Tests in `packages/backend/tests/`: `test_<module>.py` unit,
   `test_<x>_integration.py` through the ASGI app, `test_*_live.py` through real uvicorn.
 
@@ -39,28 +43,35 @@ Dashboard: pnpm workspace at the root; run its scripts with `pnpm --dir packages
 
 Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
 - `api/` — `client.ts` (typed `api`, `unwrap()` → data or `ApiError` with `kind`), `query.ts`
-  (`queryClient`, `keys`), `session.ts`, `queries.ts` (config, metrics), `live.tsx`: the SSE stream,
-  sole writer of the service list and recent operations. Pages read `useServices`, `useService`,
-  `useOperations`, `useConnection`, `useNow`, `idleNow`; they never fetch the service list.
-- `shell/` — `AppShell` (auth gate → `/login?next=`), top bar, fleet bar, status line with Hestia's mood
-  and bubble, boot screen (`useBooted`), theme, search (`useSearch`).
-- `pages/` — one component per route (`router.tsx`). `lib/state.ts` — tone, label, `can`, groups, `dur`, `own`.
-  `lib/strip.ts` — the 6-hour strip from operations (pure; unit tests: `pnpm --dir packages/frontend test`, vitest).
-  `lib/changes.ts` — state transitions seen on the stream (wake/sleep fx, waking elapsed). `api/history.ts` —
-  per-service history (`GET .../operations` merged with the stream). `components/` — `useControl` (start/stop/
-  restart, drain dialog, toasts), `useKeys` (page keys), shared pixel pieces (sprite, strip, idle, event).
+  (`queryClient`, `keys`), `session.ts`, `queries.ts` (config, metrics, on-demand `healthQuery`).
+  `live.tsx` is the sole writer of services, recent operations (`HISTORY_MAX`) and the running
+  revision; pages never fetch the service list. `useService` returns `undefined` before the first
+  snapshot and `null` for a missing id. `history.ts` merges `GET .../operations` with the stream.
+- `shell/` — `AppShell`, top bar, fleet bar, status line, `mood.ts`, boot, theme and search.
+  `gate.ts` serves both `AppShell` and `/login`. It keeps the app up on a failed refetch;
+  first-read errors go to `SessionError.tsx` or `SetupError.tsx` via `setupError`.
+- `pages/` — one component per route (`router.tsx`), with config styles in `config.css`.
+  `components/` — `configModel` (form data and errors), `ConfigFields`, `CopyServiceUrl`,
+  `useControl` (actions, drain dialog, toasts), `useKeys` / `actionForKey`, shared pieces (`Loading`, sprites, strips).
+- `lib/` — `state.ts` (tone, `stateLabel`, `can`, groups, `dur`, `own`), `strip.ts` (6-hour strips),
+  `changes.ts` (SSE state transitions), `look.ts` (reasons and counters), `clock.ts` (server time).
+  Vitest (`pnpm --dir packages/frontend test`) covers next, configModel, history, session, gate and strip.
 - `pixel/` — `wordmark.js`, `hestia.js` (ports of `docs/design/*.js`: keep in step), `Sprite`, `Loader`,
-  `Wordmark`, `EmptyState`, `usePeek`. `ui/` — `useDialog` (pixel confirm box), `useToast`, `Icon`.
+  `Wordmark`, `EmptyState`, `usePeek`. `ui/` — `useDialog` (pixel confirm box), `useToast`, `Icon`,
+  `motion.ts` (live reduced-motion preference).
 - `styles/ui.css` is the prototype's CSS with its class names: port a view's markup from the prototype
   and keep its classes; Tailwind utilities only for glue.
 - Actions are disabled unless `useConnection() === 'live'`. API text is rendered as text, never as HTML.
-- Auth: `useLogin` is not a TanStack mutation (those keep the key in the cache). Losing the session goes
-  through `endSession()` (`api/query.ts`), which drops every protected query. Post-login redirects use
-  `safeNext()` (`lib/next.ts`). Look service ids up with `own()` / `Object.hasOwn`, never `obj[id]`.
+- Auth: route API 401 handling through `sessionGuard` / `endsSession` in `api/query.ts` and guard
+  async results with `sessionEpoch`. Leave cache `onError` hooks out of session handling. Pass abort
+  signals on session and health reads. `endSession` cancels the session read before `dropSession`
+  clears protected state. The session GET handles its own 401. `useLogin` keeps the key out of
+  mutation caches and waits for pending sign-out. Redirects use `safeNext()`.
+  Look up service ids with `own()` / `Object.hasOwn`.
 - `packages/e2e/tests/` contains the Playwright specs and fixtures. The harness starts the
-  gateway with the built dashboard, a temporary registry and a fake upstream. It runs the venv's
-  `hestia` directly (global setup syncs it once) under `setpriv --pdeathsig`, so a killed worker
-  leaves no server behind; global setup also removes temp homes of dead workers.
+  gateway with the built dashboard, a temporary registry and a fake upstream. It runs the
+  venv's `hestia` directly (global setup syncs it once) and uses `setpriv --pdeathsig`
+  where available. Global setup also removes temp homes of dead workers.
 
 ## Invariants
 
@@ -72,6 +83,12 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
   this. Never read the request body before admission.
 - **Close upstream responses inside a shielded cancel scope** — on client
   disconnect the relay runs in a cancelled scope.
+- **Cancel request tasks through their AnyIO scopes** (`serve_listeners`). Raw
+  `Task.cancel()` from outside the request can bypass a shielded upstream close.
+- **Drain management before ending the proxy lifespan.** Forced shutdown sets
+  `Runtime.closing` before cancelling requests and still runs lifespan cleanup.
+- **Keep the final config conflict and busy checks, rename and runtime swap in
+  one synchronous step.** Staging and directory fsync run off the event loop.
 - **No secrets in `hestia.yml`** or anything the API writes to it; secrets come from env.
 - **No module-level singletons** — state hangs off `Runtime` on `app.state`.
 - The upstream `httpx.AsyncClient` uses `trust_env=False` (don't route through env proxies).
@@ -95,13 +112,17 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
   commands around a marker file; use it for lifecycle tests through the app.
 - `httpx.ASGITransport` buffers the full response — streaming/disconnect behavior
   is only tested for real in the `test_*_live.py` files.
+- `test_serve_live.py` runs signal cases in `tests/serve_child.py`. The child patches
+  `uvicorn.Server.startup` (bound ports) and `HttpToolsProtocol._start_asgi_task`
+  (pending-request case), so check it on uvicorn upgrades.
+- ruamel can move inline comments on `<<:` or anchor lines during round trips.
 - Manual live checks against remote hosts: reach Hestia via a non-loopback address
   (e.g. the tailnet IP). Some networks drop requests with `X-Forwarded-For: 127.0.0.1`
   and the upstream just looks like it disconnected (`RemoteProtocolError` → 502).
 - httpx adds its own `Connection: keep-alive` on the upstream hop; that's expected.
 - Dashboard (`packages/frontend/`): React, react-router 8 (import `RouterProvider`
   from `react-router/dom`), TanStack Query, Tailwind 4 with only the design tokens
-  (`src/app.css`; the default palette is removed). Design spec: `docs/design/README.md`.
+  (`src/app.css`; the default palette is removed).
   `src/api/schema.d.ts` is generated — never edit it.
 - TypeScript stays on 6: openapi-typescript needs the TS compiler API, which 7 (the
   native port) lacks.
@@ -113,6 +134,9 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
 - An effect must return nothing or a cleanup function: write `useEffect(() => { scrollTo(0, 0) })`
   with braces, since `scrollTo()` returns a Promise in current Chromium ("destroy is not a function").
 - Cache-only queries (filled by the stream) use `queryFn: skipToken`, not `enabled: false`.
-- `just build` builds the dashboard, then the wheel: a bare `uv build` silently ships no `web/`.
+- `client.ts` looks up `fetch` per call. API tests that use relative URLs need the
+  `vi.hoisted` `Request` patch before openapi-fetch captures Node's constructor.
+- Use `just build` to bake the dashboard into the wheel. A bare `uv build` packages
+  whatever is already in `web/`.
   The wheel is built from the sdist, so package metadata can't point outside
   `packages/backend` (hence its own `README.md`).

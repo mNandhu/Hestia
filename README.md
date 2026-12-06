@@ -13,9 +13,9 @@ client ──► hestia:8080/services/ollama/api/chat ──► http://<ollama-h
 
 ## Status
 
-The gateway includes the service registry, streaming proxy, wake/sleep lifecycle,
-and management API. The dashboard scaffold is served on the management port.
-See the plan for upcoming dashboard features.
+The gateway includes a streaming proxy, wake/sleep lifecycle and management API.
+The dashboard shows live service state and operation history, runs start/stop/restart
+actions, and edits the service registry.
 
 ## Quick start
 
@@ -29,6 +29,9 @@ curl localhost:8080/services/ollama/api/tags
 
 Point clients at `http://<hestia>:8080/services/<id>` instead of the service's own
 address, e.g. `OLLAMA_BASE_URL=http://hestia:8080/services/ollama`.
+Hestia loads hand edits to `hestia.yml` on restart or on a successful config API
+write against the current file. Saving through the dashboard applies the new
+registry while the gateway is running.
 
 ## Dashboard
 
@@ -36,7 +39,8 @@ The management listener serves the built dashboard at `http://localhost:8081/`.
 Run `pnpm install --frozen-lockfile` and `just web-build` to build it locally,
 or open the Vite URL that `just dev` prints for frontend development.
 
-For dashboard end-to-end tests, install Chromium with `pnpm exec playwright install chromium` and run `just e2e`.
+For dashboard end-to-end tests, install Chromium with
+`pnpm --dir packages/e2e exec playwright install chromium` and run `just e2e`.
 
 - `HESTIA_API_KEY` (required) is the key you sign in with; `hestia serve` won't start without it.
 - `HESTIA_ADMIN_PORT` sets the management port (default `8081`).
@@ -47,6 +51,8 @@ For dashboard end-to-end tests, install Chromium with `pnpm exec playwright inst
 
 ```
 packages/backend/   FastAPI app (Python, uv)
+packages/frontend/  dashboard (React, Vite)
+packages/e2e/       browser tests (Playwright)
 docs/               plans and decisions
 CONTEXT.md          glossary — the names used in code
 CLAUDE.md           commands, invariants, gotchas
@@ -54,4 +60,13 @@ CLAUDE.md           commands, invariants, gotchas
 
 ## Commands
 
-`just` lists recipes: `dev`, `dev-api`, `serve`, `test`, `lint`, `fmt`.
+`just` lists all recipes.
+
+- `just dev`, `just dev-api`, `just web` run both dev servers, the gateway alone,
+  or the dashboard alone.
+- `just serve` runs the gateway. `just web-build` builds the dashboard and
+  `just build` builds the wheel with it included.
+- `just check` validates the registry. `just test` runs backend tests and
+  `just e2e` runs browser tests.
+- `just lint` checks backend and dashboard. `just fmt` formats the backend.
+  `just openapi` regenerates the API schema and dashboard types.

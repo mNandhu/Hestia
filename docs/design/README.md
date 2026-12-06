@@ -170,11 +170,11 @@ instead of the sparkle.
   settings summary with a health check button.
 - Config: service list (sprites, error counts), form in three sections by edit
   tier (sleep and limits, routing, commands); locked tiers greyed with the reason;
-  per-field errors; the "changed on disk, reload" banner; the form's revision in the footer
-  only when it differs from the running one (the status line shows that).
+  per-field errors; the "changed on disk, reload" banner; both revisions in the
+  form header when the form revision differs from the known running revision.
 - Activity: one 6-hour lane per managed service, stacked on a shared time axis, so
-  you can see what was awake at the same time; below it, every start and stop
-  across services, newest first.
+  you can see what was awake at the same time; below it, the retained starts and
+  stops across managed services, newest first.
 - Login: large wordmark with Hestia conjuring its star, API key field, inline
   errors and the rate-limit message. Behind it, a few faint pixel stars and a
   dithered horizon.
@@ -205,8 +205,10 @@ Labels use plain states ("Awake", "Waking", "Going to sleep", "Asleep", "Failed"
 
 ## Backend notes for P4
 
-- The 6-hour strip and history come from each service's recent operations (last
-  50, in memory): lost on restart, and a busy service may not reach back 6 hours.
+- The 6-hour strip and history use recent operations. The backend retains 50
+  per service in memory and sends up to 10 per service in the SSE snapshot.
+  The dashboard merges stream data with per-service history. A busy service may
+  have less than 6 hours of history. A gateway restart clears it.
 - Lock state comes from `GET /api/v1/config` (`edit_level`, `tiers`), so locked
   fields are shown before saving.
 - `invalid_config` gives one message per service (`errors`: id → message).
@@ -214,10 +216,9 @@ Labels use plain states ("Awake", "Waking", "Going to sleep", "Asleep", "Failed"
   including nested timeout paths and list item errors. Cross-field failures
   and unrecognized locations appear at the top of the selected service's form.
   The picker counts both kinds of error for each service.
-
-- The status line's uptime and revision need the server's start time and the
-  config revision on a status endpoint; check what `GET /api/v1/config` and the
-  health route already return before adding one.
+- The status line gets `uptime_s` from `GET /api/v1/metrics` and advances it
+  between samples. The running revision comes from the SSE snapshot and later
+  `config.changed` events.
 
 ## Prototype flags
 

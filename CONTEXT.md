@@ -16,13 +16,19 @@ Owner: `services/registry.py` (`Registry`).
 
 **Upstream** — a Service's base URL. The proxy appends the path after
 `/services/<id>` to it, keeping any base path (`http://h/base` + `/x` → `http://h/base/x`).
+The URL must omit userinfo, query and fragment.
 
-**Health path** — path on the upstream that answers 2xx when the Service is ready.
-A **health probe** is one GET to it. Owner: `services/health_probe.py`.
+**Health path** — path on the upstream used for HTTP readiness. A **health
+probe** sends one GET and checks `health_ok_status` if configured, otherwise
+accepts any 2xx. The on-demand health check uses TCP when `health_path` is null.
+Owner: `services/health_check.py`. The registry rejects control characters in
+`health_path`.
 
-**Proxy route** — `/services/<id>/<path>`. Transparent: method, path, query,
-headers and body pass through; only hop-by-hop headers are stripped and
-`X-Forwarded-*` added. Owner: `api/proxy.py` → `services/proxy_stream.py`.
+**Proxy route** — `/services/<id>/<path>`. Forwards the method, raw path suffix
+when available, query and streaming body. It strips hop-by-hop headers and
+Hestia's session cookies, and sets its own forwarding headers, appending the
+client address to `X-Forwarded-For`. Owner: `api/proxy.py` →
+`services/proxy_stream.py`.
 
 **Streaming** — bodies are relayed chunk by chunk in both directions, never
 buffered. Required for LLM tokens and SSE.
@@ -33,7 +39,7 @@ Service instance. Owner: `services/activity.py` (`ServiceActivity`), updated by
 the lifecycle.
 
 **Activity** — per-instance `in_flight` count and `last_activity` time. **Idle
-for** = seconds since the last request ended; always 0 while anything is in flight.
+for** is the time since `last_activity`, or 0 while a request is in flight.
 
 **Runtime** — everything one running process shares (settings, registry,
 upstream HTTP client, command runner, service instances, background tasks), on
@@ -49,37 +55,50 @@ registry. Owner: `core/config.py`.
 ## Lifecycle (phase 2)
 
 **Driver** — how a Service is started/stopped. A driver only *initiates*
-start/stop; readiness is Hestia's call (health check). `none`: proxy only, Hestia
-never starts, stops or observes it. `command`: runs argv lists (`start`, `stop`,
-optional `status`) — SSH, systemd, docker CLI, tmux, `ansible-playbook`. Later:
+start/stop; readiness is Hestia's call (health check). `none`: proxy only, with
+an on-demand health check. `command`: runs argv lists (`start`, `stop`, optional
+`status`) — SSH, systemd, docker CLI, tmux, `ansible-playbook`. Later:
 `docker`, `http`. Only Services with a real driver can be woken or put to sleep.
 Owner: `services/driver_base.py` (`Driver`, `NoneDriver`),
 `services/driver_command.py` (`CommandDriver`).
 
 **Start / stop / status command** — argv lists run without a shell, bounded by
-`command_timeout_s` and the global `max_commands` cap. Exit 0 = success (for
-`status`: running). Start must return once the service is launched in the
-background. Commands should be idempotent. Owner: `services/command_runner.py`.
+`command_timeout_s` after a slot opens under the global `max_commands` cap. Exit
+0 = success (for `status`, running). Start must return once the service is
+launched in the background. It shares `start_timeout_s` with readiness, including
+the slot wait, setup and spawn. A start that times out after it may have run, or
+exits on a signal, may already have launched the service. Commands should be
+idempotent. Owner: `services/command_runner.py`.
 
-**Readiness** — when a starting Service counts as `ready`, by mode: `http`
-(health probe passes), `tcp` (port accepts connections; default with
-`health_path: null`), `command` (`status` exit 0), `none` (assumed once start
-exits 0; shown as *ready assumed*). Owner: `services/health_check.py` (`ServiceHealth`).
+**Readiness** — the check that admits a managed Service to `ready`, including
+late starts, boot and recovery. Modes are `http` (health probe passes), `tcp`
+(port accepts connections, the default with `health_path: null`), `command`
+(`status` exit 0 must mean serving) and `none` (*ready assumed* after an on-time
+start exit 0, or after liveness finds it running during an assessment).
+Owner: `services/health_check.py` (`ServiceHealth`).
 
-**Observation** — one look at whether a Service is up: `running`, `stopped` or
-`unknown`. Only a definite answer counts: connection refused or a `status` exit
-in `stopped_exit_codes` (default 3) is `stopped`; timeouts, 5xx, ssh failures are
-`unknown`. Owner: `services/health_check.py`.
+**Observation** — a look that reports `running`, `stopped` or `unknown`.
+An **assessment** checks readiness first and uses **liveness** if readiness fails
+or is `none`. Liveness uses `status` if configured, otherwise TCP. TCP reports
+`stopped` when all addresses refuse the connection. For `status`, 0 means
+`running` and an exit in `stopped_exit_codes` (default `[3]`) means
+`stopped`. Timeouts, other status exits and non-matching HTTP readiness
+responses give `unknown` for that look. Use a `status` command when several
+services share a port, so stop confirmation can identify the service.
+Owner: `services/health_check.py`.
 
-**Lease** — a request's claim on a `ready` Service, taken under the service lock
-and released exactly once (from admission until the response is closed). A stop
-can only be claimed when no leases are held. Owner:
+**Lease** — a request's claim on a Service, taken under the service lock for
+managed Services once `ready` and released exactly once (from admission until
+the response is closed). An idle stop requires zero leases. A manual stop closes
+admission and drains existing leases, or skips the drain with `force=true`. Owner:
 `services/lifecycle_service.py` (`Lease`); held by `services/proxy_stream.py`
 (`ProxyResponse`).
 
 **Lifecycle state** — `cold → starting → ready → stopping → cold`, plus `failed`
-and `unknown` (last observation undecided). One owner object per Service instance
-holds the state, lock and the one running operation. Owner:
+and `unknown` (last assessment undecided or a stop unconfirmed). A `failed`
+Service may owe a stop if seen up without readiness, or one follow-up look if
+a failed start could still take effect after the Service was seen down. One
+owner per Service instance holds the state, lock and the running operation. Owner:
 `services/lifecycle_service.py` (`ServiceLifecycle`).
 
 **Wake** — starting a cold Service because a request arrived; requests wait
@@ -88,21 +107,64 @@ passes. A bodyless request whose client disconnects frees its slot at once.
 Owner: `services/lifecycle_service.py` (`acquire`); disconnect watch in
 `services/proxy_stream.py` (`admit`).
 
-**Idle timeout** — a Service with a driver is stopped once *idle for* exceeds it.
-The **idle monitor** checks every `HESTIA_IDLE_CHECK_INTERVAL_S` (default 5 s).
+**Idle timeout** — the **idle monitor** checks every `HESTIA_IDLE_CHECK_INTERVAL_S`
+(default 5 s). Once a managed Service has been idle for at least its timeout,
+the monitor can stop it if it is `ready` or owes a stop, with no leases, waiters
+or operation in progress. It also reassesses `unknown` Services and `failed`
+Services that owe a look, after the longer of the current idle and start
+timeouts. An owed look that still sees the Service down leaves it `failed` and
+clears the obligation. `idle_timeout_s: null` skips these background checks.
 Owner: `services/lifecycle_tasks.py` (`idle_monitor`).
 
-**Boot reconciliation** — at startup each Service with a driver is observed in the
-background and adopted: running → `ready` (idle clock starts then), stopped →
-`cold`, undecided → `unknown`. Serving never waits for it. Owner:
+**Boot reconciliation** — the gateway assesses each managed Service in the
+background at startup. Ready → `ready` (idle clock starts then), up without
+readiness → `failed` owing a stop, down → `cold`, undecided → `unknown`.
+Startup proceeds while the assessments run. Owner:
 `services/lifecycle_tasks.py` (`reconcile_at_boot`).
 
-**Stopped** — stop command exited 0 *and* a short check observes `stopped`;
-otherwise the Service goes to `unknown`. Owner: `services/lifecycle_service.py`.
-
-**Cooldown** — after a failed start, requests get 503 `start_cooldown` (with
-`Retry-After`) for an exponentially growing time instead of retrying the start.
+**Stopped** — after exit 0, liveness must confirm `stopped` within
+`stop_confirm_s` or the Service goes to `unknown` with `stop_unconfirmed`.
+After a stop command error, an assessment that sees `stopped` still counts as
+success and keeps the command error as `last_error`. Otherwise the stop fails
+and the assessment settles the state: `ready` if readiness passed, `failed`
+owing a stop if up without readiness, or `unknown` if undecided.
 Owner: `services/lifecycle_service.py`.
+
+**Cooldown** — a failed start backs off exponentially up to a cap. When a
+request would claim a new start or observation during the cooldown, it gets
+503 `start_cooldown` with `Retry-After` and the last error when present. Manual
+starts bypass the cooldown. Entering `ready`, including after a late readiness
+success, clears it. Owner: `services/lifecycle_service.py`.
+
+## Management (phase 3)
+
+**Reservation** — an accepted control action pins its Service instance until
+the action finishes. A restart uses the same instance for stop and start.
+Owner: `services/runtime.py`.
+
+**Relinquish** — retire a removed or replaced instance and leave its upstream
+as it is. Existing leases finish on the old instance, which cannot initiate a
+new wake. Owner: `services/lifecycle_service.py`, called by `Runtime.apply_swap`.
+
+**Edit tier** — the permission needed to change a service field through the
+API. `HESTIA_CONFIG_EDITS` selects the highest allowed tier (`tuning`, `routing`,
+`exec`), or `off` to disable writes. Adding or removing a service requires
+`routing`. Fields set on a new service also need their own tiers.
+Owner: `services/registry.py` (`FIELD_TIERS`).
+
+**Revision** — hash of the registry file bytes. `GET /api/v1/config` returns
+the disk revision as `revision` and `ETag`; writes send it in `If-Match`.
+`running_revision` is the hash of the file the gateway last loaded and can
+differ after a hand edit. It is null if the gateway loaded no file.
+Owner: `services/config_store.py`.
+
+**Event bus** — in-memory fan-out of numbered service, operation and config
+changes. The SSE route starts each connection with a fresh snapshot, then
+streams changes. Owner: `services/events.py` (`EventBus`).
+
+**Session** — the dashboard's signed, expiring HttpOnly cookie, issued by
+`POST /api/v1/session` in exchange for the API key. Key rotation invalidates
+existing cookies. Owner: `services/session_tokens.py`, used by `api/session.py`.
 
 ## Proxy errors (`api/proxy.py`)
 
@@ -110,12 +172,17 @@ Owner: `services/lifecycle_service.py`.
 |---|---|---|
 | `unknown_service` | 404 | no Service with that id |
 | `upstream_unreachable` | 502 | connect failed / transport error before the response |
-| `upstream_timeout` | 504 | upstream accepted but went silent past `read_s` |
-| `queue_full` | 503 | `max_waiting` requests already wait for this Service to start |
+| `upstream_timeout` | 504 | non-connect timeout before upstream response headers, including pool, write or read timeout |
+| `queue_full` | 503 | `max_waiting` requests already wait for admission to this Service |
 | `start_failed` | 503 | the start this request waited on failed (body: `error.kind`, `error.exit_code`; never command output) |
-| `start_timeout` | 503 | not `ready` within `start_timeout_s` of the request's arrival |
-| `start_cooldown` | 503 | a start failed recently; `Retry-After` says when to retry |
+| `start_timeout` | 503 | the request's `start_timeout_s` admission wait expired |
+| `start_cooldown` | 503 | a start failed recently; `Retry-After` says when to retry and `error` carries the last error kind and exit code when present |
 | `state_unknown` | 503 | can't tell whether the Service is running, so Hestia won't start it |
+| `shutting_down` | 503 | lifecycle admission closed or the operation it was waiting for was cancelled during shutdown |
+| `reconfigured` | 503 | the old instance was replaced or removed before it could claim a start or observation; retry against the current registry |
+
+The management API also returns 503 `shutting_down` for a config write refused
+while the runtime is closing.
 
 A failure *after* response bytes started aborts the client connection; it is
 never turned into a clean (truncated) response.
