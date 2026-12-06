@@ -553,6 +553,80 @@ async def test_the_follow_up_waits_at_least_a_start_timeout():
     assert await lc.recheck_if_due(1, now=time.monotonic() + 31)
 
 
+async def test_a_stop_that_confirms_cold_keeps_the_follow_up():
+    # A manual stop seen through to `cold` says nothing about a handed-off
+    # launch that may still come up: the owed look stays.
+    lc, driver, health, _ = await _launch_then_fail(
+        OperationError("command_timeout", "timed out", spawned=True)
+    )
+    await bounded(lc.stop())
+    assert lc.state is S.COLD
+    health.observation = Observation.RUNNING  # the launch came up after all
+    health.ready_observation = Observation.UNKNOWN
+    assert await lc.recheck_if_due(60, now=time.monotonic() + FAR)
+    await until(lambda: lc.current_operation is None)
+    assert lc.state is S.FAILED  # up, not ready: Hestia owes its cleanup
+    driver.health = health
+    assert await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+    await until(lambda: lc.state is S.COLD)
+    assert not await lc.recheck_if_due(0, now=time.monotonic() + 2 * FAR)
+
+
+async def test_an_edit_never_moves_the_follow_up_earlier():
+    # The look waits out the start timeout the launch had, whatever a later
+    # edit sets.
+    current = make_service(start_timeout_s=30, idle_timeout_s=60)
+    health = FakeHealth()
+    driver = FakeDriver(health)
+    lc = ServiceLifecycle(lambda: current, driver, health, backoff_base_s=0.01)
+    await lc.reconcile()
+    driver.start_error = OperationError("command_timeout", "timed out", spawned=True)
+    driver.health = None
+    with pytest.raises(OperationError):
+        await bounded(lc.start())
+    assert lc.state is S.FAILED
+    current = current.model_copy(update={"start_timeout_s": 1})  # a tuning edit
+    assert not await lc.recheck_if_due(1, now=time.monotonic() + 10)
+    assert await lc.recheck_if_due(1, now=time.monotonic() + 31)
+
+
+async def test_a_plain_unknown_is_looked_at_once_per_idle_timeout():
+    # Found `unknown` at boot: no launch to wait for, so the start timeout
+    # doesn't stretch the recheck.
+    lc, _, health = make(start_timeout_s=30)
+    health.observation = Observation.UNKNOWN
+    await bounded(lc.reconcile())
+    assert lc.state is S.UNKNOWN
+    assert not await lc.recheck_if_due(5, now=time.monotonic() + 1)
+    assert await lc.recheck_if_due(5, now=time.monotonic() + 6)
+
+
+async def test_an_unknown_after_an_uncertain_launch_waits_a_start_timeout():
+    lc, driver, health = await cold(backoff=(0.01, 0.01), start_timeout_s=30)
+    driver.start_error = OperationError("command_timeout", "timed out", spawned=True)
+    health.observation = Observation.UNKNOWN
+    with pytest.raises(OperationError):
+        await bounded(lc.start())
+    assert lc.state is S.UNKNOWN
+    assert not await lc.recheck_if_due(5, now=time.monotonic() + 10)
+    assert await lc.recheck_if_due(5, now=time.monotonic() + 31)
+
+
+async def test_a_start_that_succeeds_ends_the_start_timeout_floor():
+    lc, driver, health = await cold(backoff=(0.01, 0.01), start_timeout_s=30)
+    driver.start_error = OperationError("command_timeout", "timed out", spawned=True)
+    with pytest.raises(OperationError):
+        await bounded(lc.start())
+    driver.start_error = None
+    await bounded(lc.start())
+    assert lc.state is S.READY
+    health.confirm = Observation.UNKNOWN  # an unconfirmed stop: `unknown`
+    with pytest.raises(OperationError):
+        await bounded(lc.stop())
+    assert lc.state is S.UNKNOWN
+    assert await lc.recheck_if_due(5, now=time.monotonic() + 6)
+
+
 async def test_the_follow_up_survives_a_retry_that_never_ran():
     lc, driver, health, _ = await _launch_then_fail(
         OperationError("command_timeout", "timed out", spawned=True)
@@ -1271,7 +1345,6 @@ async def test_relinquished_lifecycle_never_starts():
     # (Its reports are cut at the instance's channel: test_instance_set.)
     lc, _, _ = await ready()
     lc.relinquish()
-    assert lc.relinquished
     # Still serves while ready: in-flight and late requests finish here.
     lease = await bounded(lc.acquire())
     lease.release()

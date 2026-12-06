@@ -12,7 +12,9 @@ from hestia.api.views import ResetEvent
 from hestia.services.driver_base import OperationError
 from hestia.services.events import EVENTS_VERSION
 from hestia.services.history import ConfigChangeRecord, OperationRecord
+from hestia.services.registry import Registry
 
+from conftest import SERVICES, subscribers
 from fake_upstream import FakeUpstream
 
 
@@ -76,7 +78,7 @@ async def test_snapshot_first_tagged_with_the_bus_seq(make_client):
         assert d["operations"]["sub"] == []
         assert d["config_revision"] is None  # registry built from a dict
         await gen.aclose()
-        assert rt.events.subscriber_count == 0
+        assert subscribers(rt.events) == 0
 
 
 async def test_snapshot_caps_history_at_ten_per_service(make_client):
@@ -198,7 +200,7 @@ async def test_overflow_sends_reset_then_ends(make_client, monkeypatch):
         await anext(gen)
         for _ in range(5):  # the consumer is not reading
             rt.events.publish("service.updated", "ollama")
-        assert rt.events.subscriber_count == 0  # the bus cut it off
+        assert subscribers(rt.events) == 0  # the bus cut it off
         reset = parse(await anext(gen))
         assert reset == {
             "event": "reset",
@@ -218,7 +220,7 @@ async def test_bus_close_ends_the_stream_after_queued_events(make_client):
         assert parse(await anext(gen))["event"] == "service.removed"
         with pytest.raises(StopAsyncIteration):
             await anext(gen)
-        assert rt.events.subscriber_count == 0
+        assert subscribers(rt.events) == 0
 
 
 async def test_default_queue_limit_is_the_documented_one():
@@ -245,7 +247,7 @@ async def test_a_client_that_stops_reading_is_cut_and_unsubscribed(
             "http.response.start",
             "http.response.body",
         ]
-        assert rt.events.subscriber_count == 0
+        assert subscribers(rt.events) == 0
 
 
 async def test_a_failed_write_releases_the_subscription_at_once(make_client):
@@ -259,7 +261,7 @@ async def test_a_failed_write_releases_the_subscription_at_once(make_client):
         response = events_stream.EventStreamResponse(event_stream(rt, 60))
         with pytest.raises(OSError):
             await response.stream_response(send)
-        assert rt.events.subscriber_count == 0
+        assert subscribers(rt.events) == 0
 
 
 async def test_shutdown_ends_streams_and_later_subscriptions(make_client):
@@ -272,4 +274,32 @@ async def test_shutdown_ends_streams_and_later_subscriptions(make_client):
         late = event_stream(rt, 60)
         assert parse(await anext(late))["event"] == "snapshot"
         assert [f async for f in late] == []
-        assert rt.events.subscriber_count == 0
+        assert subscribers(rt.events) == 0
+
+
+async def test_a_queued_update_from_an_older_binding_is_not_rendered(make_client):
+    """A lifecycle `service.updated` queued before a config edit replaced or
+    rebound the instance is dropped at send time: rendered then, it would show
+    the edited service before the edit's `config.changed`. The edit publishes
+    its own (untagged) `service.updated` after `config.changed`, which renders
+    the current instance."""
+    services = {sid: dict(body) for sid, body in SERVICES["services"].items()}
+    async with make_client(FakeUpstream(), {"services": services}) as (_, app):
+        rt = app.state.runtime
+        with rt.events.subscribe() as sub:
+            # A replacement (a lifecycle field), then a rebind (a tuning field).
+            for edit in ({"upstream": "http://moved.test"}, {"health_path": "/v"}):
+                with await rt.instance("ollama").lifecycle.acquire():
+                    pass
+                queued = await asyncio.wait_for(anext(sub), 1)
+                assert queued.type == "service.updated"
+                assert events_stream.delta_frame(rt, queued) is not None
+                services["ollama"].update(edit)
+                rt.instance_set.reconfigure(
+                    Registry.from_dict({"services": services}), lambda: None
+                )
+                assert events_stream.delta_frame(rt, queued) is None
+                rt.events.publish("service.updated", "ollama")  # as an edit does
+                after = await asyncio.wait_for(anext(sub), 1)
+                upd = parse(events_stream.delta_frame(rt, after))
+                assert upd["data"]["service"]["upstream"] == "http://moved.test"

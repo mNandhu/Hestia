@@ -187,7 +187,7 @@ async def test_pending_after_the_bound_then_finishes(tmp_path):
     async with file_client(tmp_path, svc) as (c, app):
         rt = app.state.runtime
         await settle_boot(app)
-        rt.control_margin_s = 0.0
+        rt.control_bound_s = lambda *_: 0.05
         with rt.events.subscribe() as sub:
             r = await jpost(c, "/api/v1/services/cmd/start")
             assert r.status_code == 202, r.text
@@ -202,6 +202,34 @@ async def test_pending_after_the_bound_then_finishes(tmp_path):
                     break
         assert (ev.data.kind, ev.data.trigger) == ("start", "manual")
         assert m.starts == 1
+
+
+async def test_a_start_that_runs_out_answers_with_its_error_not_pending(tmp_path):
+    # Readiness runs out at the start timeout, then the follow-up look (a slow
+    # `status`) settles the start. The route's bound covers that look, so the
+    # caller gets the start's error rather than 202 (even with no margin).
+    status = ["sh", "-c", "sleep 0.3; exit 1"]
+    svc = {
+        "upstream": "http://cmd.test",
+        "driver": "command",
+        "readiness": "command",
+        "start": ["true"],
+        "stop": ["true"],
+        "status": status,
+        "stopped_exit_codes": [1],
+        "start_timeout_s": 0.1,
+        "command_timeout_s": 2,
+    }
+    async with file_client(tmp_path, services_yaml({"cmd": svc})) as (c, app):
+        rt = app.state.runtime
+        await settle_boot(app)
+        rt.control_margin_s = 0
+        r = await jpost(c, "/api/v1/services/cmd/start")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert (body["ok"], body["pending"]) == (False, False)
+        assert body["error"]["kind"] == "start_timeout"
+        assert body["service"]["state"] == "failed"
 
 
 async def test_client_going_away_never_cancels_the_operation(tmp_path):
@@ -365,7 +393,7 @@ async def test_a_pending_start_that_runs_no_operation_ends_with_action_finished(
         # Boot's look stays undecided (settle_boot waits for a decided state).
         await wait_for(lambda: lc.last_observation and lc.current_operation is None)
         assert lc.state == "unknown"
-        rt.control_margin_s = 0
+        rt.control_bound_s = lambda *_: 0.05
         hold.touch()
         with rt.events.subscribe() as sub:
             r = await jpost(c, "/api/v1/services/cmd/start")
@@ -405,7 +433,7 @@ async def test_a_pending_action_still_ends_if_its_service_is_removed_at_once(
         inst = rt.instance("cmd")
         lc = inst.lifecycle
         await wait_for(lambda: lc.last_observation and lc.current_operation is None)
-        rt.control_margin_s = 0
+        rt.control_bound_s = lambda *_: 0.05
         hold.touch()
         with rt.events.subscribe() as sub:
             r = await jpost(c, "/api/v1/services/cmd/start")

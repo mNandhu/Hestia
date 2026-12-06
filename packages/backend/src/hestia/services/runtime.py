@@ -45,9 +45,9 @@ log = logging.getLogger(__name__)
 # 202 `pending` (the stop itself keeps draining as long as it takes: a long
 # LLM stream is never cut by a non-forced stop).
 DRAIN_WAIT_S = 30.0
-# Slack on top of an operation's own timeouts: the kill grace of a timed-out
-# command, plus a second. A follow-up observation after a failed step can take
-# longer (a `status` command); past the bound the route answers `pending`.
+# Slack on top of an operation's own timeouts (which include the follow-up
+# look after a failed step): the kill grace of a timed-out command, plus a
+# second. Past the bound the route answers `pending`.
 CONTROL_MARGIN_S = KILL_GRACE_S + 1.0
 
 
@@ -70,6 +70,10 @@ class ControlResult:
 
 
 class Runtime:
+    """Tests tune the control wait bounds by assigning `drain_wait_s` and
+    `control_margin_s` (or `control_bound_s` itself) on a built runtime,
+    before the action they affect; the constructor takes no overrides."""
+
     def __init__(self, settings: Settings, registry: Registry):
         self.settings = settings
         # Actual listen port when launched by the CLI, including an ephemeral bind.
@@ -177,16 +181,21 @@ class Runtime:
     # --- control (D23, D24) ---
 
     def control_bound_s(
-        self, service: Service, action: ControlAction, force: bool = False
+        self, inst: ServiceInstance, action: ControlAction, force: bool = False
     ) -> float:
         """How long a control route waits before answering `pending`.
-        start: its start_timeout_s. stop: the drain wait (none if forced),
-        then the stop command and its confirmation. Plus `control_margin_s`."""
-        start = service.start_timeout_s
+        start: its start_timeout_s, then the one look that settles a start
+        that ran out of time. stop: the drain wait (none if forced), the stop
+        command, then its confirmation or (if the command failed) a look.
+        Plus `control_margin_s`. An action that must first observe a service
+        in `unknown` can still answer `pending`."""
+        service = inst.service
+        look = inst.health.assess_budget_s()
+        start = service.start_timeout_s + look
         stop = (
             (0.0 if force else self.drain_wait_s)
             + service.command_timeout_s
-            + service.stop_confirm_s
+            + max(service.stop_confirm_s, look)
         )
         base = {"start": start, "stop": stop, "restart": stop + start}[action]
         return base + self.control_margin_s
@@ -210,7 +219,7 @@ class Runtime:
             name=f"hestia:{service_id}:control-{action}",
         )
         done, _ = await asyncio.wait(
-            {task}, timeout=self.control_bound_s(inst.service, action, force)
+            {task}, timeout=self.control_bound_s(inst, action, force)
         )
         elapsed = time.monotonic() - t0
         if not done:

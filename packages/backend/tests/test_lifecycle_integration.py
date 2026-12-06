@@ -5,9 +5,14 @@ import asyncio
 import time
 
 import httpx
+import pytest
+
+from hestia.core.config import Settings
+from hestia.main import create_app
+from hestia.services.registry import Registry
 
 from command_service import Marker, wait_for
-from conftest import SERVICES
+from conftest import API_KEY, SERVICES
 from fake_upstream import FakeUpstream
 
 FAST = {"idle_check_interval_s": 0.02}
@@ -15,6 +20,22 @@ FAST = {"idle_check_interval_s": 0.02}
 
 def lifecycle(app, sid="cmd"):
     return app.state.runtime.instance(sid).lifecycle
+
+
+async def test_a_failed_open_still_closes_the_runtime(tmp_path, monkeypatch):
+    # The registry was checked against an environment that has since lost an
+    # `env:` name, so building `b` fails inside `Runtime.open`. The lifespan
+    # still runs the runtime's cleanup.
+    monkeypatch.delenv("GONE_TOKEN", raising=False)
+    m = Marker(tmp_path)
+    services = {"a": m.service(), "b": {**m.service(), "env": ["GONE_TOKEN"]}}
+    registry = Registry.from_dict({"services": services}, environ={"GONE_TOKEN": "x"})
+    app = create_app(Settings(home=tmp_path, api_key=API_KEY), registry, FakeUpstream())
+    rt = app.state.runtime
+    with pytest.raises(KeyError):
+        async with app.router.lifespan_context(app):
+            pass
+    assert rt.closing and rt.events.closed and rt.client is None
 
 
 async def test_cold_request_wakes_then_proxies(make_client, tmp_path):

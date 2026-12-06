@@ -41,6 +41,12 @@ class SplitTransport(httpx.AsyncBaseTransport):
         return await self.proxy.handle_async_request(request)
 
 
+def subscribers(bus) -> int:
+    """Open subscriptions on an `EventBus` (private: nothing but tests needs
+    the count)."""
+    return len(bus._subs)
+
+
 def admin_client(app, **kwargs) -> httpx.AsyncClient:
     """A plain client for the management app: no credentials added."""
     transport = httpx.ASGITransport(app=app.state.admin, client=("10.0.0.7", 5555))

@@ -8,7 +8,10 @@ one.
 The instance holds the one current `Service` definition. Its driver, health
 check and lifecycle read it (`definition()`) whenever they act, so a tuning
 edit (`rebind`) is a single assignment, and a relinquished instance keeps
-reading its own definition.
+reading its own definition. Each definition the instance takes comes with a
+fresh `binding` token: a look or a queued update compares it to tell whether
+the definition it started under is still the current one (the `Service`
+object can't tell: re-applying a registry hands back the same object).
 
 What the instance reports under its id (state changes, finished operations,
 proxied requests) goes through its one `ReportChannel`, which `relinquish`
@@ -43,7 +46,9 @@ class ReportChannel:
     relinquishes the instance: from then on a request or operation still
     finishing on the old instance reports nothing, so only the id's current
     instance speaks for it. The cut is checked when a report is delivered, so
-    a change queued before the cut and delivered after it is dropped too.
+    a change queued before the cut and delivered after it is dropped too. An
+    operation that ended before the cut is not: `relinquish` delivers its
+    record first.
 
     With no sinks (the default) it reports nothing: an instance built outside
     an instance set."""
@@ -59,10 +64,6 @@ class ReportChannel:
         self._operation = operation
         self._request = request
         self._open = True
-
-    @property
-    def open(self) -> bool:
-        return self._open
 
     def cut(self) -> None:
         self._open = False
@@ -110,6 +111,9 @@ class ServiceInstance:
     # yet finished. Taken synchronously when the route accepts the action, so
     # a config edit sees the instance as busy before its operation is claimed.
     reservations: int = 0
+    # Identifies the current definition: replaced by every `rebind`, unique
+    # to this instance. Compared by identity.
+    binding: object = field(default_factory=object)
 
     def rebind(self, service: Service) -> None:
         """Apply an edit that keeps the lifecycle key (tuning fields such as
@@ -124,11 +128,15 @@ class ServiceInstance:
                 f"{service.id!r}: lifecycle fields changed; needs a new instance"
             )
         self.service = service
+        self.binding = object()
 
     def relinquish(self) -> None:
         """A config edit replaced or removed this instance (D19). Leases
         already granted finish here, but it no longer speaks for its id (its
-        report channel is cut) and never starts the service again."""
+        report channel is cut) and never starts the service again. Records of
+        operations that already ended, still waiting for their deferred
+        delivery, go out first: they happened while it was current."""
+        self.lifecycle.flush_records()
         self.reports.cut()
         self.lifecycle.relinquish()
 
@@ -151,6 +159,9 @@ def build_instance(
         # The instance's current definition; the one built from until it exists.
         return service if inst is None else inst.service
 
+    def binding() -> object:
+        return service if inst is None else inst.binding
+
     driver: Driver
     problems: tuple[Problem, ...] = ()
     if service.driver == "command":
@@ -159,7 +170,7 @@ def build_instance(
         driver = command
     else:
         driver = NoneDriver()
-    health = ServiceHealth(definition, client, driver)
+    health = ServiceHealth(definition, client, driver, binding=binding)
     inst = ServiceInstance(
         service=service,
         driver=driver,

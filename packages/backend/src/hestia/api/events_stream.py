@@ -12,7 +12,9 @@ the heartbeat period is a setting here, and the stream must end on `reset`.
 
 A snapshot may already reflect changes whose `service.updated` events follow
 it (the view is rendered when sent): those deltas carry full state, so
-applying them again is harmless.
+applying them again is harmless. A lifecycle update queued before a config
+edit replaced or rebound its instance is not sent (`delta_frame`), so no
+view of the edited service comes before the edit's `config.changed`.
 """
 
 import asyncio
@@ -113,13 +115,18 @@ def snapshot_frame(rt: Runtime, seq: int) -> bytes:
 
 
 def delta_frame(rt: Runtime, event: Event) -> bytes | None:
-    """The wire form of a bus event, or None if there is nothing to send
-    (a `service.updated` for an instance that has since gone)."""
+    """The wire form of a bus event, or None if there is nothing to send:
+    a `service.updated` for an instance that has since gone, or one its
+    lifecycle published under a definition a config edit has since replaced
+    (the edit sends its own after `config.changed`; rendering this one now
+    would show the edited service first)."""
     v, seq = EVENTS_VERSION, event.seq
     match event.type:
         case "service.updated":
             inst = rt.instance(event.service_id or "")
             if inst is None:
+                return None
+            if event.binding is not None and event.binding is not inst.binding:
                 return None
             payload = ServiceUpdatedEvent(v=v, seq=seq, service=service_view(inst))
         case "service.removed":

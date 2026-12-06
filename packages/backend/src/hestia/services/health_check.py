@@ -286,11 +286,13 @@ class ServiceHealth:
 
     `definition()` is the instance's current Service (D19), read at every
     look. A tuning edit (e.g. a new health path) can replace it while a look
-    is in flight: every look notes the definition it started with and looks
-    again if it changed meanwhile, so a result from the old definition never
-    decides anything (the caller applies it without yielding, so no edit can
-    slip in after the check). `assess` does this for its readiness and
-    liveness looks together."""
+    is in flight: every look notes the binding it started with (`binding()`,
+    the instance's token for its current definition; by default the
+    definition object itself) and looks again if it changed meanwhile, so a
+    result from an old definition never decides anything, even if the edit
+    was undone with the very same object (the caller applies it without
+    yielding, so no edit can slip in after the check). `assess` does this for
+    its readiness and liveness looks together."""
 
     def __init__(
         self,
@@ -298,11 +300,13 @@ class ServiceHealth:
         client: httpx.AsyncClient,
         driver: Driver,
         *,
+        binding: Callable[[], object] | None = None,
         poll_interval_s: float = POLL_INTERVAL_S,
         probe_timeout_s: float = PROBE_TIMEOUT_S,
         errors: ProbeErrorLog | None = None,
     ):
         self._definition = definition
+        self._binding = binding or definition
         self._client = client
         self._driver = driver
         self._poll_interval_s = poll_interval_s
@@ -318,9 +322,9 @@ class ServiceHealth:
     ) -> ObserveResult:
         # Unbounded only under endless edits; each look bounds itself.
         while True:
-            started_with = self._service
+            started_with = self._binding()
             result = await look(timeout_s)
-            if self._service is started_with:
+            if self._binding() is started_with:
                 return result
 
     # --- liveness ---
@@ -370,21 +374,23 @@ class ServiceHealth:
             return self._service.command_timeout_s
         return self._probe_timeout_s
 
+    def assess_budget_s(self) -> float:
+        """How long one `assess` may take under the current definition: each
+        look's own bound, added up. It covers waiting for a command slot, so
+        a saturated command cap can't hold the caller (a start or stop
+        operation) for longer."""
+        sources = {self._liveness_source(), self._readiness_source()} - {None}
+        return sum(self._look_bound_s(s) for s in sources if s is not None)
+
     async def assess(self) -> Assessment:
         assumed = self._service.readiness_mode == "none"
-        # One budget for the whole look: each look's own bound, added up. It
-        # covers waiting for a command slot, so a saturated command cap can't
-        # hold the caller (a start or stop operation) for longer.
-        sources = {self._liveness_source(), self._readiness_source()} - {None}
-        deadline = time.monotonic() + sum(
-            self._look_bound_s(s) for s in sources if s is not None
-        )
+        deadline = time.monotonic() + self.assess_budget_s()
         try:
             async with _timeout_at(deadline):
                 while True:
-                    started_with = self._service
+                    started_with = self._binding()
                     result = await self._assess_once(deadline)
-                    if self._service is started_with:
+                    if self._binding() is started_with:
                         return result
         except TimeoutError:
             return Assessment(

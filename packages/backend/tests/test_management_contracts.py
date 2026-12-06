@@ -21,7 +21,7 @@ from hestia.services.registry import (
 )
 
 from command_service import Marker
-from conftest import SERVICES, admin_client
+from conftest import SERVICES, admin_client, subscribers
 from fake_upstream import FakeUpstream
 
 # --- listeners and auth ------------------------------------------------------
@@ -250,7 +250,7 @@ async def test_bus_delivers_in_order_after_subscribe():
         (2, "service.updated", "b"),
         (3, "service.removed", "c"),
     ]
-    assert bus.subscriber_count == 0
+    assert subscribers(bus) == 0
 
 
 async def test_bus_closes_a_slow_subscriber_without_a_gap():
@@ -261,7 +261,7 @@ async def test_bus_closes_a_slow_subscriber_without_a_gap():
         bus.publish("service.updated", str(i))
     assert slow.close_reason == "overflow"
     assert [e async for e in slow] == []  # ends at once, delivers nothing more
-    assert fast.close_reason is None and bus.subscriber_count == 1
+    assert fast.close_reason is None and subscribers(bus) == 1
     bus.close()
     assert [e.service_id async for e in fast] == ["0", "1", "2"]
     assert fast.close_reason == "closed"

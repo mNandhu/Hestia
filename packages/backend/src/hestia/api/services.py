@@ -2,7 +2,8 @@
 routes (start/stop/restart, D23/D24). Auth is applied by the admin app.
 
 Control routes wait for the operation's final result, bounded by its own
-timeouts (`Runtime.control_bound_s`): 200 when it finished, whether it
+timeouts, including the look that settles a step that failed or ran out of
+time (`Runtime.control_bound_s`): 200 when it finished, whether it
 succeeded (`ok`) or failed (`ok: false` plus `error`); 202 `pending` when the
 bound passed first. The operation keeps running either way, and also if the
 client goes away.

@@ -105,10 +105,12 @@ def create_app(
             timeout=None,
             cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         ) as client:
-            # Builds service instances and starts the idle monitor and boot
-            # reconciliation in the background; serving doesn't wait for them.
-            await runtime.open(client)
             try:
+                # Builds service instances and starts the idle monitor and
+                # boot reconciliation in the background; serving doesn't wait
+                # for them. Inside the `try`: if building fails, what `open`
+                # set up is still closed.
+                await runtime.open(client)
                 yield
             finally:
                 await runtime.aclose()

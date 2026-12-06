@@ -115,10 +115,13 @@ Owner: `services/lifecycle_service.py` (`acquire`); disconnect watch in
 **Idle timeout** — the **idle monitor** checks every `HESTIA_IDLE_CHECK_INTERVAL_S`
 (default 5 s). Once a managed Service has been idle for at least its timeout,
 the monitor can stop it if it is `ready` or owes a stop, with no leases, waiters
-or operation in progress. It also reassesses `unknown` Services and `failed`
-Services that owe a look, after the longer of the current idle and start
-timeouts. An owed look that still sees the Service down leaves it `failed` and
-clears the obligation. `idle_timeout_s: null` skips these background checks.
+or operation in progress. It also reassesses `unknown` Services once per idle
+timeout, and Services that owe a look (`failed`, or `cold` after a stop since)
+one idle timeout after the failed start. After a start that may still take
+effect, that look (or the first recheck of the `unknown` it left) also waits
+out the start timeout the launch had; a later edit can't shorten that. An owed
+look that still sees the Service down leaves it as it is and clears the
+obligation. `idle_timeout_s: null` skips these background checks.
 Owner: `services/lifecycle_tasks.py` (`idle_monitor`).
 
 **Boot reconciliation** — the gateway assesses each managed Service in the

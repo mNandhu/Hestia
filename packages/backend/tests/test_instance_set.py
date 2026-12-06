@@ -4,9 +4,11 @@ Instances are built over the in-memory fakes (`none`-style driver: a lease is
 granted at once)."""
 
 import asyncio
+import time
 
 import pytest
 
+from hestia.services.driver_base import Observation
 from hestia.services.events import EventBus
 from hestia.services.history import History, OperationRecord
 from hestia.services.instance_set import InstanceSet, ServiceBusyError
@@ -16,6 +18,12 @@ from hestia.services.registry import Registry, Service
 from hestia.services.service_instance import ReportChannel, ServiceInstance
 
 from fake_lifecycle import FakeDriver, FakeHealth
+
+
+def relinquished(inst: ServiceInstance) -> bool:
+    """Cut off from its id. Private state (nothing but tests reads it); what
+    it means is shown by test_only_the_current_instance_reports_for_its_id."""
+    return inst.lifecycle._relinquished and not inst.reports._open
 
 
 def registry(**services: dict) -> Registry:
@@ -35,11 +43,12 @@ class Harness:
         self.reconciled: list[str] = []
         self.commits = 0
         self.fail_build: str | None = None
+        self.fail_reconcile: str | None = None
         self.history, self.metrics, self.events = History(), Metrics(), EventBus()
         self.set = InstanceSet(
             reg,
             build=self.build,
-            reconcile=lambda inst: self.reconciled.append(inst.service.id),
+            reconcile=self.reconcile,
             history=self.history,
             metrics=self.metrics,
             events=self.events,
@@ -51,7 +60,7 @@ class Harness:
             raise RuntimeError("constructor failed")
         self.built.append(service.id)
         health = FakeHealth()
-        driver = FakeDriver(health, manages=False)
+        driver = FakeDriver(health, manages=service.driver == "command")
         # The lifecycle reads the instance's definition, as `build_instance` wires it.
         lifecycle = ServiceLifecycle(
             lambda: inst.service,
@@ -62,6 +71,11 @@ class Harness:
         )
         inst = ServiceInstance(service, driver, health, lifecycle, reports)
         return inst
+
+    def reconcile(self, inst: ServiceInstance) -> None:
+        if inst.service.id == self.fail_reconcile:
+            raise RuntimeError("could not schedule reconciliation")
+        self.reconciled.append(inst.service.id)
 
     def commit(self) -> None:
         self.commits += 1
@@ -86,7 +100,7 @@ def test_reconfigure_reports_against_the_running_services():
     assert done.changed == {"a": ("health_ok_status",), "b": ("upstream",)}
     assert done.updated == ("a", "b", "d")
     assert h.set.get("a") is a and a.service.health_ok_status == [204]
-    assert h.set.get("b") is not b and b.lifecycle.relinquished
+    assert h.set.get("b") is not b and relinquished(b)
     assert list(h.set.instances) == ["a", "b", "d"]
     assert h.set.registry is new
     assert h.reconciled == ["a", "b", "c", "b", "d"]
@@ -103,7 +117,7 @@ def test_a_busy_instance_refuses_before_commit():
         assert e.value.ids == ["a"]
     assert h.commits == 0
     assert (dict(h.set.instances), h.set.registry, h.built) == before
-    assert not a.lifecycle.relinquished
+    assert not relinquished(a)
 
 
 def test_a_failing_constructor_leaves_everything_as_it_was():
@@ -114,7 +128,7 @@ def test_a_failing_constructor_leaves_everything_as_it_was():
         h.reconfigure(registry(a={"health_ok_status": [204]}, b={}))
     assert h.commits == 0
     assert list(h.set.instances) == ["a"] and h.set.get("a") is a
-    assert a.service.health_ok_status != [204] and not a.lifecycle.relinquished
+    assert a.service.health_ok_status != [204] and not relinquished(a)
 
 
 def test_a_failing_commit_leaves_the_instances_as_they_were():
@@ -129,7 +143,7 @@ def test_a_failing_commit_leaves_the_instances_as_they_were():
     with pytest.raises(OSError):
         h.set.reconfigure(registry(a={"health_ok_status": [204]}, b={}), commit)
     assert h.set.registry is old and list(h.set.instances) == ["a", "c"]
-    assert a.service.health_ok_status != [204] and not c.lifecycle.relinquished
+    assert a.service.health_ok_status != [204] and not relinquished(c)
     assert h.reconciled == ["a", "c"]  # `b` was built but never reconciled
     assert h.history.operations("c")
 
@@ -141,7 +155,7 @@ async def test_a_removed_instance_serving_requests_is_retired_and_blocks_readd()
     # Removal is fine with requests in flight: they finish on `a`.
     done = h.reconfigure(registry())
     assert done.removed == ("a",) and h.set.get("a") is None
-    assert a.lifecycle.relinquished and not a.reports.open
+    assert relinquished(a)
     assert a in h.set.all()
     # A new `a` would see no leases and could idle-stop the target under them.
     with pytest.raises(ServiceBusyError) as e:
@@ -150,7 +164,7 @@ async def test_a_removed_instance_serving_requests_is_retired_and_blocks_readd()
     lease.release()
     h.reconfigure(registry(a={}))
     new = h.set.get("a")
-    assert new is not a and new.reports.open and not a.reports.open
+    assert new is not a and not relinquished(new) and relinquished(a)
     assert a not in h.set.all()
 
 
@@ -184,6 +198,52 @@ async def test_only_the_current_instance_reports_for_its_id():
     assert [r.started_at for r in h.history.operations("a")] == [2.0]
     counters = h.metrics.snapshot()["services"]["a"]
     assert counters["requests_total"] == 1 and counters["status_classes"]["2xx"] == 1
+
+
+COMMAND = {"driver": "command", "start": ["start-it"], "stop": ["stop-it"]}
+
+
+@pytest.mark.parametrize("removed", [False, True], ids=["replaced", "removed"])
+async def test_an_operation_that_ended_before_a_swap_keeps_its_record(removed):
+    """An idle stop finishes; its record is delivered on the next loop turn.
+    A config edit in between (replacing or removing the instance) still
+    gets it, ahead of its own bookkeeping: a replaced id keeps it in
+    history; a removed id is forgotten, record included."""
+    h = Harness(registry(a=COMMAND))
+    a = h.set.get("a")
+    a.health.observation = Observation.RUNNING
+    await a.lifecycle.reconcile()
+    assert a.lifecycle.state is LifecycleState.READY
+    with h.events.subscribe() as sub:
+        assert await a.lifecycle.stop_if_idle(0, now=time.monotonic() + 60)
+        await a.lifecycle.stop()  # joins the idle stop, back as soon as it ends
+        # The stop's record is written but not delivered yet.
+        assert not h.history.operations("a")
+        moved = {**COMMAND, "upstream": "http://moved.test"}
+        h.reconfigure(registry() if removed else registry(a=moved))
+        await asyncio.sleep(0)
+        got = [e.type for e in await drain(sub)]
+    assert "operation.finished" in got
+    if removed:
+        assert not h.history.operations("a")
+        assert "a" not in h.metrics.snapshot()["services"]
+    else:
+        [rec] = h.history.operations("a")
+        assert (rec.kind, rec.trigger, rec.outcome) == ("stop", "idle", "ok")
+
+
+def test_a_reconciliation_that_cannot_be_scheduled_skips_nothing_else():
+    """After the commit the swap must finish: one instance whose
+    reconciliation fails to schedule is logged, and the others are still
+    reconciled and removed ids forgotten."""
+    h = Harness(registry(a={}, c={}))
+    h.history.add_operation(_op("c"))
+    h.fail_reconcile = "b"
+    done = h.reconfigure(registry(a={}, b={}, d={}))
+    assert done.added == ("b", "d") and done.removed == ("c",)
+    assert list(h.set.instances) == ["a", "b", "d"]
+    assert h.reconciled == ["a", "c", "d"]
+    assert not h.history.operations("c")
 
 
 async def drain(sub) -> list:

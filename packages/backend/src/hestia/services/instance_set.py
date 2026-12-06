@@ -127,7 +127,8 @@ class InstanceSet:
         4. Swap: rebind kept instances whose other fields changed; relinquish
            replaced and removed ones (in-flight requests finish on them; they
            never start the service again), retiring those still busy; reconcile
-           the new ones; forget the history and metrics of removed ids."""
+           the new ones; forget the history and metrics of removed ids.
+           Nothing in the swap raises: the file is already renamed."""
         build, rebind, remove = self._plan(registry)
         old = self._instances
         # The running services before the swap (rebind changes them in place).
@@ -145,14 +146,16 @@ class InstanceSet:
         self._retired_busy()
         for sid, inst in old.items():
             if self._instances.get(sid) is not inst:
+                # Delivers the records of operations that just ended first,
+                # so a removed id's are forgotten below with the rest.
                 inst.relinquish()
                 if _busy(inst):
                     self._retired.append(inst)
-        for inst in built.values():
-            self._installed(inst)
         for sid in remove:
             self._history.forget(sid)
             self._metrics.forget(sid)
+        for inst in built.values():
+            self._installed(inst)
 
         updated = set(built) | {s.id for s in rebind}
         return Reconfigured(
@@ -210,16 +213,25 @@ class InstanceSet:
         """A new instance with its own report channel into history, metrics
         and events (cut by `ServiceInstance.relinquish`)."""
         sid = service.id
-        return self._build_instance(
+        inst: ServiceInstance | None = None
+
+        def changed() -> None:
+            # Tagged with the binding it describes: the stream drops it if a
+            # config edit replaces or rebinds the instance before it is sent.
+            assert inst is not None  # nothing runs before the build returns
+            self._events.publish("service.updated", sid, binding=inst.binding)
+
+        inst = self._build_instance(
             service,
             ReportChannel(
-                changed=lambda: self._events.publish("service.updated", sid),
+                changed=changed,
                 operation=self._operation_finished,
                 request=lambda status, kind, duration_s: self._metrics.record_request(
                     sid, status, kind, duration_s
                 ),
             ),
         )
+        return inst
 
     def _operation_finished(self, rec: OperationRecord) -> None:
         """Every finished start/stop goes through here: history, metrics, SSE."""
@@ -228,6 +240,13 @@ class InstanceSet:
         self._events.publish("operation.finished", rec.service_id, rec)
 
     def _installed(self, inst: ServiceInstance) -> None:
+        """Never raises: called once the instance is in the set, when the
+        rest of the swap must still happen."""
         for p in inst.problems:
             log.warning("%s: %s command: %s", inst.service.id, p.purpose, p.message)
-        self._reconcile(inst)
+        try:
+            self._reconcile(inst)
+        except Exception:
+            # Its state stays `unknown`: the idle monitor's recheck or the
+            # first request looks at it.
+            log.exception("%s: could not schedule reconciliation", inst.service.id)

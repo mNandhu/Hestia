@@ -118,32 +118,38 @@ async def test_only_allowlisted_environment_reaches_child(tmp_path, ssh_agent):
         "OTHER": "no",
     }
     expected = {**base, "SSH_AUTH_SOCK": "/tmp/test-agent"} if ssh_agent else base
-    # A failed command exposes its actual child environment in the output tail.
     driver = _driver(
         tmp_path,
         environ=environ,
         env=["APP_TOKEN"],
         ssh_agent=ssh_agent,
-        start=[
-            sys.executable,
-            "-c",
-            "import json, os; print(json.dumps(dict(os.environ))); raise SystemExit(1)",
-        ],
+        start=PRINT_ENV,
     )
-    assert driver.env == expected
-    environ["APP_TOKEN"] = "changed after construction"
-    driver.env["HESTIA_API_KEY"] = "attempt to change snapshot"
+    environ["APP_TOKEN"] = "changed after construction"  # a snapshot is taken
+    assert await child_environment(driver) == expected
+
+
+async def test_environment_fallbacks(tmp_path):
+    env = await child_environment(_driver(tmp_path, ssh_agent=True, start=PRINT_ENV))
+    assert set(env) == {"PATH", "HOME", "LANG"}
+    assert env["PATH"] == "/usr/local/bin:/usr/bin:/bin"
+    assert env["HOME"]
+    assert env["LANG"]
+
+
+# A start that prints its environment and fails: the output tail shows it.
+PRINT_ENV = [
+    sys.executable,
+    "-c",
+    "import json, os; print(json.dumps(dict(os.environ))); raise SystemExit(1)",
+]
+
+
+async def child_environment(driver: CommandDriver) -> dict[str, str]:
+    """The environment the driver's commands get (start with `PRINT_ENV`)."""
     with pytest.raises(OperationError) as caught:
         await driver.start(time.monotonic() + 10)
-    assert json.loads(caught.value.output_tail) == expected
-
-
-def test_environment_fallbacks(tmp_path):
-    driver = _driver(tmp_path, ssh_agent=True)
-    assert set(driver.env) == {"PATH", "HOME", "LANG"}
-    assert driver.env["PATH"] == "/usr/local/bin:/usr/bin:/bin"
-    assert driver.env["HOME"]
-    assert driver.env["LANG"]
+    return json.loads(caught.value.output_tail)
 
 
 def test_check_reports_missing_commands_and_uses_config_directory(

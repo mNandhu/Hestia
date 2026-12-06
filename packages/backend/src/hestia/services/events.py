@@ -68,6 +68,12 @@ class Event:
     type: EventType
     service_id: str | None = None
     data: EventData = None
+    # For a `service.updated` from an instance's own lifecycle: the binding
+    # it was published under (`ServiceInstance.binding`). It renders only
+    # while that binding is still the id's current one; a config edit since
+    # then publishes its own update after `config.changed`. None: render the
+    # current instance.
+    binding: object | None = None
 
 
 class Subscription:
@@ -129,11 +135,16 @@ class EventBus:
         return self._seq
 
     def publish(
-        self, type: EventType, service_id: str | None = None, data: EventData = None
+        self,
+        type: EventType,
+        service_id: str | None = None,
+        data: EventData = None,
+        *,
+        binding: object | None = None,
     ) -> Event:
         """Synchronous; never blocks, never raises because of a subscriber."""
         self._seq += 1
-        event = Event(self._seq, type, service_id, data)
+        event = Event(self._seq, type, service_id, data, binding)
         for sub in list(self._subs):
             sub._offer(event)
         return event
@@ -145,10 +156,6 @@ class EventBus:
         else:
             self._subs.add(sub)
         return sub
-
-    @property
-    def subscriber_count(self) -> int:
-        return len(self._subs)
 
     def close(self) -> None:
         """Shutdown: end every subscription, and any later one at once."""

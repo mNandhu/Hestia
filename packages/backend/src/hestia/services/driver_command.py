@@ -40,10 +40,6 @@ class CommandDriver:
         if service.ssh_agent and "SSH_AUTH_SOCK" in environ:
             self._env["SSH_AUTH_SOCK"] = environ["SSH_AUTH_SOCK"]
 
-    @property
-    def env(self) -> dict[str, str]:
-        return self._env.copy()
-
     async def start(self, deadline: float) -> None:
         # The start command shares the start budget (D21): past `deadline` it
         # is ended like a timed-out command, even if command_timeout_s is longer.

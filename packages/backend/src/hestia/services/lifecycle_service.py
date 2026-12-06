@@ -30,8 +30,11 @@ Readiness and liveness:
   killed by a signal, or readiness ran out) and was seen down is `failed`
   owing one more look: a handed-off launch can come up later. The idle
   monitor makes that look (`recheck_if_due`); it settles like any look.
+  That look, and the first recheck of an `unknown` left by such a start,
+  wait at least the start timeout the launch had.
 - What a `failed` service is owed (a stop, a look, nothing) survives a retry
-  that fails without a look; `ready`, `cold` or a look replace it.
+  that fails without a look; `ready`, `cold` or a look replace it. A look
+  owed also survives a stop: the service is then `cold` owing it.
 
 Concurrency rules this module keeps:
 
@@ -43,7 +46,8 @@ Concurrency rules this module keeps:
   a caller never reads the result of an older attempt.
 - An operation always leaves `starting`/`stopping` when it ends, however it ends.
 - Every start or stop produces one `OperationRecord` when it ends (ok, error or
-  cancelled), built at that moment and handed to `on_operation` deferred. The
+  cancelled), built at that moment and handed to `on_operation` deferred
+  (or sooner, by `flush_records` when the instance is relinquished). The
   trigger is whoever *claimed* the operation; callers that join keep it.
   Records are authored here only, and count operations, not calls: a call
   that runs no start or stop (a `start()` of a `ready` service, or one whose
@@ -211,17 +215,23 @@ class ServiceLifecycle:
         # acts on it. "stop": the last look saw the process up but not ready
         # (cleanup, `stop_if_idle`). "look": a start that may still take
         # effect failed and the look saw it down (`recheck_if_due`). Kept
-        # across a retry that fails without a look; replaced by `ready`,
-        # `cold` or a look.
+        # across a retry that fails without a look and across a stop (the
+        # service is then `cold` owing a look); replaced by `ready`, any
+        # other `cold` or a look.
         self._owed: Literal["stop", "look"] | None = None
         # When the state became, or was last looked at as, `unknown`, or
         # when a look became owed (`recheck_if_due`).
         self._recheck_from = time.monotonic()
+        # No look before this: a start that may still take effect has its
+        # whole start timeout (as it was when it failed) to come up.
+        self._look_not_before = 0.0
         self._failures = 0
         self._cooldown_until = 0.0
         self._closed = False
         self._relinquished = False
         self._notify_pending = False
+        # Records built but not yet handed to `on_operation` (`_record`).
+        self._unsent: list[OperationRecord] = []
 
     # --- views ---
 
@@ -490,28 +500,33 @@ class ServiceLifecycle:
         self, idle_timeout_s: float, now: float | None = None
     ) -> bool:
         """For the idle monitor: claim a fresh look at an `unknown` service,
-        or a `failed` one owing a look, once per idle timeout (and never
-        sooner than a start timeout, so a slow handed-off launch has had its
-        time). Hestia may have left it running (a launch or a stop no look
-        could settle, a launch that came up after its look) or found it so at
-        boot; if it turns out up it is then `ready` or `failed` owing a stop,
-        and cleaned up once idle, without waiting for a request. Only a look
-        leaves `unknown` (D18). Each look is bounded (`assess`). A `failed`
-        service gets one: if it is still down, nothing more is owed."""
+        or a `failed` (or since stopped, `cold`) one owing a look, once per
+        idle timeout. After a start that may still take effect, never sooner
+        than the start timeout it had, so a slow handed-off launch has had
+        its time (an edit since then can't shorten that). Hestia may have
+        left it running (a launch or a stop no look could settle, a launch
+        that came up after its look) or found it so at boot; if it turns out
+        up it is then `ready` or `failed` owing a stop, and cleaned up once
+        idle, without waiting for a request. Only a look leaves `unknown`
+        (D18). Each look is bounded (`assess`). A service owing a look gets
+        one: if it is still down, nothing more is owed."""
         if not self._managed:
             return False
         now = time.monotonic() if now is None else now
-        wait = max(idle_timeout_s, self.service.start_timeout_s)
         async with self._lock:
             if (
                 self._closed
                 or self._relinquished
                 or not (
                     self._state is LifecycleState.UNKNOWN
-                    or (self._state is LifecycleState.FAILED and self._owed == "look")
+                    or (
+                        self._state in (LifecycleState.FAILED, LifecycleState.COLD)
+                        and self._owed == "look"
+                    )
                 )
                 or self._op is not None
-                or now - self._recheck_from < wait
+                or now - self._recheck_from < idle_timeout_s
+                or now < self._look_not_before
             ):
                 return False
             self._begin("observe", self._run_observe)
@@ -551,10 +566,6 @@ class ServiceLifecycle:
         while `ready` are still served. It never starts the service again.
         (Its reports stop at the instance's channel, which is cut with it.)"""
         self._relinquished = True
-
-    @property
-    def relinquished(self) -> bool:
-        return self._relinquished
 
     async def aclose(self) -> None:
         """Shutdown: cancel the running operation, if any."""
@@ -639,7 +650,8 @@ class ServiceLifecycle:
 
     def _record(self, op: _Operation) -> None:
         # Built now, so `final_state` and the duration are this operation's;
-        # only the hook call is deferred (same reasons as `_changed`).
+        # only the hook call is deferred (same reasons as `_changed`), unless
+        # `flush_records` delivers it first.
         if self._on_operation is None:
             return
         if op.cancelled:
@@ -663,9 +675,20 @@ class ServiceLifecycle:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
+        self._unsent.append(rec)
         loop.call_soon(self._emit, rec)
 
+    def flush_records(self) -> None:
+        """Deliver now the records still waiting for their deferred hook call,
+        in order (a config edit about to cut this instance's reports: they
+        happened while it was current). Each record is delivered once."""
+        while self._unsent:
+            self._emit(self._unsent[0])
+
     def _emit(self, rec: OperationRecord) -> None:
+        if not any(r is rec for r in self._unsent):
+            return  # already delivered by `flush_records`
+        self._unsent = [r for r in self._unsent if r is not rec]
         hook = self._on_operation
         assert hook is not None
         try:
@@ -729,14 +752,17 @@ class ServiceLifecycle:
             self._back_off()
             if look is not None:
                 self._settle(look, failed_start=True)
-                if (
-                    self._state is LifecycleState.FAILED
-                    and look.observation.state is Observation.STOPPED
-                ):
+                now = time.monotonic()
+                seen_down = look.observation.state is Observation.STOPPED
+                if self._state is LifecycleState.FAILED and seen_down:
                     # Seen down, but the launch may still take effect (a
                     # handed-off start, a launcher killed after it acted).
                     self._owed = "look"
-                    self._recheck_from = time.monotonic()
+                    self._recheck_from = now
+                if self._owed == "look" or self._state is LifecycleState.UNKNOWN:
+                    # The next look waits out the start timeout the launch
+                    # had, whatever an edit sets later.
+                    self._look_not_before = now + self.service.start_timeout_s
                 return
             # No look: the command failed outright, or never ran (no slot or
             # no time before the deadline). What was known before the start
@@ -781,11 +807,18 @@ class ServiceLifecycle:
     def _enter_ready(self) -> None:
         self._failures = 0
         self._cooldown_until = 0.0
+        # Whatever a failed launch did, it is settled: a later `unknown`
+        # waits one idle timeout, not that launch's start timeout.
+        self._look_not_before = 0.0
         # The idle clock starts now, not at the last request before the start.
         self._activity.last_activity = time.monotonic()
         self._set_state(LifecycleState.READY)
 
     async def _run_stop(self, op: _Operation) -> None:
+        # A look owed to a launch that may still take effect: seeing the
+        # service down now doesn't settle it, so a stop that ends `cold`
+        # keeps it.
+        look_owed = self._owed == "look"
         while not op.force and self._activity.in_flight > 0:
             op.drain_wake.clear()
             await op.drain_wake.wait()
@@ -801,6 +834,7 @@ class ServiceLifecycle:
                 if look.observation.state is not Observation.STOPPED:
                     op.error = e
                 self._settle(look)
+                self._cold_keeps_look(look_owed)
             return
         obs = await self._health.confirm_stopped(self.service.stop_confirm_s)
         self._last_observation = obs
@@ -808,6 +842,7 @@ class ServiceLifecycle:
             if obs.state is Observation.STOPPED:
                 self._last_error = None
                 self._set_state(LifecycleState.COLD)
+                self._cold_keeps_look(look_owed)
                 return
             op.error = self._last_error = OperationError(
                 "stop_unconfirmed",
@@ -817,6 +852,13 @@ class ServiceLifecycle:
             # Not `ready` on a running observation: the next look (a request,
             # a control action or `recheck_if_due`) assesses readiness.
             self._set_state(LifecycleState.UNKNOWN)
+
+    def _cold_keeps_look(self, look_owed: bool) -> None:
+        # Under the lock, after a stop settled: `cold` drops what was owed,
+        # but not a look owed before the stop (`_recheck_from` and the start
+        # timeout floor still date from the failed start).
+        if look_owed and self._state is LifecycleState.COLD:
+            self._owed = "look"
 
     async def _run_observe(self, op: _Operation) -> None:
         generation = self._generation

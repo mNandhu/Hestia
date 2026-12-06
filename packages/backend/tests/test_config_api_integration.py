@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from hestia.services import config_store
+from hestia.services.lifecycle_service import LifecycleError
 from hestia.services.registry import FIELD_TIERS, config_revision
 
 from command_service import Marker, wait_for
@@ -396,7 +397,9 @@ async def test_lifecycle_change_on_a_busy_service_is_409_then_ok_when_idle(tmp_p
         assert r.status_code == 200, r.text
         new = rt.instance("cmd")
         assert new is not old and new.service.upstream_base == "http://moved.test"
-        assert old.lifecycle.relinquished
+        with pytest.raises(LifecycleError) as e:  # never starts it again
+            await old.lifecycle.start()
+        assert e.value.kind == "reconfigured"
         # The service was running: left as it is, and adopted by the new instance.
         assert m.up and m.stops == 0
         await wait_for(lambda: new.lifecycle.state == "ready")
@@ -452,7 +455,7 @@ async def test_removed_service_in_flight_request_finishes(tmp_path):
         with rt.events.subscribe() as sub:
             r = await jdelete(c, "/api/v1/config/services/plain", cfg["revision"])
             assert r.status_code == 200
-            assert rt.instance("plain") is None and inst.lifecycle.relinquished
+            assert rt.instance("plain") is None
 
             gate.set()
             r = await asyncio.wait_for(streaming, 5)

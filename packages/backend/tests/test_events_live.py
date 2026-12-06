@@ -17,7 +17,7 @@ import uvicorn
 from hestia.services.history import ConfigChangeRecord, OperationRecord
 
 from command_service import Marker, wait_for
-from conftest import API_KEY
+from conftest import API_KEY, subscribers
 from fake_upstream import FakeUpstream
 
 AUTH = {"Authorization": f"Bearer {API_KEY}"}
@@ -119,7 +119,7 @@ async def test_headers_and_snapshot_first(stack, tmp_path):
             svc = {s["id"]: s for s in snap["data"]["services"]}
             assert svc["cmd"]["state"] == "cold"
             assert snap["data"]["operations"] == {"cmd": []}
-            assert rt.events.subscriber_count == 1
+            assert subscribers(rt.events) == 1
 
 
 async def test_proxied_request_streams_service_updates(stack, tmp_path):
@@ -200,7 +200,7 @@ async def test_reconnect_gets_a_fresh_snapshot_even_with_last_event_id(stack, tm
             rt.instance("cmd").reports.operation(finished_op())
             seen = await nxt(it)
             assert seen["event"] == "operation.finished"
-        await wait_for(lambda: rt.events.subscriber_count == 0)
+        await wait_for(lambda: subscribers(rt.events) == 0)
 
         # While disconnected another event happens, then the client returns
         # with the Last-Event-ID the browser would send.
@@ -221,12 +221,12 @@ async def test_overflow_sends_reset_and_closes(stack, tmp_path):
         async with client, stream as r:
             it = frames(r)
             await nxt(it)
-            await wait_for(lambda: rt.events.subscriber_count == 1)
+            await wait_for(lambda: subscribers(rt.events) == 1)
             # Synchronous, so the server task can't drain between publishes:
             # the same as a consumer that stopped reading.
             for _ in range(300):
                 rt.events.publish("service.updated", "cmd")
-            assert rt.events.subscriber_count == 0
+            assert subscribers(rt.events) == 0
             reset = await nxt(it)
             assert reset["event"] == "reset"
             assert reset["data"]["reason"] == "overflow"
@@ -237,15 +237,15 @@ async def test_overflow_sends_reset_and_closes(stack, tmp_path):
 
 async def test_client_disconnect_unsubscribes(stack, tmp_path):
     async with stack(tmp_path) as (_, _, rt, base, _m):
-        assert rt.events.subscriber_count == 0
+        assert subscribers(rt.events) == 0
         client, stream = connect(base)
         async with client:
             async with stream as r:
                 it = frames(r)
                 await nxt(it)
-                assert rt.events.subscriber_count == 1
+                assert subscribers(rt.events) == 1
             # The context exit closed the connection mid-stream.
-            await wait_for(lambda: rt.events.subscriber_count == 0)
+            await wait_for(lambda: subscribers(rt.events) == 0)
 
         # Same when nothing was ever read after the snapshot and the client
         # vanishes while the server is idle (several at once).
@@ -253,10 +253,10 @@ async def test_client_disconnect_unsubscribes(stack, tmp_path):
         for cl in clients:
             req = cl.build_request("GET", "/api/v1/events")
             await cl.send(req, stream=True)
-        await wait_for(lambda: rt.events.subscriber_count == 3)
+        await wait_for(lambda: subscribers(rt.events) == 3)
         for cl in clients:
             await cl.aclose()
-        await wait_for(lambda: rt.events.subscriber_count == 0)
+        await wait_for(lambda: subscribers(rt.events) == 0)
 
 
 async def test_shutdown_ends_the_stream_cleanly(stack, tmp_path):
@@ -270,7 +270,7 @@ async def test_shutdown_ends_the_stream_cleanly(stack, tmp_path):
             assert (await nxt(it))["event"] == "operation.finished"
             with pytest.raises(StopAsyncIteration):
                 await nxt(it)
-            assert rt.events.subscriber_count == 0
+            assert subscribers(rt.events) == 0
 
 
 async def test_requires_the_api_key(stack, tmp_path):
@@ -283,7 +283,7 @@ async def test_requires_the_api_key(stack, tmp_path):
         for r in (none, wrong):
             assert r.status_code == 401
             assert r.json()["kind"] == "unauthorized"
-        assert rt.events.subscriber_count == 0
+        assert subscribers(rt.events) == 0
 
 
 async def test_openapi_documents_the_payloads(make_client):

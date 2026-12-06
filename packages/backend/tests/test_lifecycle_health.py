@@ -552,6 +552,47 @@ async def test_rebind_between_readiness_and_liveness_looks_again():
         await lc.aclose()
 
 
+async def test_an_edit_and_its_undo_during_a_look_still_look_again(
+    tmp_path, monkeypatch
+):
+    """Re-applying the definition a look started with (the same `Service`
+    object, e.g. the same registry applied again) while the look runs must
+    not pass off a result taken partly under the edit: the instance's
+    binding changed twice, so the look runs again on the current one."""
+    upstream = FakeUpstream(lambda r: httpx.Response(503))  # never ready
+    a = service(status=["status-it"], health_path="/h", command_timeout_s=10)
+    b = a.model_copy(update={"command_timeout_s": 1})
+    runner = CommandRunner(4)
+    async with httpx.AsyncClient(transport=upstream) as client:
+        inst = build_instance(a, client, runner, cwd=tmp_path)
+        entered, read = asyncio.Event(), asyncio.Event()
+        read_gate, answer_gate = asyncio.Event(), asyncio.Event()
+
+        async def status(deadline: float | None = None) -> ObserveResult:
+            # Answers by the definition it reads: up under `a`, undecided
+            # (as if timed out) under `b`.
+            entered.set()
+            await read_gate.wait()
+            seen = inst.service
+            read.set()
+            await answer_gate.wait()
+            state = RUNNING if seen.command_timeout_s == 10 else UNKNOWN
+            return ObserveResult(state, "status")
+
+        monkeypatch.setattr(inst.driver, "status", status)
+        look = asyncio.create_task(inst.health.assess())
+        await bounded(entered.wait())  # liveness, after readiness said 503
+        inst.rebind(b)
+        read_gate.set()
+        await bounded(read.wait())
+        inst.rebind(a)  # back to the very object the look started with
+        answer_gate.set()
+        result = await bounded(look)
+        assert not result.ready
+        assert result.observation.state is RUNNING  # all of it under `a`
+        runner.close()
+
+
 async def test_boot_adopts_a_running_none_service_by_tcp():
     """`readiness: none`, no status command, 404 at `/` (the default health
     path), the port open: boot adopts it as ready (assumed), without HTTP."""
