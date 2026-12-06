@@ -7,7 +7,8 @@ commands, whose values come from Hestia's own environment (D12).
 import hashlib
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Self
 from urllib.parse import urlsplit, urlunsplit
@@ -95,8 +96,31 @@ def config_revision(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()[:16]
 
 
+@dataclass(frozen=True)
+class ConfigIssue:
+    """One problem in a service definition, for the dashboard to place on a field.
+
+    `loc` is relative to the service body (`["timeouts", "read_s"]`, list indices
+    stringified); `[]` means the service as a whole. `msg` is the message alone,
+    the same text `str(RegistryError)` shows after `loc`.
+    """
+
+    loc: tuple[str, ...]
+    msg: str
+
+    def wire(self) -> dict[str, object]:
+        return {"loc": list(self.loc), "msg": self.msg}
+
+
 class RegistryError(Exception):
-    """Registry file missing or invalid. Message is safe to show to the user."""
+    """Registry file missing or invalid. Message is safe to show to the user.
+
+    `issues` is set when the problem is one service's definition; the message
+    stays the single human-readable string (the CLI and logs show it)."""
+
+    def __init__(self, message: str, issues: Sequence[ConfigIssue] = ()):
+        super().__init__(message)
+        self.issues = tuple(issues)
 
 
 class Timeouts(BaseModel):
@@ -298,20 +322,24 @@ class Registry:
         services = []
         for sid, body in raw.items():
             if not isinstance(sid, str) or not SERVICE_ID.fullmatch(sid):
-                raise RegistryError(
+                message = (
                     f"invalid service id {sid!r}: use lowercase letters, digits, '-'"
                 )
+                raise RegistryError(message, [ConfigIssue((), message)])
             if not isinstance(body, Mapping):
-                raise RegistryError(f"service {sid!r}: must be a mapping of fields")
+                raise RegistryError(
+                    f"service {sid!r}: must be a mapping of fields",
+                    [ConfigIssue((), "must be a mapping of fields")],
+                )
             try:
                 service = Service.model_validate({**body, "id": sid})
             except ValidationError as e:
-                raise RegistryError(f"service {sid!r}: {_errors(e)}") from e
+                raise RegistryError(f"service {sid!r}: {_errors(e)}", _issues(e)) from e
             unset = [n for n in service.env if n not in environ]
             if unset:
+                msg = "env names not set in Hestia's environment: " + ", ".join(unset)
                 raise RegistryError(
-                    f"service {sid!r}: env names not set in Hestia's environment: "
-                    + ", ".join(unset)
+                    f"service {sid!r}: {msg}", [ConfigIssue(("env",), msg)]
                 )
             services.append(service)
         return cls(services)
@@ -332,11 +360,21 @@ class Registry:
         return registry
 
 
+def _issues(e: ValidationError) -> list[ConfigIssue]:
+    """The validation problems as `(loc, msg)`: `loc` relative to the service
+    body with indices as strings, `msg` without Pydantic's "Value error, "."""
+    return [
+        ConfigIssue(
+            tuple(str(p) for p in err["loc"]), err["msg"].removeprefix("Value error, ")
+        )
+        for err in e.errors()
+    ]
+
+
 def _errors(e: ValidationError) -> str:
     """Compact, user-facing validation messages: `field: message; ...`."""
     parts = []
-    for err in e.errors():
-        loc = ".".join(str(p) for p in err["loc"])
-        msg = err["msg"].removeprefix("Value error, ")
-        parts.append(f"{loc}: {msg}" if loc else msg)
+    for issue in _issues(e):
+        loc = ".".join(issue.loc)
+        parts.append(f"{loc}: {issue.msg}" if loc else issue.msg)
     return "; ".join(parts)

@@ -54,7 +54,16 @@ _WRITE_RESPONSES = {
     412: {"model": ErrorBody, "description": "The file changed since you read it."},
     422: {
         "model": ErrorBody,
-        "description": "The request body or resulting config is invalid.",
+        "description": (
+            "The request body or resulting config is invalid. Kind `invalid_config`"
+            " (the resulting config) carries `errors`, one message per service"
+            " ID, and `issues`: for each service ID, `{loc, msg}` items. `loc` is"
+            ' relative to the service definition (`["timeouts", "read_s"]`, list'
+            " indices as strings, `[]` for the service as a whole). Both are `{}`"
+            " when the file or the rendered result is at fault, not one service."
+            " Kind `invalid_request` (the request body) carries `errors` as a"
+            " list of `{loc, msg}` items and no `issues`."
+        ),
     },
     428: {"model": ErrorBody, "description": "Send the current revision in If-Match."},
     503: {

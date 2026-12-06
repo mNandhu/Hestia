@@ -131,3 +131,45 @@ def test_env_names_must_be_set():
 def test_rejects_invalid_lifecycle(body, match):
     with pytest.raises(RegistryError, match=match):
         _svc(body, {"HESTIA_API_KEY": "k", "SSH_AUTH_SOCK": "s"})
+
+
+def test_registry_error_issues_are_structured_and_the_message_is_unchanged():
+    with pytest.raises(RegistryError) as e:
+        Registry.from_dict(
+            {
+                "services": {
+                    "a": {
+                        "upstream": "http://h",
+                        "timeouts": {"read_s": -1},
+                        "health_ok_status": [200, "x"],
+                    }
+                }
+            }
+        )
+    assert str(e.value).startswith("service 'a': health_ok_status.1: ")
+    by_loc = {i.loc: i.msg for i in e.value.issues}
+    assert by_loc[("timeouts", "read_s")] == "Input should be greater than 0"
+    assert ("health_ok_status", "1") in by_loc
+
+    with pytest.raises(RegistryError) as e:
+        Registry.from_dict(
+            {"services": {"a": {"upstream": "http://h", "start": ["x"]}}}
+        )
+    assert [i.loc for i in e.value.issues] == [()]  # model-level: no field
+
+    with pytest.raises(RegistryError) as e:
+        Registry.from_dict(
+            {
+                "services": {
+                    "a": {
+                        "upstream": "http://h",
+                        "driver": "command",
+                        "start": ["x"],
+                        "stop": ["y"],
+                        "env": ["NOPE_X"],
+                    }
+                }
+            },
+            environ={},
+        )
+    assert [i.loc for i in e.value.issues] == [("env",)]

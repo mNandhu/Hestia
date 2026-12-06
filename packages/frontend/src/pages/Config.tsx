@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useReducer, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useBeforeUnload, useBlocker, useNavigate, useParams } from 'react-router'
-import { ApiError, api, unwrap } from '../api/client'
+import { api, unwrap } from '../api/client'
 import { useConfigRevision, useConnection, useServices } from '../api/live'
 import { keys } from '../api/query'
 import { configSnapshot, useConfig, type ConfigSnapshot } from '../api/queries'
 import { ConfigFields } from '../components/ConfigFields'
-import { buildDefinition, configId, definitionForWrite, dropDriverEdits, fieldTier, fieldValue, serializeDefinition, serviceIssues, tierAllowed, type ConfigView, type Field, type Issues, type Values } from '../components/configModel'
+import { canRemove as removable, canRoute as routable, canSave as savable, draftReducer, emptyDraft, noIssues, prepareWrite, reject, view, withoutFieldIssue, withoutIssues, type Write } from '../components/configDraft'
+import { configId, serializeDefinition, type Field, type Issues } from '../components/configModel'
 import { plural, spriteFor, tone } from '../lib/state'
 import { Loader, Sprite } from '../pixel/sprites'
 import { useDialog } from '../ui/dialog'
@@ -15,10 +16,6 @@ import { useToast } from '../ui/toast'
 import './config.css'
 
 const servicePath = '/api/v1/config/services/{service_id}'
-const noIssues: Issues = { fields: {}, service: [] }
-
-type Draft = { base: ConfigSnapshot; id: string; edits: Values }
-type Write = { id: string; revision: string; body?: ConfigView['services'][string] }
 
 export default function Config() {
   const { id } = useParams()
@@ -51,11 +48,8 @@ function Editor({ selected, config, query, issues, setIssues }: {
   const services = useServices()
   const live = useConnection() === 'live'
   const liveRevision = useConfigRevision()
-  const [draft, setDraft] = useState<Draft | null>(null)
-  const [localErrors, setLocalErrors] = useState<Values>({})
-  const [stale, setStale] = useState(false)
+  const [state, dispatch] = useReducer(draftReducer, emptyDraft)
   const [reloading, setReloading] = useState(false)
-  const [message, setMessage] = useState('')
   const form = useRef<HTMLFormElement>(null)
   const navigatingAfterWrite = useRef(false)
   const { refetch } = query
@@ -71,21 +65,18 @@ function Editor({ selected, config, query, issues, setIssues }: {
     },
   })
 
-  const base = draft?.base ?? config
-  const id = selected ?? draft?.id ?? ''
-  const edits = draft?.edits ?? {}
-  const dirty = Boolean(draft && (draft.id !== (selected ?? '') || Object.keys(edits).length))
-  const definition = selected && Object.hasOwn(base.services, selected) ? base.services[selected] : {}
-  const missing = selected !== undefined && !Object.hasOwn(config.services, selected)
-  const canRoute = tierAllowed('routing', config.edit_level)
+  const context = { config, selected }
+  const current = view(state, context, liveRevision)
+  const { base, id, edits, definition, dirty, missing, needsReload } = current
+  const { localErrors, message } = state
+  const canRoute = routable(config)
   const pending = reloading || mutation.isPending
-  const staleDraft = dirty && (
-    base.revision !== config.revision || Boolean(liveRevision && liveRevision !== base.revision && liveRevision !== base.running_revision)
-  )
-  const needsReload = stale || staleDraft
   // The status line shows the running revision; the form's own is shown only when it differs.
   const running = liveRevision ?? base.running_revision
   const currentIssues = Object.hasOwn(issues, id) ? issues[id] : noIssues
+  const busy = { live, pending, readFailed: query.isError }
+  const canSave = savable(current, context, busy)
+  const canRemove = removable(current, context, busy)
 
   // Only API writes emit config.changed. Check for hand edits while a draft is open.
   useEffect(() => {
@@ -109,12 +100,7 @@ function Editor({ selected, config, query, issues, setIssues }: {
     }).then(discard => {
       if (discard) {
         // Their field errors described the edits just thrown away.
-        setIssues(previous => {
-          if (!Object.hasOwn(previous, id)) return previous
-          const next = { ...previous }
-          delete next[id]
-          return next
-        })
+        setIssues(previous => withoutIssues(previous, id))
         blocker.proceed()
       } else blocker.reset()
     })
@@ -124,34 +110,14 @@ function Editor({ selected, config, query, issues, setIssues }: {
     if (dirty || pending) event.preventDefault()
   })
 
-  function clearErrors(key: string) {
-    setMessage('')
-    setLocalErrors(previous => {
-      const next = { ...previous }
-      delete next[key]
-      return next
-    })
-    setIssues(previous => {
-      if (!Object.hasOwn(previous, id) || !Object.hasOwn(previous[id].fields, key)) return previous
-      const fields = { ...previous[id].fields }
-      delete fields[key]
-      return { ...previous, [id]: { ...previous[id], fields } }
-    })
-  }
-
   function change(field: Field, value: string) {
-    const next = { ...edits }
-    if (value === fieldValue(definition, field)) delete next[field.key]
-    else next[field.key] = value
-
-    if (field.key === 'driver' && value === 'none' && !Object.hasOwn(next, 'driver')) dropDriverEdits(next)
-    setDraft(Object.keys(next).length || id !== (selected ?? '') ? { base, id, edits: next } : null)
-    clearErrors(field.key)
+    dispatch({ type: 'edit', ...context, field, value })
+    setIssues(previous => withoutFieldIssue(previous, id, field.key))
   }
 
   function changeId(value: string) {
-    setDraft(value || Object.keys(edits).length ? { base, id: value, edits } : null)
-    clearErrors('id')
+    dispatch({ type: 'editId', ...context, value })
+    setIssues(previous => withoutFieldIssue(previous, id, 'id'))
   }
 
   async function discard() {
@@ -159,14 +125,8 @@ function Editor({ selected, config, query, issues, setIssues }: {
       text: 'Discard your changes? The form goes back to what is in hestia.yml.',
       buttons: [{ label: 'Discard changes', value: true, primary: true }, { label: 'Keep editing', value: false }],
     })) return
-    setDraft(null)
-    setLocalErrors({})
-    setMessage('')
-    setIssues(previous => {
-      const next = { ...previous }
-      delete next[id]
-      return next
-    })
+    dispatch({ type: 'discard' })
+    setIssues(previous => withoutIssues(previous, id))
     toast('Changes discarded')
   }
 
@@ -175,55 +135,31 @@ function Editor({ selected, config, query, issues, setIssues }: {
     const result = await refetch()
     setReloading(false)
     if (!result.isSuccess) return
-    if (draft) setDraft({ ...draft, base: result.data })
-    setStale(false)
-    setMessage('')
+    dispatch({ type: 'reload', snapshot: result.data })
   }
 
   function focusError() {
     requestAnimationFrame(() => form.current?.querySelector<HTMLElement>('[aria-invalid="true"]:enabled')?.focus())
   }
 
-  function reject(error: unknown) {
-    if (!(error instanceof ApiError)) {
-      setMessage(error instanceof Error ? error.message : 'Couldn’t update hestia.yml.')
-      return
+  function rejected(error: unknown) {
+    const rejection = reject(error, id)
+    dispatch({ type: 'rejected', rejection })
+    if (rejection.issues) {
+      const { issues: incoming } = rejection
+      setIssues(() => incoming)
     }
-    if (error.status === 412 || error.status === 428) {
-      setStale(true)
-      if (error.status === 428) setMessage('The server requires a config revision. Reload and try again.')
-      return
-    }
-    if (error.kind === 'invalid_config') {
-      const incoming = error.body.errors
-      if (incoming && typeof incoming === 'object') {
-        const parsed = Object.entries(incoming).flatMap(([sid, detail]) =>
-          typeof detail === 'string' ? [[sid, serviceIssues(sid, detail)] as const] : [],
-        )
-        setIssues(() => Object.fromEntries(parsed))
-        if (parsed.some(([sid]) => sid === id)) focusError()
-        else if (parsed.length) setMessage('Fix the service definitions marked in the picker.')
-        else setMessage(error.message)
-        return
-      }
-    }
-    if (error.kind === 'edit_locked' && Array.isArray(error.body.fields) && error.body.fields.length) {
-      setMessage(`${error.message}. Locked fields: ${error.body.fields.join(', ')}.`)
-      return
-    }
-    setMessage(error.message)
+    if (rejection.focus) focusError()
   }
 
   async function write(write: Write, destination?: string) {
-    setMessage('')
+    dispatch({ type: 'write' })
     try {
       const saved = await mutation.mutateAsync(write)
       await client.cancelQueries({ queryKey: keys.config })
       client.setQueryData(keys.config, saved)
       void client.invalidateQueries({ queryKey: keys.config })
-      setDraft(null)
-      setLocalErrors({})
-      setStale(false)
+      dispatch({ type: 'saved' })
       setIssues(() => ({}))
       toast(write.body ? 'Saved' : 'Service removed')
       if (destination) {
@@ -235,27 +171,21 @@ function Editor({ selected, config, query, issues, setIssues }: {
         }
       }
     } catch (error) {
-      reject(error)
+      rejected(error)
     }
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!canSave) return
-    // Fields locked since they were edited (the edit level went down) aren't sent.
-    const allowed = (field: Field) => tierAllowed(fieldTier(field, config.tiers), config.edit_level)
-    const { body, errors } = buildDefinition(selected ? definitionForWrite(base, selected) : {}, edits, allowed)
-    if (!selected) {
-      if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(id))
-        errors.id = 'Use 1–63 lowercase letters, digits or hyphens, starting with a letter or digit.'
-      else if (Object.hasOwn(config.services, id)) errors.id = 'This service ID already exists.'
-    }
-    setLocalErrors(errors)
-    if (Object.keys(errors).length) {
+    const prepared = prepareWrite(current, context)
+    if ('errors' in prepared) {
+      dispatch({ type: 'localErrors', errors: prepared.errors })
       focusError()
       return
     }
-    await write({ id, revision: base.revision, body }, selected ? undefined : configId(id))
+    dispatch({ type: 'localErrors', errors: {} })
+    await write(prepared.write, selected ? undefined : configId(id))
   }
 
   async function remove() {
@@ -266,9 +196,6 @@ function Editor({ selected, config, query, issues, setIssues }: {
     })) return
     await write({ id: selected, revision: base.revision }, '/config')
   }
-
-  const canSave = dirty && live && !pending && !needsReload && !query.isError && !missing && (selected ? config.edit_level !== 'off' : canRoute)
-  const canRemove = selected && live && !pending && !needsReload && !query.isError && !missing && canRoute
 
   return (
     <>

@@ -63,6 +63,7 @@ from hestia.services.history import ConfigChangeRecord
 from hestia.services.instance_set import ServiceBusyError
 from hestia.services.registry import (
     FIELD_TIERS,
+    ConfigIssue,
     EditLevel,
     EditTier,
     Registry,
@@ -79,7 +80,8 @@ ConfigErrorKind = Literal[
     "precondition_required",  # 428: no If-Match
     "stale_revision",  # 412: If-Match isn't the file's revision (`revision`)
     "edit_locked",  # 403: HESTIA_CONFIG_EDITS forbids it (`fields`, `level`)
-    "invalid_config",  # 422: the result doesn't validate (`errors`: id -> msg)
+    # 422: the result doesn't validate (`errors`: id -> msg, `issues`: id -> [{loc, msg}])
+    "invalid_config",
     "service_busy",  # 409: lifecycle change on a busy service (`services`)
     "unknown_service",  # 404
     "shutting_down",  # 503: Hestia is stopping; nothing was written
@@ -239,8 +241,22 @@ def _yaml_error(e: Exception) -> str:
     return f"the config file is not valid YAML: {problem}{where}"
 
 
-def _invalid(message: str, errors: dict[str, str] | None = None) -> ConfigEditError:
-    return ConfigEditError("invalid_config", message, errors=errors or {})
+def _invalid(
+    message: str,
+    errors: dict[str, str] | None = None,
+    issues: dict[str, list[ConfigIssue]] | None = None,
+) -> ConfigEditError:
+    """`errors` (id -> one human string) and `issues` (id -> `{loc, msg}` items)
+    describe the same per-service problems. Both are always present: empty for
+    a banner-only failure (the file or the render, not one definition)."""
+    return ConfigEditError(
+        "invalid_config",
+        message,
+        errors=errors or {},
+        issues={
+            sid: [i.wire() for i in found] for sid, found in (issues or {}).items()
+        },
+    )
 
 
 # --- checks --------------------------------------------------------------------
@@ -265,19 +281,33 @@ def check_revision(if_match: str | None, revision: str) -> None:
 def validate(services: Services, environ) -> None:
     """Each service on its own, so the 422 can say which ones are wrong."""
     errors: dict[str, str] = {}
+    issues: dict[str, list[ConfigIssue]] = {}
+
+    def refuse(sid: str, message: str, found: list[ConfigIssue]) -> None:
+        errors[sid] = message
+        issues[sid] = found
+
     for sid, body in services.items():
         if not isinstance(body, dict):
-            errors[sid] = f"service {sid!r}: must be a mapping of fields"
+            refuse(
+                sid,
+                f"service {sid!r}: must be a mapping of fields",
+                [ConfigIssue((), "must be a mapping of fields")],
+            )
             continue
         if "id" in body:
-            errors[sid] = f"service {sid!r}: `id` is the key, not a field"
+            refuse(
+                sid,
+                f"service {sid!r}: `id` is the key, not a field",
+                [ConfigIssue((), "`id` is the key, not a field")],
+            )
             continue
         try:
             Registry.from_dict({"services": {sid: body}}, environ)
         except RegistryError as e:
-            errors[sid] = str(e)
+            refuse(sid, str(e), list(e.issues) or [ConfigIssue((), str(e))])
     if errors:
-        raise _invalid("invalid service definitions", errors)
+        raise _invalid("invalid service definitions", errors, issues)
 
 
 def diff_services(old: Services, new: Services) -> ConfigDiff:

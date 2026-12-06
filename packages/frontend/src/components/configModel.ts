@@ -5,6 +5,8 @@ export type ConfigView = Schemas['ConfigView']
 export type Definition = ConfigView['services'][string]
 export type Tier = ConfigView['tiers'][string]
 export type Values = Record<string, string>
+/** Server rejections for one service: by form field key, plus messages about the service as a whole. */
+export type Issues = { fields: Values; service: string[] }
 export type Field = {
   key: string
   label: string
@@ -71,6 +73,9 @@ export const sections: { tier: Tier; title: string; description: string; fields:
 ]
 
 const fields = sections.flatMap(section => section.fields)
+
+/** True if `key` (`timeouts.read_s`) is a form field. */
+export const isFieldKey = (key: string) => fields.some(field => field.key === key)
 const sectionTier = new Map(sections.flatMap(section => section.fields.map(field => [field.key, section.tier] as const)))
 
 /** The field's edit tier: the server's per-key tier, else its section's. */
@@ -168,29 +173,6 @@ export function buildDefinition(base: Definition, edits: Values, allowed: (field
     }
   }
   return { body, errors }
-}
-
-export type Issues = { fields: Values; service: string[] }
-
-/** The API joins Pydantic locations with semicolons. Keep unrecognised locations and model errors at service level. */
-export function serviceIssues(id: string, message: string): Issues {
-  const prefix = `service '${id}': `
-  const issues: Issues = { fields: {}, service: [] }
-  if (!message.startsWith(prefix)) return { ...issues, service: [message] }
-
-  // Split at another location only. Individual validator messages can contain semicolons.
-  for (const part of message.slice(prefix.length).split(/; (?=[\w.]+: )/)) {
-    const location = /^([\w.]+): (.+)$/s.exec(part)
-    const key = location?.[1].replace(/\.\d+(?=\.|$)/g, '')
-    const field = fields.find(f => f.key === key)
-    if (field && location) {
-      const previous = issues.fields[field.key]
-      issues.fields[field.key] = previous ? previous + '; ' + location[2] : location[2]
-    } else {
-      issues.service.push(part)
-    }
-  }
-  return issues
 }
 
 class NumberLiteral {

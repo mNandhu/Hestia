@@ -44,6 +44,12 @@ New items get the next free ID; never reuse one.
   - docs-asset nits (`sourceMappingURL`, LICENSE content type, `nosniff` on `/_docs`);
   - e2e tests: a session 500 on refetch keeps the app up, no stale toast after sign-out then sign-in, Config "Remove service".
 - [ ] **H9** Architecture review: the candidates in `docs/reviews/2026-12-06-audit.md`. Folds in PR-5, PR-13, WK-1, WK-2, WK-7 and ST-9.
+  - [x] Candidate 1: `InstanceSet` (`services/instance_set.py`) owns the Service instances; one synchronous `reconfigure(registry, commit)` does the busy check, builds, renames (disk and revision checks inside `commit`, after building; 412 still before 409) and swaps. (fb051f7)
+  - [x] Candidate 2: `ServiceView` carries `start_timeout_s`, `max_waiting` and `state_age_s`; operation records are `start | stop`. Closes PR-13 and the dashboard half of WK-2 (`DEFAULTS`, `setting()`). `EVENTS_VERSION` stays 1 (fields only added). (f045aee)
+  - [x] Candidate 3 (strong half): 422 `invalid_config` adds structured `issues`; the Config draft policy is `components/configDraft.ts` with a Vitest suite; `serviceIssues` deleted. Closes WK-1. ("Move the config draft into a module and return structured 422 issues")
+  - [ ] Candidates 4–7. With 4: PR-5, WK-7. With 7: ST-9.
+  - [ ] Server-side field facts (candidate 3, speculative): the `fallback`s in `components/configModel.ts` still mirror registry defaults (rest of WK-2).
+  - [ ] Review leftovers: a failure to schedule reconciliation inside `reconfigure` skips the rest of the bookkeeping (pre-existing); `open()` isn't covered by the lifespan cleanup if building fails; `Runtime` no longer takes test overrides as constructor keywords; DELETE `/config/services/{id}` reuses the PUT 422 description; e2e for 422 field focus, picker badges on another service and clearing on switch.
 
 ## Phase 1 — Registry + streaming proxy
 

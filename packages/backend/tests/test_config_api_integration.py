@@ -237,12 +237,63 @@ async def test_invalid_config_is_422_per_service(tmp_path, monkeypatch):
         assert body["kind"] == "invalid_config"
         assert set(body["errors"]) == {"Bad", "newline\n", "typo", "noenv"}
         assert "NOT_SET_HERE" in body["errors"]["noenv"]
+        assert set(body["issues"]) == set(body["errors"])
+        assert body["issues"]["noenv"] == [
+            {
+                "loc": ["env"],
+                "msg": "env names not set in Hestia's environment: NOT_SET_HERE",
+            }
+        ]
+        assert body["issues"]["typo"] == [
+            {"loc": ["drvier"], "msg": "Extra inputs are not permitted"}
+        ]
+        assert [i["loc"] for i in body["issues"]["Bad"]] == [[]]
 
         r = await jput(
             c, "/api/v1/config/services/x", {"upstream": "nope"}, cfg["revision"]
         )
         assert r.status_code == 422 and set(r.json()["errors"]) == {"x"}
         assert file_bytes(tmp_path) == before
+
+
+async def test_invalid_config_issues_locate_nested_list_and_model_errors(tmp_path):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, _):
+        cfg = await get_config(c)
+        body = {
+            "upstream": "http://x",
+            "timeouts": {"read_s": -1},
+            "health_ok_status": [200, "x"],
+            "driver": "command",
+            "start": ["a", 1],
+            "env": ["bad name"],
+        }
+        r = await jput(c, "/api/v1/config/services/x", body, cfg["revision"])
+        assert r.status_code == 422
+        issues = r.json()["issues"]["x"]
+        locs = {tuple(i["loc"]): i["msg"] for i in issues}
+        assert ("timeouts", "read_s") in locs
+        assert ("health_ok_status", "1") in locs  # a list item: index as a string
+        assert ("start", "1") in locs
+        assert locs[("env",)].startswith("env item 0 is not a variable name")
+        assert not any("Value error" in m for m in locs.values())
+        # What humans read is the same text, location-prefixed.
+        assert "timeouts.read_s: " in r.json()["errors"]["x"]
+
+        # A model-level error has no field: loc [].
+        r = await jput(
+            c,
+            "/api/v1/config/services/y",
+            {"upstream": "http://y", "start": ["a"]},
+            cfg["revision"],
+        )
+        assert r.json()["issues"]["y"] == [
+            {"loc": [], "msg": "start only apply with a driver (driver is 'none')"}
+        ]
+
+        # A malformed request is another 422: `errors` is a list, no `issues`.
+        r = await jput(c, "/api/v1/config", {"services": "x"}, cfg["revision"])
+        assert r.status_code == 422 and r.json()["kind"] == "invalid_request"
+        assert isinstance(r.json()["errors"], list) and "issues" not in r.json()
 
 
 async def test_config_edit_cannot_write_upstream_credentials(tmp_path):

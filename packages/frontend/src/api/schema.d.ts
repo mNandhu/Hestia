@@ -864,7 +864,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The request body or resulting config is invalid. */
+            /** @description The request body or resulting config is invalid. Kind `invalid_config` (the resulting config) carries `errors`, one message per service ID, and `issues`: for each service ID, `{loc, msg}` items. `loc` is relative to the service definition (`["timeouts", "read_s"]`, list indices as strings, `[]` for the service as a whole). Both are `{}` when the file or the rendered result is at fault, not one service. Kind `invalid_request` (the request body) carries `errors` as a list of `{loc, msg}` items and no `issues`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -1025,7 +1025,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The request body or resulting config is invalid. */
+            /** @description The request body or resulting config is invalid. Kind `invalid_config` (the resulting config) carries `errors`, one message per service ID, and `issues`: for each service ID, `{loc, msg}` items. `loc` is relative to the service definition (`["timeouts", "read_s"]`, list indices as strings, `[]` for the service as a whole). Both are `{}` when the file or the rendered result is at fault, not one service. Kind `invalid_request` (the request body) carries `errors` as a list of `{loc, msg}` items and no `issues`. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -1142,7 +1142,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The request body or resulting config is invalid. */
+            /** @description The request body or resulting config is invalid. Kind `invalid_config` (the resulting config) carries `errors`, one message per service ID, and `issues`: for each service ID, `{loc, msg}` items. `loc` is relative to the service definition (`["timeouts", "read_s"]`, list indices as strings, `[]` for the service as a whole). Both are `{}` when the file or the rendered result is at fault, not one service. Kind `invalid_request` (the request body) carries `errors` as a list of `{loc, msg}` items and no `issues`. */
             422: {
                 headers: {
                     [name: string]: unknown;

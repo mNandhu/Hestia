@@ -51,11 +51,12 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
   `gate.ts` serves both `AppShell` and `/login`. It keeps the app up on a failed refetch;
   first-read errors go to `SessionError.tsx` or `SetupError.tsx` via `setupError`.
 - `pages/` — one component per route (`router.tsx`), with config styles in `config.css`.
-  `components/` — `configModel` (form data and errors), `ConfigFields`, `CopyServiceUrl`,
+  `components/` — `configModel` (form data and errors), `configDraft` (the Config page's draft policy: reducer,
+  selectors, write body, 4xx mapping; 422 `issues` → field keys), `ConfigFields`, `CopyServiceUrl`,
   `useControl` (actions, drain dialog, toasts), `useKeys` / `actionForKey`, shared pieces (`Loading`, sprites, strips).
 - `lib/` — `state.ts` (tone, `stateLabel`, `can`, groups, `dur`, `own`), `strip.ts` (6-hour strips),
   `changes.ts` (SSE state transitions), `look.ts` (reasons and counters), `clock.ts` (server time).
-  Vitest (`pnpm --dir packages/frontend test`) covers next, configModel, history, session, gate and strip.
+  Vitest (`pnpm --dir packages/frontend test`) covers next, configModel, configDraft, look, history, session, gate and strip.
 - `pixel/` — `wordmark.js`, `hestia.js` (ports of `docs/design/*.js`: keep in step), `Sprite`, `Loader`,
   `Wordmark`, `EmptyState`, `usePeek`. `ui/` — `useDialog` (pixel confirm box), `useToast`, `Icon`,
   `motion.ts` (live reduced-motion preference).

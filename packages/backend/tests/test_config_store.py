@@ -481,6 +481,14 @@ def test_validate_reports_each_bad_service():
     errors = e.value.extra["errors"]
     assert set(errors) == {"Bad_Id", "typo", "noenv", "withid"}
     assert "NOT_SET_ANYWHERE" in errors["noenv"]
+    issues = e.value.extra["issues"]
+    assert set(issues) == set(errors)
+    assert issues["noenv"][0]["loc"] == ["env"]
+    assert issues["withid"] == [{"loc": [], "msg": "`id` is the key, not a field"}]
+    assert issues["typo"] == [
+        {"loc": ["drvier"], "msg": "Extra inputs are not permitted"}
+    ]
+    assert [i["loc"] for i in issues["Bad_Id"]] == [[]]
 
 
 def test_diff_is_semantic():

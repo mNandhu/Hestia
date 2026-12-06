@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConfigSnapshot } from '../api/queries'
-import { buildDefinition, definitionForWrite, fieldValue, sections, serializeDefinition, serviceIssues, type Definition, type Field } from './configModel'
+import { buildDefinition, definitionForWrite, fieldValue, sections, serializeDefinition, type Definition, type Field } from './configModel'
 
 const field = (key: string) => {
   const f = sections.flatMap(s => s.fields).find(x => x.key === key)
@@ -126,12 +126,5 @@ describe('formatting a field', () => {
     const base: Definition = { idle_timeout_s: 120, max_waiting: 3, stopped_exit_codes: [3], timeouts: { read_s: 9 } }
     const edits = Object.fromEntries(['idle_timeout_s', 'max_waiting', 'stopped_exit_codes', 'timeouts.read_s'].map(k => [k, fieldValue(base, field(k))]))
     expect(buildDefinition({}, edits).body).toEqual(base)
-  })
-})
-
-describe('serviceIssues', () => {
-  it('splits locations and keeps semicolons inside a message', () => {
-    const issues = serviceIssues('a', "service 'a': max_waiting: must be >= 1; use 1; idle_timeout_s: bad")
-    expect(issues.fields).toEqual({ max_waiting: 'must be >= 1; use 1', idle_timeout_s: 'bad' })
   })
 })
