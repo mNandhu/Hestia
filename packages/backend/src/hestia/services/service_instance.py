@@ -2,7 +2,8 @@
 
 Everything per-service that lives for the life of a definition hangs off the
 instance, never off the service id, so a config edit can swap an instance
-(`Runtime.apply_swap`) without an old lease or operation touching the new one.
+(`InstanceSet.reconfigure`) without an old lease or operation touching the new
+one.
 """
 
 import os

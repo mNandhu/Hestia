@@ -788,6 +788,28 @@ async def test_a_hand_edit_while_a_write_prepares_is_412(tmp_path, monkeypatch, 
         assert rt.instance("plain").service.upstream_base == "http://plain.test"
 
 
+async def test_a_hand_edit_while_instances_build_is_412(tmp_path, monkeypatch):
+    """Building probes executables on disk: the revision check comes after it,
+    right before the rename, so an editor saving meanwhile isn't overwritten."""
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, app):
+        rt = app.state.runtime
+        cfg = await get_config(c)
+        hand = services_yaml({"plain": PLAIN, "external": PLAIN})
+        inner = rt.instance_set._build
+
+        def build(service):
+            (tmp_path / "hestia.yml").write_text(hand)
+            return inner(service)
+
+        monkeypatch.setattr(rt.instance_set, "_build", build)
+        body = {**PLAIN, "upstream": "http://moved.test"}  # a new instance
+        r = await jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+        assert r.status_code == 412 and r.json()["kind"] == "stale_revision"
+        assert file_bytes(tmp_path) == hand.encode() and not temp_files(tmp_path)
+        assert rt.registry.revision == cfg["revision"]
+        assert rt.instance("plain").service.upstream_base == "http://plain.test"
+
+
 async def test_a_lease_taken_while_a_write_prepares_is_409(tmp_path, monkeypatch):
     text = text_with(tmp_path)
     async with file_client(tmp_path, text) as (c, app):
@@ -806,6 +828,27 @@ async def test_a_lease_taken_while_a_write_prepares_is_409(tmp_path, monkeypatch
         assert r.status_code == 409 and r.json()["services"] == ["plain"]
         assert file_bytes(tmp_path) == text.encode() and not temp_files(tmp_path)
         assert app.state.runtime.instance("plain") is inst
+
+
+async def test_a_stale_write_to_a_busy_service_is_412(tmp_path, monkeypatch):
+    """The revision check comes before the busy check: reload first."""
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, app):
+        inst = app.state.runtime.instance("plain")
+        cfg = await get_config(c)
+        hand = services_yaml({"plain": PLAIN, "external": PLAIN})
+        body = {**PLAIN, "upstream": "http://moved.test"}  # a lifecycle field
+        with held_render(monkeypatch) as (entered, release):
+            put = asyncio.create_task(
+                jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+            )
+            await until(entered)
+            (tmp_path / "hestia.yml").write_text(hand)
+            lease = await inst.lifecycle.acquire()
+            release.set()
+            r = await put
+        lease.release()
+        assert r.status_code == 412 and r.json()["kind"] == "stale_revision"
+        assert file_bytes(tmp_path) == hand.encode()
 
 
 async def test_racing_writes_with_the_same_revision(tmp_path, monkeypatch):

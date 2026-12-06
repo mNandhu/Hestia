@@ -6,9 +6,9 @@ import asyncio
 import pytest
 
 from hestia.services.driver_base import Assessment, Observation, ObserveResult
+from hestia.services.instance_set import ServiceBusyError
 from hestia.services.lifecycle_service import LifecycleState
 from hestia.services.registry import Registry
-from hestia.services.runtime import ServiceBusyError
 
 from command_service import Marker, wait_for
 from config_app import (
@@ -309,12 +309,17 @@ async def test_a_reserved_instance_is_busy_before_its_operation_starts(tmp_path)
         moved = Registry.from_dict(
             {"services": {"cmd": {**svc, "upstream": "http://changed.test"}}}
         )
+        commits = []
         with pytest.raises(ServiceBusyError):
-            rt.plan_swap(moved)
+            rt.instance_set.reconfigure(moved, lambda: commits.append(1))
+        empty = Registry.from_dict({"services": {}})
         with pytest.raises(ServiceBusyError):
-            rt.plan_swap(Registry.from_dict({"services": {}}))
+            rt.instance_set.reconfigure(empty, lambda: commits.append(1))
+        assert commits == [] and rt.instance("cmd") is inst
         assert (await stopping).ok and inst.reservations == 0
-        rt.plan_swap(moved)  # fine once it's done
+        # Fine once it's done.
+        rt.instance_set.reconfigure(moved, lambda: commits.append(1))
+        assert commits == [1] and rt.instance("cmd") is not inst
 
 
 async def test_a_pending_action_that_ends_without_an_operation_is_recorded(

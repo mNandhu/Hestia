@@ -47,7 +47,9 @@ upstream HTTP client, command runner, service instances, background tasks), on
 
 **Service instance** — one Service's driver, health check, lifecycle and load-time
 **problems** (e.g. a missing executable). Leases, activity and operations hang off
-the instance, not the id (D19). Owner: `services/service_instance.py`.
+the instance, not the id (D19). Owner: `services/service_instance.py`. The set of
+running instances, and the one synchronous step that applies a config edit to them
+(`reconfigure`), belong to `InstanceSet` (`services/instance_set.py`).
 
 **Settings** — process settings from env (`HESTIA_*`) / `.env`. Not the
 registry. Owner: `core/config.py`.
@@ -144,7 +146,8 @@ Owner: `services/runtime.py`.
 
 **Relinquish** — retire a removed or replaced instance and leave its upstream
 as it is. Existing leases finish on the old instance, which cannot initiate a
-new wake. Owner: `services/lifecycle_service.py`, called by `Runtime.apply_swap`.
+new wake. Owner: `services/lifecycle_service.py`, called by
+`InstanceSet.reconfigure`.
 
 **Edit tier** — the permission needed to change a service field through the
 API. `HESTIA_CONFIG_EDITS` selects the highest allowed tier (`tuning`, `routing`,

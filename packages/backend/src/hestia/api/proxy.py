@@ -35,7 +35,7 @@ async def proxy(
 
     def record_request(status: int, error_kind: str | None, duration_s: float) -> None:
         # A request can outlive its instance during a config edit.
-        if rt.instance(service_id) is inst:
+        if rt.instance_set.is_current(inst):
             rt.metrics.record_request(service_id, status, error_kind, duration_s)
 
     # Lazy: admission and forwarding run when the server sends the response.

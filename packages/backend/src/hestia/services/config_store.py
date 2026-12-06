@@ -25,10 +25,11 @@ One write (`apply_edit`), all under `Runtime.config_lock`:
    the config path still resolves to the file read in step 1 (a symlink
    repointed meanwhile), that this path is still that same file (device and
    inode: not replaced since, nor turned into a symlink) and that its revision
-   is still the one read then (412), check D19 against the running instances (409 for a lifecycle change
-   on a busy one), `os.replace` the temp file over the original (keeping
-   permission bits), swap instances (`Runtime.apply_swap`), record the change
-   and publish events. The directory is fsynced afterwards, in a thread again.
+   is still the one read then (412), then `InstanceSet.reconfigure`: check D19
+   against the running instances (409 for a lifecycle change on a busy one),
+   build the new instances, `os.replace` the temp file over the original
+   (keeping permission bits) and swap. Then record the change and publish
+   events. The directory is fsynced afterwards, in a thread again.
 
 Every rejection leaves the file untouched. No secret can reach the file: `env:`
 holds variable names only (D5).
@@ -59,6 +60,7 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 from ruamel.yaml.util import load_yaml_guess_indent
 
 from hestia.services.history import ConfigChangeRecord
+from hestia.services.instance_set import ServiceBusyError
 from hestia.services.registry import (
     FIELD_TIERS,
     EditLevel,
@@ -69,7 +71,7 @@ from hestia.services.registry import (
     config_revision,
     tier_allowed,
 )
-from hestia.services.runtime import Runtime, ServiceBusyError
+from hestia.services.runtime import Runtime
 
 log = logging.getLogger(__name__)
 
@@ -876,59 +878,62 @@ def _commit(
     if rt.closing:
         # Shutdown has begun: the instances a swap would build can't run.
         raise _shutting_down()
+    # Checked here first, so a stale or repointed write answers 412 even when
+    # a service is busy, and again in `commit`, right before the rename.
     if rt.settings.config_path.resolve() != target.path or not target.still_there():
         raise _repointed(rt.settings.config_path)
     check_revision(f'"{current.revision}"', _disk_revision(target.path))
     registry = prepared.registry
+    staged = prepared.staged
+
+    def commit() -> None:
+        # Right before the rename, after the new instances are built (building
+        # probes executables on disk, which takes time an editor could save in).
+        if rt.settings.config_path.resolve() != target.path or not target.still_there():
+            raise _repointed(rt.settings.config_path)
+        check_revision(f'"{current.revision}"', _disk_revision(target.path))
+        if staged is not None:
+            staged.commit()
+
     try:
-        plan = rt.plan_swap(registry)
+        # The rename happens inside, once the busy check passed and the new
+        # instances are built: from then on the running services match the file.
+        done = rt.instance_set.reconfigure(registry, commit)
     except ServiceBusyError as e:
         raise ConfigEditError(
             "service_busy",
             f"{e}; retry when idle, or stop them first",
             services=e.ids,
         ) from e
-    # What actually changes in the running config: also picks up hand edits
-    # the file had and the running services didn't.
-    running = {sid: inst.service for sid, inst in rt.instances.items()}
-    running_revision = rt.registry.revision
-    if prepared.staged is not None:
-        prepared.staged.commit()
-    # From the rename on, the running services must match the file.
-    swap = rt.apply_swap(plan)
 
-    added = tuple(s.id for s in registry.all() if s.id not in running)
-    changed = {
-        s.id: fields
-        for s in registry.all()
-        if s.id in running and (fields := tuple(s.changed_fields(running[s.id])))
-    }
-    # A write that leaves the bytes alone still loads the file: after a hand
-    # edit that changed no service (a comment, say), only the running
-    # revision moves, and clients showing it need to hear so.
+    # `done` is measured against the running services, so it also picks up
+    # hand edits the file had and they didn't. A write that leaves the bytes
+    # alone still loads the file: after a hand edit that changed no service
+    # (a comment, say), only the running revision moves, and clients showing
+    # it need to hear so.
     if (
-        prepared.staged is not None
-        or registry.revision != running_revision
-        or added
-        or swap.removed
-        or changed
+        staged is not None
+        or registry.revision != done.revision_before
+        or done.added
+        or done.removed
+        or done.changed
     ):
         rec = ConfigChangeRecord(
             at=time.time(),
             # The transition of the running config, which `added` and
             # `changed` describe too (after a hand edit it differs from the
             # file's revision before the write).
-            revision_before=running_revision
-            if running_revision is not None
+            revision_before=done.revision_before
+            if done.revision_before is not None
             else current.revision,
             revision_after=registry.revision,
-            added=added,
-            removed=swap.removed,
-            changed=changed,
+            added=done.added,
+            removed=done.removed,
+            changed=done.changed,
         )
         rt.history.add_config_change(rec)
         rt.events.publish("config.changed", data=rec)
-        for sid in swap.removed:
+        for sid in done.removed:
             rt.events.publish("service.removed", sid)
-        for sid in swap.updated:
+        for sid in done.updated:
             rt.events.publish("service.updated", sid)

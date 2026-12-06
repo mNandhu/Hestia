@@ -4,9 +4,10 @@ No module-level singletons: tests build a fresh Runtime per app. Per-service
 state lives on `ServiceInstance`s (D19), built in the app lifespan once the
 shared upstream client exists, and torn down there too.
 
-Also here: control actions (start/stop/restart, D23/D24) with a bounded wait,
-and the instance swap that applies a config edit (D19, `plan_swap` +
-`apply_swap`; the file side is `config_store.py`).
+The instances themselves belong to `InstanceSet` (`instance_set.py`), which
+also applies a config edit to them (`reconfigure`; the file side is
+`config_store.py`). Also here: control actions (start/stop/restart, D23/D24)
+with a bounded wait.
 """
 
 import asyncio
@@ -14,7 +15,7 @@ import logging
 import os
 import time
 from collections.abc import Coroutine, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import httpx
@@ -25,6 +26,7 @@ from hestia.services.command_runner import KILL_GRACE_S, CommandRunner
 from hestia.services.driver_base import OperationError
 from hestia.services.events import EventBus
 from hestia.services.history import History, OperationRecord
+from hestia.services.instance_set import InstanceSet
 from hestia.services.lifecycle_service import LifecycleError
 from hestia.services.lifecycle_tasks import idle_monitor, reconcile_at_boot
 from hestia.services.metrics import Metrics
@@ -51,18 +53,6 @@ class UnknownServiceError(LookupError):
         self.service_id = service_id
 
 
-class ServiceBusyError(Exception):
-    """A config edit would replace or remove services that are in use (D19):
-    lifecycle fields changed while it holds leases, waiters, an operation or a
-    pending control action; removed while an operation or control action
-    runs; or re-added while its removed instance still serves requests.
-    Nothing was changed."""
-
-    def __init__(self, ids: list[str]):
-        super().__init__("services in use: " + ", ".join(ids))
-        self.ids = ids
-
-
 @dataclass(frozen=True)
 class ControlResult:
     ok: bool
@@ -74,66 +64,46 @@ class ControlResult:
     instance: ServiceInstance  # the service's instance after the action
 
 
-@dataclass(frozen=True)
-class SwapPlan:
-    """What applying `registry` does to the running instances. Valid only until
-    the next await: `plan_swap` and `apply_swap` run in one synchronous step."""
-
-    registry: Registry
-    build: tuple[Service, ...]  # new ids, or a changed lifecycle key
-    rebind: tuple[Service, ...]  # same key, other fields changed
-    remove: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class SwapResult:
-    updated: tuple[str, ...]  # built or rebound, in registry order
-    removed: tuple[str, ...]
-
-
-def _busy(inst: ServiceInstance) -> bool:
-    lc = inst.lifecycle
-    return bool(
-        lc.in_flight
-        or lc.waiting
-        or lc.current_operation is not None
-        or inst.reservations
-    )
-
-
-def _operating(inst: ServiceInstance) -> bool:
-    """An operation runs or a control action is pending: the instance may run
-    a command against its target, so it can't be removed."""
-    return inst.lifecycle.current_operation is not None or bool(inst.reservations)
-
-
-@dataclass
 class Runtime:
-    settings: Settings
-    registry: Registry
-    # Actual listen port when launched by the CLI, including an ephemeral bind.
-    proxy_port: int | None = field(default=None, init=False)
-    # Set in the app lifespan (`open`); None / empty outside it.
-    client: httpx.AsyncClient | None = None
-    runner: CommandRunner | None = None
-    instances: dict[str, ServiceInstance] = field(default_factory=dict)
-    events: EventBus = field(default_factory=EventBus)
-    history: History = field(default_factory=History)
-    metrics: Metrics = field(default_factory=Metrics)
-    # Serializes config writes (read file → check revision → write → swap).
-    config_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    # Set first thing in `aclose`: from then on no config write commits (the
-    # instances it would swap in can't be built any more).
-    closing: bool = field(default=False, init=False)
-    _closed: bool = field(default=False, init=False, repr=False)
-    # Control-route wait bounds (see DRAIN_WAIT_S, CONTROL_MARGIN_S).
-    drain_wait_s: float = DRAIN_WAIT_S
-    control_margin_s: float = CONTROL_MARGIN_S
-    _environ: Mapping[str, str] = field(default_factory=lambda: os.environ)
-    _tasks: set[asyncio.Task] = field(default_factory=set)
-    # Relinquished instances that were still busy (requests in flight, an
-    # operation): they own their target until done, and are shut down too.
-    _retired: list[ServiceInstance] = field(default_factory=list)
+    def __init__(self, settings: Settings, registry: Registry):
+        self.settings = settings
+        # Actual listen port when launched by the CLI, including an ephemeral bind.
+        self.proxy_port: int | None = None
+        # Set in the app lifespan (`open`); None outside it.
+        self.client: httpx.AsyncClient | None = None
+        self.runner: CommandRunner | None = None
+        self.events = EventBus()
+        self.history = History()
+        self.metrics = Metrics()
+        # The running instances and the registry they were built from; empty
+        # until `open`.
+        self.instance_set = InstanceSet(
+            registry,
+            build=self.build,
+            reconcile=self._reconcile,
+            history=self.history,
+            metrics=self.metrics,
+        )
+        # Serializes config writes (read file → check revision → write → swap).
+        self.config_lock = asyncio.Lock()
+        # Set first thing in `aclose`: from then on no config write commits (the
+        # instances it would swap in can't be built any more).
+        self.closing = False
+        self._closed = False
+        # Control-route wait bounds (see DRAIN_WAIT_S, CONTROL_MARGIN_S).
+        self.drain_wait_s = DRAIN_WAIT_S
+        self.control_margin_s = CONTROL_MARGIN_S
+        self._environ: Mapping[str, str] = os.environ
+        self._tasks: set[asyncio.Task] = set()
+
+    @property
+    def registry(self) -> Registry:
+        return self.instance_set.registry
+
+    @property
+    def instances(self) -> dict[str, ServiceInstance]:
+        """The current instances by id (see `InstanceSet.instances`)."""
+        return self.instance_set.instances
 
     @property
     def environ(self) -> Mapping[str, str]:
@@ -141,7 +111,7 @@ class Runtime:
         return self._environ
 
     def instance(self, service_id: str) -> ServiceInstance | None:
-        return self.instances.get(service_id)
+        return self.instance_set.get(service_id)
 
     def _spawn(self, coro: Coroutine[Any, Any, Any], name: str) -> asyncio.Task:
         """A background task owned by the runtime: cancelled at `aclose`."""
@@ -162,9 +132,10 @@ class Runtime:
             log.error("%s failed", task.get_name(), exc_info=exc)
 
     def build(self, service: Service) -> ServiceInstance:
-        """A new instance wired to this runtime (events). Only valid after `open`."""
+        """A new instance wired to this runtime (events). Only valid after
+        `open`. Nothing runs until the instance set reconciles it."""
         assert self.client is not None and self.runner is not None
-        inst = build_instance(
+        return build_instance(
             service,
             self.client,
             self.runner,
@@ -173,18 +144,15 @@ class Runtime:
             on_change=self._instance_changed,
             on_operation=self._instance_operation,
         )
-        for p in inst.problems:
-            log.warning("%s: %s command: %s", service.id, p.purpose, p.message)
-        return inst
 
     def _instance_changed(self, inst: ServiceInstance) -> None:
         # A relinquished instance (removed or replaced by a config edit) may
         # still finish an operation; it must not speak for the id any more.
-        if self.instances.get(inst.service.id) is inst:
+        if self.instance_set.is_current(inst):
             self.events.publish("service.updated", inst.service.id)
 
     def _instance_operation(self, inst: ServiceInstance, rec: OperationRecord) -> None:
-        if self.instances.get(inst.service.id) is inst:
+        if self.instance_set.is_current(inst):
             self.record_operation(rec)
 
     def record_operation(self, rec: OperationRecord) -> None:
@@ -198,15 +166,15 @@ class Runtime:
         in the background: a hung `status` (ssh) must not delay serving."""
         self.client = client
         self.runner = CommandRunner(self.settings.max_commands)
-        self.instances = {s.id: self.build(s) for s in self.registry.all()}
+        # First: a definition that fails to build leaves no task running.
+        self.instance_set.load()
+        # Reads the live map on every pass: config edits replace it.
         self._spawn(
             idle_monitor(
                 lambda: self.instances.values(), self.settings.idle_check_interval_s
             ),
             name="hestia:idle-monitor",
         )
-        for inst in self.instances.values():
-            self._reconcile(inst)
 
     def _reconcile(self, inst: ServiceInstance) -> None:
         # `none` services are never reconciled: Hestia doesn't track their
@@ -292,7 +260,7 @@ class Runtime:
         except LifecycleError as e:
             # No operation record says how it ended (e.g. `state_unknown`
             # after the route already answered 202): publish one.
-            if e.kind != "closed" and self.instances.get(inst.service.id) is inst:
+            if e.kind != "closed" and self.instance_set.is_current(inst):
                 self.record_operation(
                     OperationRecord(
                         service_id=inst.service.id,
@@ -311,76 +279,6 @@ class Runtime:
             inst.reservations -= 1
         return inst
 
-    # --- config swap (D19) ---
-
-    def plan_swap(self, registry: Registry) -> SwapPlan:
-        """Decide what applying `registry` does to each running instance.
-        Raises ServiceBusyError if a lifecycle key changes on a busy instance."""
-        build: list[Service] = []
-        rebind: list[Service] = []
-        busy: list[str] = []
-        for s in registry.all():
-            inst = self.instances.get(s.id)
-            if inst is None:
-                build.append(s)
-            elif s.lifecycle_key() != inst.service.lifecycle_key():
-                if _busy(inst):
-                    busy.append(s.id)
-                else:
-                    build.append(s)
-            elif s.changed_fields(inst.service):
-                rebind.append(s)
-        remove = tuple(sid for sid in self.instances if registry.get(sid) is None)
-        # Removal leaves in-flight requests to finish on the old instance, but
-        # an operation or control action would keep acting on the target.
-        busy += [sid for sid in remove if _operating(self.instances[sid])]
-        # A removed instance still serving requests owns its target until they
-        # finish: a new instance with the same id would see no leases and could
-        # idle-stop it under them.
-        busy += [
-            s.id
-            for s in build
-            if s.id not in self.instances
-            and any(r.service.id == s.id for r in self._retired_busy())
-        ]
-        if busy:
-            raise ServiceBusyError(busy)
-        return SwapPlan(registry, tuple(build), tuple(rebind), remove)
-
-    def _retired_busy(self) -> list[ServiceInstance]:
-        self._retired = [i for i in self._retired if _busy(i)]
-        return self._retired
-
-    def apply_swap(self, plan: SwapPlan) -> SwapResult:
-        """Synchronous, right after `plan_swap` (no await between them, so no
-        request takes a lease in between). Replaced and removed instances are
-        relinquished: left as they are, their in-flight requests finish on
-        them, and they never start the service again."""
-        built = {s.id: self.build(s) for s in plan.build}
-        for s in plan.rebind:
-            self.instances[s.id].rebind(s)
-        old = self.instances
-        self.instances = {
-            s.id: built.get(s.id) or old[s.id] for s in plan.registry.all()
-        }
-        self.registry = plan.registry
-        self._retired_busy()
-        for sid, inst in old.items():
-            if self.instances.get(sid) is not inst:
-                inst.lifecycle.relinquish()
-                if _busy(inst):
-                    self._retired.append(inst)
-        for inst in built.values():
-            self._reconcile(inst)
-        for sid in plan.remove:
-            self.history.forget(sid)
-            self.metrics.forget(sid)
-        changed = set(built) | {s.id for s in plan.rebind}
-        return SwapResult(
-            updated=tuple(s.id for s in plan.registry.all() if s.id in changed),
-            removed=plan.remove,
-        )
-
     async def aclose(self) -> None:
         """Stop background tasks, cancel lifecycle operations, release pipes.
         The client itself is closed by the lifespan's `async with`.
@@ -398,7 +296,7 @@ class Runtime:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         # Concurrently: each may wait on a command's process group being killed.
-        instances = [*self.instances.values(), *self._retired]
+        instances = self.instance_set.all()
         results = await asyncio.gather(
             *(i.lifecycle.aclose() for i in instances),
             return_exceptions=True,
