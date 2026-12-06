@@ -7,9 +7,10 @@
 @import "@fontsource/ibm-plex-mono/500.css";
 @import "./styles/ui.css" layer(components);
 
-/* Tokens from docs/design/README.md. Colour only ever means state, so Tailwind's
-   palette is dropped: only these exist. Night is a toggle, not the OS setting. */
-@custom-variant night (&:where([data-theme=night], [data-theme=night] *));
+/* Tokens from docs/design/README.md. Colour only ever means state, so Tailwind's palette is dropped: the
+   components are plain CSS on these variables (styles/ui.css), and Tailwind contributes its reset and the odd
+   utility (`sr-only`). The theme is `data-theme="night"` on <html>, set from the stored choice or the OS
+   (shell/theme.ts), so the variables below are all a component needs. */
 
 :root {
   --bg: #f4f5f7;
@@ -74,26 +75,6 @@
 }
 
 @theme inline {
-  --color-bg: var(--bg);
-  --color-surface: var(--surface);
-  --color-sunk: var(--sunk);
-  --color-ink: var(--ink);
-  --color-ink-2: var(--ink-2);
-  --color-ink-3: var(--ink-3);
-  --color-line: var(--line);
-  --color-line-2: var(--line-2);
-  --color-awake: var(--awake);
-  --color-change: var(--change);
-  --color-fail: var(--fail);
-  --color-sleep: var(--sleep);
-  --color-awake-t: var(--awake-t);
-  --color-change-t: var(--change-t);
-  --color-fail-t: var(--fail-t);
-  --color-cell: var(--cell);
-  --color-field: var(--field);
-  --color-wm-ink: var(--wm-ink);
-  --color-wm-shadow: var(--wm-shadow);
-  --color-on-ink: var(--on-ink);
   --font-sans: var(--font);
   --font-mono: var(--mono);
 }

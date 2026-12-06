@@ -1,4 +1,11 @@
 import { useEffect, useRef } from 'react'
+import type { Action } from '../lib/state'
+
+const ACTION_KEYS = { s: 'start', x: 'stop', r: 'restart' } as const
+
+/** The action a page key stands for: s start, x stop, r restart. */
+export const actionForKey = (key: string): Action | undefined =>
+  Object.hasOwn(ACTION_KEYS, key) ? ACTION_KEYS[key as keyof typeof ACTION_KEYS] : undefined
 
 /** Page keys (selection, s / x / r, Esc): ignored while typing, with a modifier held, or while a dialog is
  * open (its own Enter would bubble here). `handle` returns false for keys it doesn't take; a taken key

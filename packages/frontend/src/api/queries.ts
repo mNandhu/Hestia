@@ -16,6 +16,21 @@ export const configQuery = queryOptions({
 })
 export const useConfig = () => useQuery(configQuery)
 
+/** `GET .../health`: one probe of a service's health path (or a TCP connect). Only ever run on demand
+ * (`refetch`), never retried, and gone once nothing shows it: a result is a moment's answer. The GET carries the
+ * query's abort signal, so leaving the page cancels a slow probe (a fetching query isn't collected, and
+ * reopening the page would otherwise inherit it). `networkMode: 'always'`: offline, the click fails at once
+ * instead of being queued to run on reconnect while the button looks idle. */
+export const healthQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.health(id),
+    queryFn: ({ signal }) => unwrap(api.GET('/api/v1/services/{service_id}/health', { params: { path: { service_id: id } }, signal })),
+    enabled: false,
+    retry: false,
+    gcTime: 0,
+    networkMode: 'always',
+  })
+
 /** `GET /api/v1/metrics`: uptime and per-service counters (requests, wakes, stops). */
 export const metricsQuery = queryOptions({
   queryKey: keys.metrics,

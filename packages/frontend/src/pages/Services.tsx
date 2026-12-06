@@ -8,13 +8,12 @@ import { useNow, useServices, type LiveService } from '../api/live'
 import { useConfig } from '../api/queries'
 import { ACTIONS, ActionIcon, title, useControl } from '../components/control'
 import { CopyServiceUrl } from '../components/CopyServiceUrl'
-import { useKeys } from '../components/keys'
-import { Idle, StateSprite, Strip, useServerStart } from '../components/pieces'
+import { actionForKey, useKeys } from '../components/keys'
+import { Idle, Loading, StateSprite, Strip, useServerStart } from '../components/pieces'
 import { stateSince } from '../lib/changes'
 import { reason, setting } from '../lib/look'
 import { groups, managed, own, stateLabel, tone, type Group } from '../lib/state'
 import { EmptyState } from '../pixel/Peek'
-import { Loader } from '../pixel/sprites'
 import { useSearch } from '../shell/search'
 
 const FILTERS: [Group, string][] = [['all', 'All'], ['awake', 'Awake'], ['changing', 'Changing'], ['asleep', 'Asleep'], ['issues', 'Issues']]
@@ -54,20 +53,20 @@ export default function Services() {
       requestAnimationFrame(() => document.querySelector('tbody tr.sel')?.scrollIntoView({ block: 'nearest' }))
     }
     const s = list[i]
-    const acts = { s: 'start', x: 'stop', r: 'restart' } as const
+    const action = actionForKey(e.key)
     if (e.key === 'ArrowDown' || e.key === 'j') move(1)
     else if (e.key === 'ArrowUp' || e.key === 'k') move(-1)
     else if (e.key === 'Enter' && s) navigate(`/services/${encodeURIComponent(s.id)}`)
-    else if (e.key in acts && s) void control.run(s, acts[e.key as keyof typeof acts])
+    else if (action && s) void control.run(s, action)
     else return false
   })
 
-  if (!services) return <div className="panel empty"><Loader cell={5} /></div>
+  if (!services) return <Loading />
   if (!all.length)
     return (
       <EmptyState>
         <h2>No services yet</h2>
-        <p>Add one here, or list it under <span className="mono">services:</span> in hestia.yml. Hestia picks up the file when it changes.</p>
+        <p>Add one here, or list it under <span className="mono">services:</span> in hestia.yml and restart Hestia.</p>
         <Link className="btn ink notch" to="/config">Add service</Link>
       </EmptyState>
     )

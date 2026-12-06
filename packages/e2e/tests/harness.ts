@@ -48,6 +48,16 @@ function serveCommand(): [string, string[]] {
   return [hestiaBin, ['serve']]
 }
 
+class LaunchError extends Error {
+  readonly bindConflict: boolean
+
+  constructor(cause: unknown, log: string) {
+    super(`Could not start Hestia: ${String(cause)}\n${log}`, { cause })
+    this.bindConflict = (cause as NodeJS.ErrnoException | undefined)?.code === 'EADDRINUSE' ||
+      /uvicorn\.error: \[errno \d+\] error while attempting to bind on address [^\n]+: (?:\[errno \d+\] )?address already in use$/im.test(log)
+  }
+}
+
 async function launch(home: string, apiKey: string, proxyPort: string, adminPort: string) {
   const env = Object.fromEntries(passEnv.flatMap(name => (process.env[name] === undefined ? [] : [[name, process.env[name]]])))
   const [command, args] = serveCommand()
@@ -104,7 +114,7 @@ async function launch(home: string, apiKey: string, proxyPort: string, adminPort
     return { proxyUrl, adminUrl, stop, log: () => log }
   } catch (error) {
     await stop()
-    throw new Error(`Could not start Hestia.\n${log}`, { cause: error })
+    throw new LaunchError(error, log)
   } finally {
     clearTimeout(timeout)
   }
@@ -173,9 +183,19 @@ ${commandService(join(home, 'broken.up'), 'exit 1')}
       stop: () => current.stop(),
       restart: async () => {
         // Same ports, so the page reconnects; once more if another socket took one meanwhile.
-        const again = () => launch(home, apiKey, new URL(proxyUrl).port, new URL(adminUrl).port)
-        const next = await again().catch(again)
+        const launchOnSamePorts = () => launch(home, apiKey, new URL(proxyUrl).port, new URL(adminUrl).port)
+        let firstFailure: LaunchError | undefined
+        const next = await launchOnSamePorts().catch(async first => {
+          if (!(first instanceof LaunchError) || !first.bindConflict) throw first
+          firstFailure = first
+          try {
+            return await launchOnSamePorts()
+          } catch (second) {
+            throw new AggregateError([first, second], `Hestia restart failed twice.\n${first.message}\n${String(second)}`)
+          }
+        })
         logs.push(current.log())
+        if (firstFailure) logs.push(firstFailure.message)
         current = server = next
       },
       log: () => [...logs, current.log()].join('\n'),

@@ -3,10 +3,9 @@
 import { useMemo } from 'react'
 import { useHistories } from '../api/history'
 import { useNow, useServices } from '../api/live'
-import { Axis, Event, StateSprite, Strip, useServerStart } from '../components/pieces'
-import { managed, own } from '../lib/state'
+import { Axis, Event, Loading, StateSprite, Strip, useServerStart } from '../components/pieces'
+import { managed, own, plural } from '../lib/state'
 import { EmptyState } from '../pixel/Peek'
-import { Loader } from '../pixel/sprites'
 
 export default function Activity() {
   const services = useServices()
@@ -18,9 +17,9 @@ export default function Activity() {
   // Re-sorted only when a history changes, not on every tick.
   const ops = useMemo(() => Object.values(histories).flatMap(h => h.ops).sort((a, b) => b.started_at - a.started_at), [histories])
 
-  if (!services) return <div className="panel empty"><Loader cell={5} /></div>
+  if (!services) return <Loading />
   const loading = all.some(h => !h.loaded)
-  if (!ops.length && loading) return <div className="panel empty"><Loader cell={5} /></div>
+  if (!ops.length && loading) return <Loading />
   if (!ops.length && all.some(h => h.failed))
     return (
       <div className="panel empty">
@@ -58,7 +57,7 @@ export default function Activity() {
         <Axis />
       </section>
       <section className="panel" style={{ marginTop: 12 }}>
-        <div className="ch"><h2>Starts and stops</h2><span>{ops.length} event{ops.length === 1 ? '' : 's'}</span></div>
+        <div className="ch"><h2>Starts and stops</h2><span>{plural(ops.length, 'event')}</span></div>
         <ul className="events">
           {ops.map(o => <Event key={`${o.service_id}:${o.kind}:${o.started_at}`} o={o} who={o.service_id} now={now} />)}
         </ul>

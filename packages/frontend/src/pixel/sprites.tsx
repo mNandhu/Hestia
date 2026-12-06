@@ -1,5 +1,5 @@
 // State sprites on a 7×7 grid (same grid as the wordmark): sun = awake (rays flicker while requests are in
-// flight), moon = asleep, x = failed, q = unknown, plug = always on, dot = the live indicator. Always shown
+// flight), moon = asleep, x = failed, q = unknown, plug = not managed, dot = the live indicator. Always shown
 // next to a text label, so they're aria-hidden. The pixel loader: 3×3 cells lighting in turn.
 import type { CSSProperties } from 'react'
 

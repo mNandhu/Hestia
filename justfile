@@ -7,23 +7,74 @@ default:
     @just --list
 
 # Gateway (restarted on Python changes) + dashboard dev server (Vite); Ctrl-C stops both
-dev:
-    #!/usr/bin/env bash
-    set -euo pipefail -m  # -m: jobs get their own process groups, out of reach of the terminal's Ctrl-C
-    uv sync --project {{backend}} --quiet
-    bin={{backend}}/.venv/bin
-    # watchfiles keeps waiting for a code change when the gateway exits: catch a missing key before starting.
-    $bin/python -c 'import sys; from hestia.core.config import Settings; e = Settings().api_key_error(); e and sys.exit(f"hestia: {e}")'
-    # One signal each: the gateway gets it from watchfiles only (twice forces it), Vite's group directly.
-    $bin/watchfiles --filter python "$bin/hestia serve" {{backend}}/src & api=$!
-    pnpm --dir {{frontend}} dev & web=$!
-    # If watchfiles is already gone, its gateway is still in its group: stop that.
-    trap 'status=$?; kill -INT $api 2>/dev/null || kill -- -$api 2>/dev/null || true; kill -- -$web 2>/dev/null || true; wait || true; exit $status' EXIT
-    wait -n
+dev: (_dev "web")
 
 # Gateway only: proxy on :8080 + management on :8081, restarted on code changes (reads ./hestia.yml)
-dev-api:
-    uv run --project {{backend}} watchfiles --filter python "hestia serve" {{backend}}/src
+dev-api: (_dev "api")
+
+_dev-preflight:
+    uv sync --project {{backend}} --quiet
+    {{backend}}/.venv/bin/python -c 'import sys; from hestia.core.config import Settings; e = Settings().api_key_error(); e and sys.exit(f"hestia: {e}")'
+    {{backend}}/.venv/bin/hestia check
+
+_dev mode: _dev-preflight
+    #!/usr/bin/env bash
+    set -euo pipefail -m  # -m: jobs get their own process groups, out of reach of the terminal's Ctrl-C
+    bin={{backend}}/.venv/bin
+    cleanup() {
+        local status=$?
+        if [[ -n ${api:-} ]]; then kill -INT "$api" 2>/dev/null || true; fi
+        if [[ -n ${web:-} ]]; then kill -- "-$web" 2>/dev/null || true; fi
+        wait || true
+        exit "$status"
+    }
+    trap cleanup EXIT
+    "$bin/python" - "$bin/hestia" {{backend}}/src <<'PY' &
+    import signal
+    import subprocess
+    import sys
+
+    from watchfiles import PythonFilter, watch
+
+    def start():
+        return subprocess.Popen([sys.argv[1], "serve"], start_new_session=True)
+
+    def stop(process):
+        if process.poll() is None:
+            process.send_signal(signal.SIGINT)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    gateway = start()
+    initial = True
+    try:
+        for changes in watch(
+            sys.argv[2], watch_filter=PythonFilter(), rust_timeout=250, yield_on_timeout=True
+        ):
+            status = gateway.poll()
+            # After a source-triggered reload, leave the watcher up so a subsequent edit can recover.
+            if initial and status is not None:
+                sys.exit(status if status > 0 else 1)
+            if changes:
+                stop(gateway)
+                gateway = start()
+                initial = False
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop(gateway)
+    PY
+    api=$!
+    if [[ {{mode}} == web ]]; then
+        pnpm --dir {{frontend}} dev & web=$!
+        wait -n
+    else
+        wait "$api"
+    fi
 
 # Dashboard dev server (Vite) only; proxies /api to the management port (HESTIA_ADMIN_PORT in .env)
 web:
@@ -67,8 +118,3 @@ fmt:
 openapi:
     uv run --project {{backend}} hestia openapi --output {{backend}}/openapi.json
     pnpm --dir {{frontend}} gen
-
-# Check that the committed schema and dashboard types are current
-openapi-check:
-    uv run --project {{backend}} hestia openapi --check --output {{backend}}/openapi.json
-    pnpm --dir {{frontend}} gen:check

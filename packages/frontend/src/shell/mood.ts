@@ -2,6 +2,7 @@
 // behind it (all of them are on the page anyway). Spec: docs/design/README.md, "Hestia".
 import { idleNow, type Connection, type LiveService } from '../api/live'
 import type { Mood } from '../pixel/hestia'
+import { errorLine } from '../lib/look'
 import { dur, groups, managed, plural } from '../lib/state'
 
 export function moodOf(services: LiveService[], conn: Connection): Mood {
@@ -27,7 +28,7 @@ export function herSays(services: LiveService[], conn: Connection, now: number):
     case 'alarmed':
       return few(services.filter(groups.issues), s =>
         s.state === 'failed'
-          ? ['', s.id, ` won't start${s.last_error ? `: ${s.last_error.kind}${s.last_error.exit_code != null ? `, exit ${s.last_error.exit_code}` : ''}` : ''}.`]
+          ? ['', s.id, ` won't start${s.last_error ? `: ${errorLine(s.last_error)}` : ''}.`]
           : ["I can't tell if ", s.id, ` is up${s.problems[0] ? `: ${s.problems[0].message.replace(/^The /, 'its ').replace(/\.$/, '')}` : ''}.`],
       )
     case 'busy':

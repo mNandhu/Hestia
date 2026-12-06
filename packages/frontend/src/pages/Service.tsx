@@ -1,16 +1,16 @@
 // One service (prototype: viewService): header with the big sprite, state, reason, tags and actions; the big
 // 6-hour strip; the last error and problems; stats; start/stop history; settings with a health check.
 // Keys: s / x / r act on it, Esc or Backspace goes back.
-import { useMutation } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router'
-import { ApiError, api, unwrap, type Schemas } from '../api/client'
+import { ApiError } from '../api/client'
 import { useHistory } from '../api/history'
-import { idleNow, useConnection, useNow, useServices, type LiveService } from '../api/live'
-import { useConfig, useMetrics } from '../api/queries'
+import { idleNow, useConnection, useNow, useService, type LiveService } from '../api/live'
+import { healthQuery, useConfig, useMetrics } from '../api/queries'
 import { ACTIONS, ActionIcon, title, useControl } from '../components/control'
 import { CopyServiceUrl } from '../components/CopyServiceUrl'
-import { useKeys } from '../components/keys'
-import { Axis, Event, StateSprite, Strip, useServerStart } from '../components/pieces'
+import { actionForKey, useKeys } from '../components/keys'
+import { Axis, Event, Loading, StateSprite, Strip, useServerStart } from '../components/pieces'
 import { stateSince } from '../lib/changes'
 import { cooldownNow, lastStart, reason, setting, sleepsIn } from '../lib/look'
 import { can, dur, managed, own, plural, secs, stateLabel, tone } from '../lib/state'
@@ -20,20 +20,19 @@ import { Icon } from '../ui/icon'
 
 export default function Service() {
   const { id = '' } = useParams()
-  const services = useServices()
-  const s = services?.find(x => x.id === id)
+  const s = useService(id)
   const navigate = useNavigate()
   const control = useControl()
 
   useKeys(e => {
-    const acts = { s: 'start', x: 'stop', r: 'restart' } as const
+    const action = actionForKey(e.key)
     if (e.key === 'Escape' || e.key === 'Backspace') navigate('/services')
-    else if (e.key in acts && s) void control.run(s, acts[e.key as keyof typeof acts])
+    else if (action && s) void control.run(s, action)
     else return false
   })
 
-  if (!services) return <div className="panel empty"><Loader cell={5} /></div>
-  if (!s)
+  if (s === undefined) return <Loading />
+  if (s === null)
     return (
       <EmptyState>
         <h2>No service called “{id}”</h2>
@@ -173,21 +172,18 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
   )
 }
 
-type Health = Schemas['HealthView']
-
-/** `GET .../health`: one probe of the health path (or a TCP connect), on demand. */
+/** One probe of the health path (or a TCP connect), when asked. */
 function HealthCheck({ id }: { id: string }) {
   const live = useConnection() === 'live'
-  const check = useMutation<Health, Error>({
-    mutationFn: () => unwrap(api.GET('/api/v1/services/{service_id}/health', { params: { path: { service_id: id } } })),
-  })
-  const r = check.data
+  const check = useQuery(healthQuery(id))
+  const checking = check.isFetching
+  const r = check.data // an older result stays beside a failed newer probe: the error is checked first
   return (
     <div className="hrow">
       <span role="status">
-        {check.isPending ? (
+        {checking ? (
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Loader /> Checking</span>
-        ) : check.error ? (
+        ) : check.isError ? (
           <span style={{ color: 'var(--fail-t)', fontWeight: 600 }}>{check.error instanceof ApiError ? `${check.error.kind}: ${check.error.message}` : check.error.message}</span>
         ) : r ? (
           <>
@@ -200,7 +196,7 @@ function HealthCheck({ id }: { id: string }) {
           'Not checked yet'
         )}
       </span>
-      <button className="btn notch" style={{ height: 30 }} disabled={check.isPending || !live} onClick={() => check.mutate()}>
+      <button className="btn notch" style={{ height: 30 }} disabled={checking || !live} onClick={() => void check.refetch()}>
         <Icon name="refresh" />Check health
       </button>
     </div>

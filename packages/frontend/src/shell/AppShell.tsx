@@ -10,15 +10,20 @@ import { useTheme } from './theme'
 import { useTabStatus } from './useTabStatus'
 import { Loader } from '../pixel/sprites'
 import { DialogProvider } from '../ui/dialog'
+import { SessionError } from './SessionError'
+import { SetupError } from './SetupError'
+import { gate } from './gate'
 
 /** The signed-in app: auth gate, live stream, top bar, page, status line with Hestia. Signed out, it sends
  * you to /login?next=<this page>. */
 export function AppShell() {
   const session = useSession()
   const { pathname, search } = useLocation()
-  if (session.isPending) return null // the boot screen covers this
-  if (session.isError) return <SetupError message={session.error.message} />
-  if (!session.data) return <Navigate to={`/login?next=${encodeURIComponent(pathname + search)}`} replace />
+  const g = gate(session)
+  if (g.show === 'wait') return null // the boot screen covers this
+  if (g.show === 'setup') return <SetupError message={g.error.message} />
+  if (g.show === 'failed') return <SessionError error={g.error} retrying={session.isFetching} onRetry={() => void session.refetch()} />
+  if (g.show === 'login') return <Navigate to={`/login?next=${encodeURIComponent(pathname + search)}`} replace />
   return (
     <LiveProvider>
       <SearchProvider>
@@ -62,19 +67,6 @@ function Chrome() {
         <Outlet />
       </main>
       <StatusLine />
-    </div>
-  )
-}
-
-// 503 auth_not_configured and the like: nothing to sign in to yet.
-export function SetupError({ message }: { message: string }) {
-  return (
-    <div className="center">
-      <div className="panel empty" style={{ maxWidth: 480 }}>
-        <h2>Hestia can't be managed yet</h2>
-        <p>{message}</p>
-        <p>Set <span className="mono">HESTIA_API_KEY</span> where Hestia runs, then reload.</p>
-      </div>
     </div>
   )
 }

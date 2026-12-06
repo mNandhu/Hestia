@@ -92,7 +92,7 @@ export function ConfigFields({ config, base, edits, id, setId, errors, disabled,
               ? 'Sleep and lifecycle limits require the command driver.'
               : edits.driver === 'none'
                 ? 'Saving removes the lifecycle commands and limits for this service.'
-                : 'Proxy-only services do not run lifecycle commands.'}
+                : 'Services that are not managed do not run lifecycle commands.'}
           </span>}
         </p>
         <div className="fields">

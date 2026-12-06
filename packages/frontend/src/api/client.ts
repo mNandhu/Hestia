@@ -9,7 +9,10 @@ export type LifecycleState = Schemas['LifecycleState']
 /** The management API, same origin: the session cookie rides along and the API key never lives in JS
  * (D26). Types come from `pnpm gen` (backend `openapi.json`). Mutations send JSON, which the backend's
  * origin guard requires. Prefer `unwrap(api.GET(...))` so failures arrive as `ApiError`. */
-export const api = createClient<paths>()
+export const api = createClient<paths>({
+  // Looked up per call, not once at import: a test can swap `fetch`.
+  fetch: (...args) => globalThis.fetch(...args),
+})
 
 /** A non-2xx answer. `kind` is the API's error kind (`not_found`, `edit_locked`, `start_cooldown`, ...);
  * `body` keeps the rest (e.g. `errors` on `invalid_config`, `fields` on `edit_locked`). */

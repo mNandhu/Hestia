@@ -66,7 +66,7 @@ function Editor({ selected, config, query, issues, setIssues }: {
       const params = { path: { service_id: id }, header: { 'if-match': `"${revision}"` } }
       const raw = body
         ? await unwrap(api.PUT(servicePath, { params, body, bodySerializer: serializeDefinition, parseAs: 'text' }))
-        : await unwrap(api.DELETE(servicePath, { params, parseAs: 'text', headers: { 'Content-Type': 'application/json' } }))
+        : await unwrap(api.DELETE(servicePath, { params, parseAs: 'text' }))
       return configSnapshot(raw)
     },
   })

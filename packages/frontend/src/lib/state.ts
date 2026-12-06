@@ -3,11 +3,12 @@
 import type { ServiceView } from '../api/client'
 import type { SpriteName } from '../pixel/sprites'
 
+// 'always' (not managed) is the prototype's CSS class (docs/design/prototype.html): ui.css keeps its names.
 export type Tone = 'awake' | 'change' | 'fail' | 'sleep' | 'unknown' | 'always'
 export type Action = 'start' | 'stop' | 'restart'
 
-/** Driver services: Hestia starts and stops them. `driver: none` is proxied only ("Not managed"):
- * Hestia never starts or stops it, so it doesn't know whether it's up. */
+/** Driver services: Hestia starts and stops them. `driver: none` is "Not managed" (proxied only): Hestia
+ * never starts or stops it, so it doesn't know whether it's up. */
 export const managed = (s: ServiceView) => s.driver !== 'none'
 
 export function tone(s: ServiceView): Tone {

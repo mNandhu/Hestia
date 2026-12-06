@@ -59,7 +59,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: packages/backend/uv.lock
       - run: uv sync --project packages/backend --locked
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm --dir packages/e2e exec playwright install --with-deps chromium
       - run: pnpm --dir packages/frontend build
       - run: pnpm --dir packages/e2e test:built
       - uses: actions/upload-artifact@v5

@@ -274,9 +274,6 @@ td.num.warn { color: var(--change-t); }
 /* ---------------- config ---------------- */
 .config { display: grid; grid-template-columns: 220px 1fr; gap: 12px; align-items: start; }
 .pick { padding: 6px 0; }
-.pick button { width: 100%; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 14px; border: 0; background: none; color: var(--ink-2); cursor: pointer; text-align: left; }
-.pick button:hover { color: var(--ink); background: var(--sunk); }
-.pick button[aria-current="true"] { color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 0 var(--ink); }
 .pick .err { margin-left: auto; color: var(--fail-t); font-size: 12px; font-weight: 500; }
 .banner { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 16px; background: var(--ink); color: var(--on-ink); margin-bottom: 12px; }
 .banner p { margin: 0; flex: 1; }

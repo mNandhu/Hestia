@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router'
 import { useLogout } from '../api/session'
+import { useKeys } from '../components/keys'
 import { Wordmark } from '../pixel/Wordmark'
 import { Icon } from '../ui/icon'
 import { useToast } from '../ui/toast'
@@ -16,19 +17,11 @@ export function TopBar() {
   const { pathname } = useLocation()
   const search = useRef<HTMLInputElement>(null)
 
-  // `/` focuses the search box (not while typing elsewhere).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const el = document.activeElement
-      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return
-      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return
-      if (document.querySelector('.dlg-back')) return
-      e.preventDefault()
-      search.current?.focus()
-    }
-    addEventListener('keydown', onKey)
-    return () => removeEventListener('keydown', onKey)
-  }, [])
+  // `/` focuses the search box (`useKeys` skips typing, modifiers and open dialogs).
+  useKeys(e => {
+    if (e.key !== '/') return false
+    search.current?.focus()
+  })
 
   return (
     <header className="top">

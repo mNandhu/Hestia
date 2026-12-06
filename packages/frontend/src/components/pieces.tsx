@@ -22,8 +22,6 @@ export function StateSprite({ s, size = 21, loaderCell }: { s: ServiceView; size
   return <span className={`sp ${fx.cls}`} style={fx.style}>{inner}</span>
 }
 
-const CELL: Record<Cell, string> = { on: 'on', wake: 'wake', bad: 'bad', '': '', none: 'none', off: 'off' }
-
 export type StripProps = {
   s: ServiceView
   ops: readonly OperationRecord[]
@@ -42,7 +40,7 @@ export function Strip({ s, ops, capped, since, now, big }: StripProps) {
   return (
     <div className={`strip${big ? ' big' : ''}`} title={s.state === null ? label : 'Last 6 hours'} role="img" aria-label={label} style={fx.style}>
       {cells.map((c, i) => (
-        <i key={i} className={`${CELL[c]}${fx.cls === 'fx-wake' && i === cells.length - 1 ? ' stamp' : ''}`} />
+        <i key={i} className={`${c}${fx.cls === 'fx-wake' && i === cells.length - 1 ? ' stamp' : ''}`} />
       ))}
     </div>
   )
@@ -97,6 +95,9 @@ function EventRow(p: EventProps) {
     </li>
   )
 }
+
+/** What a page shows while it waits for the first snapshot. */
+export const Loading = () => <div className="panel empty"><Loader cell={5} /></div>
 
 /** The strip's time axis. */
 export const Axis = () => (

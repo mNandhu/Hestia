@@ -4,6 +4,7 @@
 import { skipToken, useQuery, type Query } from '@tanstack/react-query'
 import { createContext, use, useEffect, useState, type ReactNode } from 'react'
 import { forgetState, resetStates, trackStates } from '../lib/changes'
+import { own } from '../lib/state'
 import { useToast } from '../ui/toast'
 import type { OperationRecord, Schemas, ServiceView } from './client'
 import { keys, queryClient } from './query'
@@ -21,7 +22,9 @@ export type Connection = 'connecting' | 'live' | 'reconnecting'
 
 const LiveContext = createContext<Connection>('connecting')
 
-const MAX_OPS = 50
+/** How many operations the server keeps per service, and so how many the stream's cache and the full history
+ * (`api/history.ts`) hold. */
+export const HISTORY_MAX = 50
 
 /** Forget full histories (`keys.history(id)`), in-flight reads included. */
 function dropHistories(which: (q: Query) => boolean) {
@@ -88,7 +91,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       es.addEventListener('operation.finished', e => {
         const op = data<Schemas['OperationFinishedEvent']>(e).operation
         queryClient.setQueryData<OperationsById>(keys.operations, old =>
-          byId([...Object.entries(old ?? {}).filter(([k]) => k !== op.service_id), [op.service_id, [op, ...opsOf(old, op.service_id)].slice(0, MAX_OPS)]]),
+          byId([...Object.entries(old ?? {}).filter(([k]) => k !== op.service_id), [op.service_id, [op, ...(own(old, op.service_id) ?? [])].slice(0, HISTORY_MAX)]]),
         )
         void queryClient.invalidateQueries({ queryKey: keys.history(op.service_id) })
         void queryClient.invalidateQueries({ queryKey: keys.metrics })
@@ -138,19 +141,24 @@ export const useConnection = () => use(LiveContext)
 /** Every service, in registry order. `undefined` until the first snapshot. */
 export const useServices = () => useQuery<LiveService[]>({ queryKey: keys.services, queryFn: skipToken }).data
 
-/** One service, `undefined` if unknown (or before the first snapshot). */
-export const useService = (id: string) => useServices()?.find(s => s.id === id)
+/** One service: `undefined` before the first snapshot, `null` when there's no service with that id. Only
+ * re-renders when that service changes. */
+export const useService = (id: string) =>
+  useQuery<LiveService[], Error, LiveService | null>({
+    queryKey: keys.services,
+    queryFn: skipToken,
+    select: list => list.find(s => s.id === id) ?? null,
+  }).data
 
 /** Recent operations for one service (newest first), or all of them by id. */
 export function useOperations(): OperationsById | undefined
 export function useOperations(id: string): OperationRecord[] | undefined
 export function useOperations(id?: string) {
   const all = useQuery<OperationsById>({ queryKey: keys.operations, queryFn: skipToken }).data
-  return id === undefined ? all : all && Object.hasOwn(all, id) ? all[id] : undefined
+  return id === undefined ? all : own(all, id)
 }
 
-// Service ids are user data: never read them off a plain object's prototype (`constructor`, ...).
-const opsOf = (all: OperationsById | undefined, id: string) => (all && Object.hasOwn(all, id) ? all[id] : [])
+// Service ids are user data: `own` (never the prototype's `constructor`, ...) reads them.
 const byId = (entries: [string, OperationRecord[]][]): OperationsById => Object.fromEntries(entries)
 
 /** The config file's revision as the stream last reported it. */

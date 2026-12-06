@@ -40,17 +40,17 @@ test('a failed start is visible on the row and in Activity', async ({ page, sign
 
 test('Hestia speaks only while hovered in the Activity empty state', async ({ page, signIn }) => {
   await signIn('/activity')
-  await expect(page.getByRole('heading', { name: 'Nothing has woken up yet' })).toBeVisible()
+  const heading = page.getByRole('heading', { name: 'Nothing has woken up yet' })
+  await expect(heading).toBeVisible()
   const speech = page.getByRole('status').filter({ hasText: 'All quiet so far.' })
   await expect(speech).toHaveCount(0)
 
   const sprite = page.locator('.empty-wrap .pk').first()
   await expect(sprite).toBeVisible()
-  const bounds = (await sprite.boundingBox())!
   // Hestia's sprite layers let pointer events pass through.
-  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 28)
+  await sprite.hover({ force: true })
   await expect(speech).toBeVisible()
-  await page.mouse.move(0, 0)
+  await heading.hover()
   await expect(speech).toHaveCount(0)
 })
 

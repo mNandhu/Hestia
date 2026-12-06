@@ -6,8 +6,10 @@ import { safeNext } from '../lib/next'
 import { conjure, stop } from '../pixel/hestia'
 import { Loader, starRects } from '../pixel/sprites'
 import { Wordmark } from '../pixel/Wordmark'
-import { SetupError } from '../shell/AppShell'
 import { useBooted } from '../shell/boot'
+import { gate } from '../shell/gate'
+import { SessionError } from '../shell/SessionError'
+import { SetupError } from '../shell/SetupError'
 import { ThemeSwitch } from '../shell/ThemeSwitch'
 import { useReducedMotion } from '../ui/motion'
 
@@ -113,9 +115,12 @@ export default function Login() {
   if (session.data) return <Navigate to={safeNext(params.get('next'))} replace />
 
   // No API key configured where Hestia runs: say so up front, not after a key is pasted.
-  if (session.error instanceof ApiError && session.error.status === 503) return <SetupError message={session.error.message} />
+  const g = gate(session)
+  if (g.show === 'setup') return <SetupError message={g.error.message} />
+  // The session is unknown (no network, a 500): a valid cookie may exist, so don't offer the key form yet.
+  if (g.show === 'failed') return <SessionError error={g.error} retrying={session.isFetching} onRetry={() => void session.refetch()} />
 
-  // The failure is kept here (useLogin holds no key, only the error).
+  // The failure is kept here (useLogin holds neither the key nor the error).
   const limited = fail?.status === 429 || fail?.kind === 'rate_limited'
   const locked = limited && countdown > 0
   // `said` goes to the live region once; the ticking seconds are shown beside it, hidden from screen readers.
@@ -139,12 +144,10 @@ export default function Login() {
       onAccepted: () => {
         el.value = ''
       },
-      onSuccess: () => login.reset(),
       onError: e => {
         const f = e instanceof ApiError ? e : new ApiError(0, 'network', e instanceof TypeError ? "Couldn't reach Hestia." : e.message, {}, null)
         setFail(f)
         startCountdown(f.retryAfter)
-        login.reset()
         el.focus() // the button was disabled under the user's focus
       },
     })

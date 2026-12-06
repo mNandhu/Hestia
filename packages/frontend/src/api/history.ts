@@ -4,12 +4,11 @@
 import { queryOptions, useQueries } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { api, unwrap, type OperationRecord } from './client'
-import { useOperations } from './live'
+import { HISTORY_MAX, useOperations } from './live'
 import { keys } from './query'
 import { own } from '../lib/state'
 
-/** The server keeps this many per service; the stream snapshot carries the last 10. */
-export const HISTORY_MAX = 50
+/** The stream snapshot carries this many per service (the server keeps `HISTORY_MAX`). */
 const SNAPSHOT_MAX = 10
 
 export const historyQuery = (id: string) =>
@@ -32,7 +31,7 @@ const opKey = (o: OperationRecord) => `${o.kind}:${o.started_at}`
 
 type Full = { data: OperationRecord[] | undefined; isError: boolean }
 
-function merge(full: Full | undefined, recent: OperationRecord[] | undefined): History {
+export function mergeHistory(full: Full | undefined, recent: OperationRecord[] | undefined): History {
   const byKey = new Map<string, OperationRecord>()
   for (const o of [...(full?.data ?? []), ...(recent ?? [])]) byKey.set(opKey(o), o)
   const all = [...byKey.values()].sort((a, b) => b.started_at - a.started_at)
@@ -42,7 +41,7 @@ function merge(full: Full | undefined, recent: OperationRecord[] | undefined): H
   return { ops, capped, loaded: !!full?.data || failed, failed }
 }
 
-// Only what merge reads, so the merged histories (and everything drawn from them) stay the same objects
+// Only what mergeHistory reads, so the merged histories (and everything drawn from them) stay the same objects
 // until a history or the stream's operations actually change.
 const pick = (rs: { data?: OperationRecord[]; isError: boolean }[]): Full[] => rs.map(r => ({ data: r.data, isError: r.isError }))
 
@@ -52,9 +51,9 @@ export function useHistories(ids: readonly string[]): Record<string, History> {
   const full = useQueries({ queries: ids.map(historyQuery), combine: pick })
   const key = ids.join('\n')
   return useMemo(
-    () => Object.fromEntries(key.split('\n').filter(Boolean).map((id, i) => [id, merge(full[i], own(recent, id))])),
+    () => Object.fromEntries(key.split('\n').filter(Boolean).map((id, i) => [id, mergeHistory(full[i], own(recent, id))])),
     [key, full, recent],
   )
 }
 
-export const useHistory = (id: string): History => own(useHistories([id]), id) ?? merge(undefined, undefined)
+export const useHistory = (id: string): History => own(useHistories([id]), id) ?? mergeHistory(undefined, undefined)
