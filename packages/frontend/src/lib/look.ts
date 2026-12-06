@@ -2,7 +2,7 @@
 // page and Activity. Counters tick between stream updates from `at` (when the view arrived).
 import { idleNow, type LiveService } from '../api/liveState'
 import type { OperationRecord, ServiceView } from '../api/client'
-import { dur, secs } from './state'
+import { dur, plural, secs } from './state'
 
 /** `cooldown_s` advanced to `now` (ms). */
 export const cooldownNow = (s: LiveService, now: number) => Math.max(0, s.cooldown_s - Math.max(0, now - s.at) / 1000)
@@ -37,8 +37,13 @@ export function reason(s: LiveService, { now }: ReasonCtx): string | null {
       const timeout = dur(s.start_timeout_s)
       return age == null ? `Up to ${timeout}` : `${dur(age)} of ${timeout}`
     }
-    case 'stopping':
-      return s.in_flight ? `Letting ${s.in_flight} finish` : 'Waiting for it to stop'
+    case 'stopping': {
+      if (!s.draining) return 'Waiting for it to stop'
+      const requests = s.in_flight - s.open_sockets
+      if (!s.open_sockets) return `Letting ${requests} finish`
+      const sockets = `${plural(s.open_sockets, 'socket')} open`
+      return requests ? `${sockets}, ${plural(requests, 'request')} in flight` : sockets
+    }
     case 'cold':
       return s.problems[0]?.message ?? 'Wakes on the next request'
     case 'failed':

@@ -917,6 +917,21 @@
             ],
             "title": "Current Operation"
           },
+          "draining": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stop",
+                  "restart"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draining"
+          },
           "driver": {
             "enum": [
               "none",
@@ -990,6 +1005,10 @@
             ],
             "title": "Max Waiting"
           },
+          "open_sockets": {
+            "title": "Open Sockets",
+            "type": "integer"
+          },
           "problems": {
             "items": {
               "$ref": "#/components/schemas/ServiceProblemView"
@@ -1060,6 +1079,8 @@
           "state",
           "state_age_s",
           "in_flight",
+          "open_sockets",
+          "draining",
           "waiting",
           "idle_s",
           "idle_timeout_s",

@@ -1,6 +1,8 @@
 // Start, stop and restart (D23/D24). The API waits for the outcome (bounded): 200 with `ok`, or `ok: false`
 // and `error` when it failed; 202 `pending` when it's still going. Stop and restart with requests in flight
-// or queued ask first: drain (the default) or force. Nothing here touches the service list: the stream
+// or queued ask first: drain (the default) or force. While a stop waits (`draining`: requests in flight or
+// open websockets), the button of the action that waits becomes "Stop now" / "Restart now": a forced stop
+// that skips the wait and closes the sockets. Nothing here touches the service list: the stream
 // brings the new state. Runs are mutations in the shared cache, so a button keeps its loader (and the toast
 // still comes) after you navigate away, but not after you sign out: a run belongs to the session that started
 // it (`sessionEpoch`), and the next session starts with no runs, locks or toasts of the last one.
@@ -14,14 +16,15 @@ import { errorLine } from '../lib/look'
 import { useDialog } from '../ui/dialogContext'
 import { useToast } from '../ui/toastContext'
 
-type Vars = { id: string; action: Action; force: boolean; epoch: number }
+// `now`: a "Stop now" / "Restart now" override of a waiting stop, locked apart from the run it overrides.
+type Vars = { id: string; action: Action; force: boolean; epoch: number; now?: boolean }
 type Result = Schemas['OperationResultView']
 
 // Services with an action asked for or running, taken synchronously before the confirm and the POST: two quick
 // presses (or a key and a click) can't both get through before the pending state renders. Keyed by session
 // too, so a run left over from a session that ended can't hold the lock in the next one.
 const locked = new Set<string>()
-const lock = (epoch: number, id: string) => `${epoch}:${id}`
+const lock = (epoch: number, id: string, now = false) => `${epoch}:${id}${now ? ':now' : ''}`
 
 const latest = (id: string) => queryClient.getQueryData<LiveService[]>(keys.services)?.find(x => x.id === id)
 
@@ -57,18 +60,43 @@ export function useControl() {
     mutationFn: call,
     onSuccess: (r, v) => v.epoch === sessionEpoch() && toast(outcome(r, v)),
     onError: (e, v) => v.epoch === sessionEpoch() && toast(e instanceof ApiError ? `${v.id}: ${e.kind}: ${e.message}` : `${v.id}: ${e.message}`),
-    onSettled: (_r, _e, v) => locked.delete(lock(v.epoch, v.id)),
+    onSettled: (_r, _e, v) => locked.delete(lock(v.epoch, v.id, v.now)),
   })
   // endSession() removes the runs of the session that ended from the cache, so these are all this session's.
   const pending = useMutationState({ filters: { mutationKey: keys.control, status: 'pending' }, select: x => x.state.variables as Vars })
-  const running = (id: string, action?: Action) => pending.some(p => p.id === id && (!action || p.action === action))
+  const running = (id: string, action?: Action, now?: boolean) =>
+    pending.some(p => p.id === id && (!action || p.action === action) && (now === undefined || !!p.now === now))
 
   /** Whether the action's button is enabled. */
-  const enabled = (s: ServiceView, a: Action) => conn === 'live' && can(s, a) && !running(s.id)
+  const enabled = (s: ServiceView, a: Action) =>
+    conn === 'live' && (overrides(s, a) ? !running(s.id, a, true) : can(s, a) && !running(s.id))
+
+  /** Whether the button shows a loader: the override's own run, or the run it would override. */
+  const busy = (s: ServiceView, a: Action) => (overrides(s, a) ? running(s.id, a, true) : running(s.id, a))
+
+  /** Skip a waiting stop: open sockets are closed, requests in flight may break. */
+  async function forceNow(s: ServiceView, action: Action) {
+    const epoch = sessionEpoch()
+    const held = lock(epoch, s.id, true)
+    if (locked.has(held) || running(s.id, action, true)) return
+    locked.add(held)
+    let sent = false
+    try {
+      const choice = await ask(forceQuestion(s, action))
+      if (!choice || epoch !== sessionEpoch()) return
+      const now = latest(s.id)
+      if (connNow.current !== 'live' || now?.draining !== action) return // it stopped waiting meanwhile
+      m.mutate({ id: s.id, action, force: true, epoch, now: true })
+      sent = true // onSettled unlocks
+    } finally {
+      if (!sent) locked.delete(held)
+    }
+  }
 
   async function run(s: ServiceView, action: Action) {
     const epoch = sessionEpoch()
     const held = lock(epoch, s.id)
+    if (conn === 'live' && overrides(s, action)) return forceNow(s, action)
     if (conn !== 'live' || running(s.id) || locked.has(held)) return
     if (!managed(s)) {
       toast(`${s.id} is not managed: Hestia doesn't start or stop it`)
@@ -104,14 +132,14 @@ export function useControl() {
   /** An action button's props. Unavailable actions are `aria-disabled`, not `disabled`: the button keeps
    * keyboard focus while its action runs and after it lands (a disabled button drops focus to the page). */
   const button = (s: ServiceView, a: Action, className: string) => ({
-    className: `${className}${running(s.id, a) ? ' busy' : ''}`,
+    className: `${className}${busy(s, a) ? ' busy' : ''}`,
     'aria-disabled': !enabled(s, a),
     onClick: () => {
       if (enabled(s, a)) void run(s, a)
     },
   })
 
-  return { run, running, enabled, button }
+  return { run, running, busy, enabled, label: labelFor, button }
 }
 
 function cant(s: ServiceView, action: Action): string {
@@ -124,18 +152,57 @@ function cant(s: ServiceView, action: Action): string {
  * aren't drained: they keep waiting, and wake it again once it's down. */
 function drainQuestion(s: ServiceView, action: Exclude<Action, 'start'>) {
   const verb = action === 'stop' ? 'Stop' : 'Restart'
-  const what = [s.in_flight && `${plural(s.in_flight, 'request')} in flight`, s.waiting && `${s.waiting} queued`].filter(Boolean).join(' and ')
-  const flight = s.in_flight ? ` Hestia lets the ${s.in_flight === 1 ? 'one' : 'ones'} in flight finish first, unless you ${action} it now.` : ''
+  const requests = s.in_flight - s.open_sockets
+  const what = listed([
+    s.open_sockets && plural(s.open_sockets, 'open socket'),
+    requests && `${plural(requests, 'request')} in flight`,
+    s.waiting && `${s.waiting} queued`,
+  ])
+  // Sockets (a browser tab, a client's live connection) stay open until someone closes them.
+  const sockets = s.open_sockets
+    ? ` Open sockets don't end on their own: a stop that waits shows "Waiting for sockets to close" until they do, and you can still ${action} it now from there.`
+    : ''
+  const flight = s.in_flight && !s.open_sockets ? ` Hestia lets the ${s.in_flight === 1 ? 'one' : 'ones'} in flight finish first, unless you ${action} it now.` : ''
   const queued = s.waiting && action === 'stop' ? ` Queued requests keep waiting and wake it again.` : ''
+  const until = s.open_sockets && requests ? 'they end' : s.open_sockets ? 'they close' : 'they finish'
   return {
-    text: `${verb} *${s.id}*? It has ${what}.${flight}${queued}`,
+    text: `${verb} *${s.id}*? It has ${what}.${sockets}${flight}${queued}`,
     buttons: [
-      { label: s.in_flight ? `${verb} when they finish` : verb, value: 'drain', primary: true },
+      { label: s.in_flight ? `${verb} when ${until}` : verb, value: 'drain', primary: true },
       ...(s.in_flight ? [{ label: `${verb} now`, value: 'force' }] : []),
       { label: 'Cancel', value: null, quiet: true },
     ],
   }
 }
 
+/** Skipping a stop that waits. */
+function forceQuestion(s: ServiceView, action: Action) {
+  const verb = action === 'restart' ? 'Restart' : 'Stop'
+  const requests = s.in_flight - s.open_sockets
+  const sockets = s.open_sockets ? ` This closes ${s.open_sockets === 1 ? 'its open socket' : `its ${s.open_sockets} open sockets`}.` : ''
+  const flight = requests ? ` ${plural(requests, 'request')} in flight may break.` : ''
+  return {
+    text: `${verb} *${s.id}* now?${sockets}${flight}`,
+    buttons: [
+      { label: `${verb} now`, value: 'force', primary: true },
+      { label: 'Keep waiting', value: null, quiet: true },
+    ],
+  }
+}
+
+/** "a", "a and b", "a, b and c" (falsy parts left out). */
+export function listed(parts: (string | number | false | null | undefined)[]): string {
+  const xs = parts.filter((x): x is string => typeof x === 'string' && x !== '')
+  return xs.length < 2 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`
+}
+
+/** Whether the action's button is the override of a waiting stop: the server names the action that waits. */
+export const overrides = (s: ServiceView, a: Action) => s.draining === a
+
+/** A button's label: "Stop now" / "Restart now" while that action's stop waits. */
+export const labelFor = (s: ServiceView, a: Action) => (overrides(s, a) ? `${title(a)} now` : title(a))
+
 export const ACTIONS: Action[] = ['start', 'stop', 'restart']
-export const title = (a: Action) => a[0].toUpperCase() + a.slice(1)
+export function title(a: Action) {
+  return a[0].toUpperCase() + a.slice(1)
+}

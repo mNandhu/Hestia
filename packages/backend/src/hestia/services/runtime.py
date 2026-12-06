@@ -267,7 +267,12 @@ class Runtime:
         rec = ActionRecord(action_id, inst.service.id, action, ok=False)
         try:
             if action in ("stop", "restart"):
-                await inst.lifecycle.stop(force)
+                restart = 1 if action == "restart" else 0
+                inst.restarting += restart
+                try:
+                    await inst.lifecycle.stop(force)
+                finally:
+                    inst.restarting -= restart
             if action in ("start", "restart"):
                 await inst.lifecycle.start()
             rec = replace(rec, ok=True)

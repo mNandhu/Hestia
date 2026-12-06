@@ -13,6 +13,8 @@ The rules of `proxy_stream` hold here too:
   `websocket.http.response` extension): admission errors, an unreachable
   upstream, or the upstream's own refusal with its status and body.
 - The upstream socket is closed inside a shielded, bounded scope.
+- A forced stop of the service closes its open sockets (1001) before the
+  stop command runs; a draining stop waits for them.
 - Upstream redirects are relayed to the client, never followed (as for HTTP).
 - A refusal's body is read whole (the `websockets` client limits it to 1 MiB;
   a larger one is a 502).
@@ -140,6 +142,9 @@ class ProxySocket:
         self._trusted_proxies = trusted_proxies
         self._status = 0
         self._error_kind: str | None = None
+        # A forced stop of the service ends the session (`Lease.open_socket`).
+        self._cut = False
+        self._relay_scope: anyio.CancelScope | None = None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         started = perf_counter()
@@ -208,6 +213,7 @@ class ProxySocket:
                     self._error_kind = "client_closed"
                     return
                 self._status = 101
+                lease.open_socket(self._cut_now)
                 await self._relay(upstream, receive, send)
             finally:
                 # Close first: the service isn't idle until the upstream hop
@@ -216,6 +222,11 @@ class ProxySocket:
                     await _close(upstream, CloseCode.GOING_AWAY)
                 finally:
                     lease.release()
+
+    def _cut_now(self) -> None:
+        self._cut = True
+        if self._relay_scope is not None:
+            self._relay_scope.cancel()
 
     def _error(self, e: AdmissionError | UpstreamError) -> Response:
         self._error_kind = e.kind
@@ -360,8 +371,28 @@ class ProxySocket:
             scope.cancel()
 
         async with anyio.create_task_group() as tg:
+            self._relay_scope = tg.cancel_scope
+            if self._cut:
+                tg.cancel_scope.cancel()
             tg.start_soon(client_to_upstream, tg.cancel_scope)
             tg.start_soon(upstream_to_client, tg.cancel_scope)
+        self._relay_scope = None
+
+        if self._cut:
+            # Hestia is stopping the service (forced): both sides are told.
+            reason = "service stopping"
+            await _close(upstream, CloseCode.GOING_AWAY, reason)
+            try:
+                await send(
+                    {
+                        "type": "websocket.close",
+                        "code": CloseCode.GOING_AWAY,
+                        "reason": reason,
+                    }
+                )
+            except (OSError, RuntimeError):
+                pass
+            return
 
         if client_code is not None:
             code = _to_upstream_code(client_code)

@@ -7,7 +7,7 @@ import { useHistories, useServerStart } from '../api/history'
 import { EMPTY_HISTORY, type History } from '../lib/history'
 import { useNow, useServices, type LiveService } from '../api/liveState'
 import { useConfig } from '../api/queries'
-import { ACTIONS, title, useControl } from '../components/useControl'
+import { ACTIONS, useControl } from '../components/useControl'
 import { ActionIcon } from '../components/ActionIcon'
 import { CopyServiceUrl } from '../components/CopyServiceUrl'
 import { actionForKey, useKeys } from '../components/keys'
@@ -171,10 +171,10 @@ function Row({ s, selected, history, now, since, proxyPort, control, open }: Row
               <button
                 key={a}
                 {...control.button(s, a, 'icon-btn')}
-                title={title(a)}
-                aria-label={`${title(a)} ${s.id}`}
+                title={control.label(s, a)}
+                aria-label={`${control.label(s, a)} ${s.id}`}
               >
-                <ActionIcon action={a} busy={control.running(s.id, a)} />
+                <ActionIcon action={a} busy={control.busy(s, a)} />
               </button>
             ))}
         </div>

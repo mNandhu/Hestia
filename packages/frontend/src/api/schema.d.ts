@@ -702,6 +702,8 @@ export interface components {
             cooldown_s: number;
             /** Current Operation */
             current_operation: ("start" | "stop" | "observe") | null;
+            /** Draining */
+            draining: ("stop" | "restart") | null;
             /**
              * Driver
              * @enum {string}
@@ -721,6 +723,8 @@ export interface components {
             last_observation: components["schemas"]["ObservationView"] | null;
             /** Max Waiting */
             max_waiting: number | null;
+            /** Open Sockets */
+            open_sockets: number;
             /** Problems */
             problems: components["schemas"]["ServiceProblemView"][];
             /**

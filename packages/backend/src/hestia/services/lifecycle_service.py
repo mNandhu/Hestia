@@ -146,6 +146,8 @@ class _Operation:
     observation: ObserveResult | None = None
     cancelled: bool = False
     task: asyncio.Task | None = None
+    # A forced stop past its drain: sockets opened from now on are cut at once.
+    cutting: bool = False
 
 
 _OpBody = Callable[[_Operation], Coroutine[Any, Any, None]]
@@ -155,18 +157,30 @@ class Lease:
     """A request's claim on the service. Release exactly once (sync, idempotent),
     from the proxy's `finally`, possibly in a cancelled scope."""
 
-    __slots__ = ("_lifecycle", "_released")
+    __slots__ = ("_lifecycle", "_released", "_socket")
 
     def __init__(self, lifecycle: "ServiceLifecycle"):
         # Bound to the granting instance: a hot-swapped instance can't be
         # decremented by an old lease (D19).
         self._lifecycle = lifecycle
         self._released = False
+        self._socket = False
+
+    def open_socket(self, cut: Callable[[], None]) -> None:
+        """Mark this lease as an open websocket. `cut` is called (sync) if a
+        forced stop goes ahead while the socket is open: it must end the
+        session, which then releases the lease as usual."""
+        if self._released or self._socket:
+            return
+        self._socket = True
+        self._lifecycle._socket_opened(self, cut)
 
     def release(self) -> None:
         if self._released:
             return
         self._released = True
+        if self._socket:
+            self._lifecycle._socket_closed(self)
         self._lifecycle._release()
 
     def __enter__(self) -> "Lease":
@@ -201,6 +215,8 @@ class ServiceLifecycle:
         self._managed = driver.manages_lifecycle
         self._lock = asyncio.Lock()
         self._activity = ServiceActivity()
+        # Open websockets' `cut` callbacks, by lease (see `Lease.open_socket`).
+        self._sockets: dict[Lease, Callable[[], None]] = {}
         self._state = LifecycleState.UNKNOWN
         self._state_since = time.monotonic()
         # Bumped on every state change; an observation only applies if nothing
@@ -253,6 +269,21 @@ class ServiceLifecycle:
     @property
     def in_flight(self) -> int:
         return self._activity.in_flight
+
+    @property
+    def open_sockets(self) -> int:
+        return self._activity.open_sockets
+
+    @property
+    def draining(self) -> bool:
+        """A stop is waiting for leases (requests, open sockets) to end."""
+        op = self._op
+        return (
+            op is not None
+            and op.kind == "stop"
+            and not op.force
+            and self._activity.in_flight > 0
+        )
 
     @property
     def waiting(self) -> int:
@@ -389,6 +420,28 @@ class ServiceLifecycle:
         self._changed()
         return Lease(self)
 
+    def _socket_opened(self, lease: Lease, cut: Callable[[], None]) -> None:
+        self._sockets[lease] = cut
+        self._activity.open_sockets += 1
+        self._changed()
+        if self._op is not None and self._op.cutting:
+            # Admitted before the stop, accepted after its cut.
+            cut()
+
+    def _socket_closed(self, lease: Lease) -> None:
+        # Sync, before `_release` (which reports the change).
+        if self._sockets.pop(lease, None) is not None:
+            self._activity.open_sockets = max(0, self._activity.open_sockets - 1)
+
+    def _cut_sockets(self) -> None:
+        """A forced stop goes ahead: end open sockets rather than leave them
+        to break when the upstream goes down."""
+        for cut in list(self._sockets.values()):
+            try:
+                cut()
+            except Exception:
+                log.exception("%s: closing a websocket failed", self.service.id)
+
     def _release(self) -> None:
         # Sync on purpose: called from the proxy's `finally`. Admission is closed
         # while stopping, so a drain only ever sees the count go down.
@@ -449,6 +502,7 @@ class ServiceLifecycle:
                 if op is not None and op.kind == "stop" and force and not op.force:
                     op.force = True  # escalate a draining stop
                     op.drain_wake.set()
+                    self._changed()  # no longer draining
                 if op is None:
                     state = self._state
                     if state is LifecycleState.COLD:
@@ -822,6 +876,9 @@ class ServiceLifecycle:
         while not op.force and self._activity.in_flight > 0:
             op.drain_wake.clear()
             await op.drain_wake.wait()
+        if op.force:
+            op.cutting = True
+            self._cut_sockets()
         try:
             await self._driver.stop()
         except OperationError as e:

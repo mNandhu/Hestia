@@ -186,7 +186,16 @@ typed out quickly (Enter finishes it, reduced motion shows it at once), a blinki
 ▼. Used when an action needs a choice, not for every click:
 
 - Stop or restart a service with requests in flight or queued: "Stop when they
-  finish" (the default, D24 drain), "Stop now" (forced), Cancel.
+  finish" (the default, D24 drain), "Stop now" (forced), Cancel. Open websockets
+  are named apart ("2 open sockets"; "Stop when they close", or "when they end"
+  with requests too): they don't end on their own.
+- While a stop waits, the state reads "Waiting for sockets to close" (or
+  "Waiting for requests to finish"), the note counts them ("2 sockets open, 1
+  request in flight"), and the waiting action's button becomes "Stop now" /
+  "Restart now" (the server names the waiting action, so another client's
+  restart is overridden as a restart): a confirm that says the sockets close
+  and requests in flight may break ("Keep waiting" cancels), then the same
+  action with `force=true`.
 - Discarding config edits.
 
 Esc or a click outside cancels.
@@ -200,8 +209,9 @@ status line show "Reconnecting" with the loader, and actions are disabled until
 the stream is back. On reconnect the state is refetched and a toast says so. In the
 prototype, `?offline` starts in this state and clicking Live toggles it.
 
-Labels use plain states ("Awake", "Waking", "Going to sleep", "Asleep", "Failed",
-"Unknown", "Not managed"); actions keep the API's names (Start, Stop, Restart).
+Labels use plain states ("Awake", "Waking", "Going to sleep", "Waiting for sockets
+to close", "Waiting for requests to finish", "Asleep", "Failed", "Unknown", "Not
+managed"); actions keep the API's names (Start, Stop, Restart).
 
 ## Backend notes for P4
 

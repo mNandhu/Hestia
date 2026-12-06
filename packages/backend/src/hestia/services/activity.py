@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 @dataclass
 class ServiceActivity:
     in_flight: int = 0
+    # Of those, proxied websockets (open until either side closes).
+    open_sockets: int = 0
     last_activity: float = field(default_factory=time.monotonic)
 
     def idle_for(self, now: float | None = None) -> float:

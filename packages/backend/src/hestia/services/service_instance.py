@@ -111,6 +111,8 @@ class ServiceInstance:
     # yet finished. Taken synchronously when the route accepts the action, so
     # a config edit sees the instance as busy before its operation is claimed.
     reservations: int = 0
+    # Restarts in their stop phase: a draining stop is shown as the restart's.
+    restarting: int = 0
     # Identifies the current definition: replaced by every `rebind`, unique
     # to this instance. Compared by identity.
     binding: object = field(default_factory=object)

@@ -8,7 +8,7 @@ import { useHistory, useServerStart } from '../api/history'
 import { opKey } from '../lib/history'
 import { idleNow, useConnection, useNow, useService, type LiveService } from '../api/liveState'
 import { healthQuery, useConfig, useMetrics } from '../api/queries'
-import { ACTIONS, title, useControl } from '../components/useControl'
+import { ACTIONS, useControl } from '../components/useControl'
 import { ActionIcon } from '../components/ActionIcon'
 import { CopyServiceUrl } from '../components/CopyServiceUrl'
 import { actionForKey, useKeys } from '../components/keys'
@@ -88,8 +88,8 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
             {isManaged &&
               ACTIONS.map(a => (
                 <button key={a} {...control.button(s, a, `btn notch${a === 'start' && can(s, 'start') ? ' ink' : ''}`)}>
-                  <ActionIcon action={a} busy={control.running(s.id, a)} />
-                  {title(a)}
+                  <ActionIcon action={a} busy={control.busy(s, a)} />
+                  {control.label(s, a)}
                 </button>
               ))}
           </div>

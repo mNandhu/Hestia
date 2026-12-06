@@ -71,6 +71,12 @@ class ServiceView(BaseModel):
     state: LifecycleState | None
     state_age_s: float | None
     in_flight: int
+    # Of `in_flight`, proxied websockets that are open.
+    open_sockets: int
+    # The action whose stop is waiting for in-flight requests and open sockets
+    # to end (a restart's stop phase is `restart`), or None. The same action
+    # with `force=true` skips the wait and closes the sockets.
+    draining: Literal["stop", "restart"] | None
     waiting: int
     idle_s: float
     idle_timeout_s: float | None
@@ -126,6 +132,8 @@ def service_view(inst: ServiceInstance) -> ServiceView:
         state=lc.state if lc.manages_lifecycle else None,
         state_age_s=round(lc.state_for(), 1) if lc.manages_lifecycle else None,
         in_flight=lc.in_flight,
+        open_sockets=lc.open_sockets,
+        draining=(("restart" if inst.restarting else "stop") if lc.draining else None),
         waiting=lc.waiting,
         idle_s=round(lc.idle_for(), 1),
         idle_timeout_s=s.idle_timeout_s if s.has_driver else None,

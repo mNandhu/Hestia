@@ -160,6 +160,9 @@ async def hops(tmp_path):
         # Nothing listens on port 9 (discard) on test machines.
         "gone": {"upstream": "http://127.0.0.1:9", "timeouts": {"connect_s": 2}},
         "failing": marker.service(start_exit=1, upstream=f"http://127.0.0.1:{up_port}"),
+        "woken": Marker(tmp_path, "woken").service(
+            upstream=f"http://127.0.0.1:{up_port}/base"
+        ),
         "slow": Marker(tmp_path, "slow").service(
             start_delay_s=30, upstream=f"http://127.0.0.1:{up_port}/base"
         ),
@@ -343,3 +346,65 @@ async def test_a_client_leaving_during_a_stalled_upstream_handshake(hops):
     # Freed when the client left, not after the upstream's handshake timeout.
     await hops.settled("echo")
     assert hops.metrics("echo").errors == {"client_closed": 1}
+
+
+async def test_a_stop_waits_for_open_sockets_until_forced(hops):
+    """An open socket keeps a manual stop draining (shown in the view) until a
+    forced stop closes it (1001), then the stop goes ahead."""
+    from hestia.api.views import service_view
+
+    rt = hops.app.state.runtime
+    view = lambda: service_view(rt.instance("woken"))  # noqa: E731
+    async with connect(hops.url + "/woken", open_timeout=DEADLINE_S) as ws:
+        await ws.recv()
+        assert (view().open_sockets, view().in_flight, view().draining) == (1, 1, None)
+
+        draining_stop = asyncio.create_task(rt.control("woken", "stop"))
+        async with asyncio.timeout(DEADLINE_S):
+            while not view().draining:
+                await asyncio.sleep(0.01)
+        assert (view().state, view().draining) == ("stopping", "stop")
+        await asyncio.sleep(0.2)
+        assert not draining_stop.done()  # still waiting for the socket
+
+        forced = await rt.control("woken", "stop", force=True)
+        assert forced.ok
+        with pytest.raises(ConnectionClosed) as e:
+            await ws.recv()
+        assert (e.value.rcvd.code, e.value.rcvd.reason) == (1001, "service stopping")
+    assert (await draining_stop).ok
+    await hops.settled("woken")
+    v = view()
+    assert (v.state, v.open_sockets, v.draining) == ("cold", 0, None)
+    assert hops.upstream.disconnects[-1] == 1001
+
+
+async def test_a_forced_stop_closes_open_sockets(hops):
+    rt = hops.app.state.runtime
+    async with connect(hops.url + "/woken", open_timeout=DEADLINE_S) as ws:
+        await ws.recv()
+        assert (await rt.control("woken", "stop", force=True)).ok
+        with pytest.raises(ConnectionClosed) as e:
+            await ws.recv()
+        assert e.value.rcvd.code == 1001
+    await hops.settled("woken")
+    assert hops.lifecycle("woken").open_sockets == 0
+
+
+async def test_a_waiting_restart_is_reported_as_such(hops):
+    from hestia.api.views import service_view
+
+    rt = hops.app.state.runtime
+    view = lambda: service_view(rt.instance("woken"))  # noqa: E731
+    async with connect(hops.url + "/woken", open_timeout=DEADLINE_S) as ws:
+        await ws.recv()
+        restart = asyncio.create_task(rt.control("woken", "restart"))
+        async with asyncio.timeout(DEADLINE_S):
+            while not view().draining:
+                await asyncio.sleep(0.01)
+        assert view().draining == "restart"
+        assert (await rt.control("woken", "restart", force=True)).ok
+        with pytest.raises(ConnectionClosed):
+            await ws.recv()
+    assert (await restart).ok
+    assert (view().state, view().draining) == ("ready", None)

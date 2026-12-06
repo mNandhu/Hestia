@@ -15,7 +15,7 @@ test('Stop drains an in-flight proxy request before putting the service to sleep
     await expect(dialog).toContainText('1 request in flight')
     await expect(dialog).toContainText('Hestia lets the one in flight finish first')
     await dialog.getByRole('button', { name: 'Stop when they finish' }).click()
-    await expect(sleeper.getByText('Going to sleep', { exact: true })).toBeVisible()
+    await expect(sleeper.getByText('Waiting for requests to finish', { exact: true })).toBeVisible()
     await expect(sleeper.getByText('Letting 1 finish', { exact: true })).toBeVisible()
     expect(existsSync(hestia.marker)).toBe(true) // still up: the stop waits for the request
 
@@ -44,6 +44,29 @@ test('Cancel leaves a busy service alone; Stop now stops it with the request sti
     expect(existsSync(hestia.marker)).toBe(true)
 
     await sleeper.getByRole('button', { name: 'Stop sleeper' }).click()
+    await dialog.getByRole('button', { name: 'Stop now' }).click()
+    await expect(sleeper.getByText('Asleep', { exact: true })).toBeVisible()
+    expect(existsSync(hestia.marker)).toBe(false)
+  } finally {
+    hestia.release()
+    if (!response.bodyUsed) await response.body?.cancel()
+  }
+})
+
+test('A stop that waits can be forced from the Stop now button', async ({ page, signIn, hestia }) => {
+  await signIn()
+  const response = await fetch(hestia.proxyUrl + '/services/sleeper/hold', { signal: AbortSignal.timeout(15_000) })
+  try {
+    const sleeper = serviceRow(page, 'sleeper')
+    await expect(sleeper.getByText('Serving 1', { exact: true })).toBeVisible()
+    const dialog = page.getByRole('dialog')
+    await sleeper.getByRole('button', { name: 'Stop sleeper' }).click()
+    await dialog.getByRole('button', { name: 'Stop when they finish' }).click()
+    await expect(sleeper.getByText('Waiting for requests to finish', { exact: true })).toBeVisible()
+
+    // The waiting stop's button is now the override.
+    await sleeper.getByRole('button', { name: 'Stop now sleeper' }).click()
+    await expect(dialog).toContainText('1 request in flight may break')
     await dialog.getByRole('button', { name: 'Stop now' }).click()
     await expect(sleeper.getByText('Asleep', { exact: true })).toBeVisible()
     expect(existsSync(hestia.marker)).toBe(false)

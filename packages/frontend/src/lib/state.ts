@@ -26,7 +26,10 @@ export function stateLabel(s: ServiceView): string {
   switch (s.state) {
     case 'ready': return s.ready_assumed ? 'Awake*' : 'Awake'
     case 'starting': return 'Waking'
-    case 'stopping': return 'Going to sleep'
+    case 'stopping':
+      // A stop that waits: for open sockets first (they don't end on their own), else for requests.
+      if (s.draining) return s.open_sockets ? 'Waiting for sockets to close' : 'Waiting for requests to finish'
+      return 'Going to sleep'
     case 'cold': return 'Asleep'
     case 'failed': return 'Failed'
     case 'unknown': return 'Unknown'
