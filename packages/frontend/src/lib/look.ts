@@ -1,6 +1,6 @@
 // The one-line reasons and counters next to a service's state, shared by the Services list, the service
 // page and Activity. Counters tick between stream updates from `at` (when the view arrived).
-import { idleNow, type LiveService } from '../api/live'
+import { idleNow, type LiveService } from '../api/liveState'
 import type { OperationRecord, ServiceView } from '../api/client'
 import { dur, secs } from './state'
 

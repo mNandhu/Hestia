@@ -7,14 +7,12 @@
 import { useMutation, useMutationState } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { ApiError, api, unwrap, type Schemas, type ServiceView } from '../api/client'
-import { useConnection, type LiveService } from '../api/live'
+import { useConnection, type LiveService } from '../api/liveState'
 import { keys, queryClient, sessionEpoch } from '../api/query'
 import { can, managed, plural, secs, type Action } from '../lib/state'
 import { errorLine } from '../lib/look'
-import { Loader } from '../pixel/sprites'
-import { useDialog } from '../ui/dialog'
-import { Icon, type IconName } from '../ui/icon'
-import { useToast } from '../ui/toast'
+import { useDialog } from '../ui/dialogContext'
+import { useToast } from '../ui/toastContext'
 
 type Vars = { id: string; action: Action; force: boolean; epoch: number }
 type Result = Schemas['OperationResultView']
@@ -139,11 +137,5 @@ function drainQuestion(s: ServiceView, action: Exclude<Action, 'start'>) {
   }
 }
 
-const ICON: Record<Action, IconName> = { start: 'play', stop: 'stop', restart: 'restart' }
 export const ACTIONS: Action[] = ['start', 'stop', 'restart']
 export const title = (a: Action) => a[0].toUpperCase() + a.slice(1)
-
-/** The action's icon, or the loader while it runs. */
-export function ActionIcon({ action, busy }: { action: Action; busy: boolean }) {
-  return busy ? <Loader cell={3} reverse={action === 'stop'} /> : <Icon name={ICON[action]} />
-}

@@ -231,11 +231,28 @@ describe('a page across the stream and the REST history', () => {
 
   it('a reconnect snapshot replaces the stream copy; the REST copy stays until its refetch', () => {
     const page = new Page().snapshot(server.slice(0, 20)).refetch(server.slice(0, 20))
-    page.snapshot(server) // missed 40 while away
-    expect(page.history.ops[0].started_at).toBe(59) // the stream's newer ones show at once
-    expect(page.history.ops).toHaveLength(20 + 10)
+    page.snapshot(server.slice(0, 25)) // missed 5 while away: the snapshot still overlaps
+    expect(page.history.ops[0].started_at).toBe(24)
+    expect(page.history.ops).toHaveLength(25)
+    page.refetch(server.slice(0, 25))
+    expect(page.history.ops).toHaveLength(25)
+  })
+
+  it('a reconnect that missed more than the snapshot holds never shows stale REST data as continuous', () => {
+    const page = new Page().snapshot(server.slice(0, 20)).refetch(server.slice(0, 20))
+    page.snapshot(server) // missed 40 while away: 20..49 are in neither source
+    const h = page.history
+    expect(h.capped).toBe(true)
+    expect(times(h)).toEqual([59, 58, 57, 56, 55, 54, 53, 52, 51, 50]) // nothing from before the gap
     page.refetch(server)
+    expect(page.history).toMatchObject({ capped: true, loaded: true })
     expect(page.history.ops).toHaveLength(HISTORY_MAX)
+  })
+
+  it('a stream copy older than the REST copy (a server restart before the reconnect) hides nothing', () => {
+    const page = new Page().snapshot(server.slice(0, 10))
+    page.refetch([op('start', 100)]) // the new server's history, read before the stream is back
+    expect(times(page.history)[0]).toBe(100)
   })
 
   it("a failed REST read leaves the stream's operations and says so", () => {

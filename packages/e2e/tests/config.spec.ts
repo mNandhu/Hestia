@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import type { Page } from '@playwright/test'
 import { expect, test } from './fixtures'
 
 const configPage = '/config/sleeper'
@@ -84,4 +85,100 @@ test('leaving a dirty config form asks whether to discard the edits', async ({ p
   await services.click()
   await dialog.getByRole('button', { name: 'Discard changes' }).click()
   await expect(page).toHaveURL(/\/services$/)
+})
+
+test('Remove service asks first, then deletes the service from the file and the picker', async ({ page, signIn, hestia }) => {
+  await signIn('/config/broken')
+  const picker = page.getByRole('navigation', { name: 'Services in hestia.yml' })
+  await expect(picker.getByRole('link', { name: /broken/ })).toBeVisible()
+  const dialog = page.getByRole('dialog')
+
+  await page.getByRole('button', { name: 'Remove service' }).click()
+  await expect(dialog).toContainText('Remove broken from hestia.yml?')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  expect(await readFile(hestia.configPath, 'utf8')).toContain('broken:')
+
+  await page.getByRole('button', { name: 'Remove service' }).click()
+  await dialog.getByRole('button', { name: 'Remove service' }).click()
+  await expect(page.getByText('Service removed', { exact: true })).toBeVisible()
+  await expect(page).toHaveURL(/\/config$/)
+  await expect(picker.getByRole('link', { name: /broken/ })).toHaveCount(0)
+  await expect(picker.getByRole('link', { name: /sleeper/ })).toBeVisible()
+  const file = await readFile(hestia.configPath, 'utf8')
+  expect(file).not.toContain('broken:')
+  expect(file).toContain('sleeper:')
+})
+
+/** Answer the next config PUT with the server's 422 for the given issues, by service id. */
+async function rejectWith(page: Page, issues: Record<string, { loc: string[]; msg: string }[]>) {
+  await page.route(new RegExp(`${configApi}/services/[^/]+$`), route => {
+    if (route.request().method() !== 'PUT') return route.fallback()
+    return route.fulfill({
+      status: 422,
+      contentType: 'application/json',
+      body: JSON.stringify({ kind: 'invalid_config', message: 'invalid service definitions', issues }),
+    })
+  }, { times: 1 })
+}
+
+test('a 422 on the open service marks its fields and moves focus to the first one', async ({ page, signIn }) => {
+  await signIn(configPage)
+  const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
+  const upstream = page.getByLabel('Upstream', { exact: true })
+  await idle.fill('450')
+  await rejectWith(page, { sleeper: [
+    { loc: ['upstream'], msg: 'Input should be a valid URL' },
+    { loc: ['idle_timeout_s'], msg: 'Input should be greater than 0' },
+  ] })
+  await page.getByRole('button', { name: 'Save changes' }).click()
+
+  await expect(idle).toHaveAttribute('aria-invalid', 'true')
+  await expect(idle).toHaveAccessibleDescription(/Input should be greater than 0/)
+  await expect(upstream).toHaveAttribute('aria-invalid', 'true')
+  // The first marked field in the form, not the first in the response.
+  const first = await page.locator('form [aria-invalid="true"]').first().getAttribute('id')
+  await expect(page.locator(`#${first}`)).toBeFocused()
+  await expect(page.getByRole('navigation', { name: 'Services in hestia.yml' }).getByRole('link', { name: /sleeper/ })).toContainText('2 errors')
+
+  // Editing a field clears its own error only.
+  await idle.fill('500')
+  await expect(idle).not.toHaveAttribute('aria-invalid', 'true')
+  await expect(upstream).toHaveAttribute('aria-invalid', 'true')
+})
+
+test('a 422 on another service shows its badge in the picker, and discarding clears only the open one', async ({ page, signIn }) => {
+  await signIn(configPage)
+  const picker = page.getByRole('navigation', { name: 'Services in hestia.yml' })
+  const sleeper = picker.getByRole('link', { name: /sleeper/ })
+  const broken = picker.getByRole('link', { name: /broken/ })
+  const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
+  await idle.fill('450')
+  await rejectWith(page, {
+    broken: [{ loc: ['max_waiting'], msg: 'Input should be greater than 0' }],
+    sleeper: [{ loc: ['idle_timeout_s'], msg: 'Input should be greater than 0' }],
+  })
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(sleeper).toContainText('1 error')
+  await expect(broken).toContainText('1 error')
+
+  // Switching away from the edited service and discarding drops its errors; the other service keeps its own.
+  await broken.click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Discard changes' }).click()
+  await expect(page).toHaveURL(/\/config\/broken$/)
+  await expect(sleeper).not.toContainText('error')
+  await expect(broken).toContainText('1 error')
+  await expect(page.getByLabel('Queue limit', { exact: true })).toHaveAttribute('aria-invalid', 'true')
+})
+
+test('a 422 that names only another service points at the picker and leaves focus alone', async ({ page, signIn }) => {
+  await signIn(configPage)
+  const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
+  await idle.fill('450')
+  await rejectWith(page, { broken: [{ loc: ['max_waiting'], msg: 'Input should be greater than 0' }] })
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByText('Fix the service definitions marked in the picker.')).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Services in hestia.yml' }).getByRole('link', { name: /broken/ })).toContainText('1 error')
+  await expect(idle).not.toHaveAttribute('aria-invalid', 'true')
+  await expect(idle).not.toBeFocused()
 })

@@ -1,7 +1,6 @@
-import { createContext, use, useCallback, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type ReactNode } from 'react'
 
-type Toast = (message: string) => void
-const ToastContext = createContext<Toast>(() => {})
+import { ToastContext, type Toast } from './toastContext'
 
 /** One toast at a time, bottom centre, ~2.4 s. The only element with a shadow. */
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -19,5 +18,3 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     </ToastContext>
   )
 }
-
-export const useToast = () => use(ToastContext)

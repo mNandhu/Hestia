@@ -59,8 +59,22 @@ export type Full = { data: OperationRecord[] | undefined; isError: boolean }
  * truncated snapshot or a short one plus what finished since, and can't be told apart.
  */
 export function mergeHistory(full: Full | undefined, recent: readonly OperationRecord[] | undefined): History {
-  const all = newestFirst([...(full?.data ?? []), ...(recent ?? [])])
-  const capped = all.length > HISTORY_MAX || (full?.data ? full.data.length >= HISTORY_MAX : (recent?.length ?? 0) >= SNAPSHOT_MAX)
+  // A full snapshot's worth of stream operations that share nothing with the REST copy may sit past a gap
+  // (a reconnect that missed more than the snapshot holds), and the REST copy is then stale. Drawing both
+  // would let the strip show one state across the gap, so keep only the stream's side and call it capped;
+  // the refetch brings the rest back. Fewer than SNAPSHOT_MAX means the stream holds everything: no gap.
+  // Only when the stream is the newer side: a stream list still from before a server restart, next to a
+  // fresh REST read of the new server, is the stale one and must not hide that read.
+  const rest = full?.data ?? []
+  const seen = new Set(rest.map(opKey))
+  const newest = (ops: readonly OperationRecord[]) => Math.max(...ops.map(o => o.started_at))
+  const gap =
+    (recent?.length ?? 0) >= SNAPSHOT_MAX &&
+    rest.length > 0 &&
+    !recent!.some(o => seen.has(opKey(o))) &&
+    newest(recent!) > newest(rest)
+  const all = newestFirst(gap ? recent! : [...rest, ...(recent ?? [])])
+  const capped = gap || all.length > HISTORY_MAX || (full?.data ? full.data.length >= HISTORY_MAX : (recent?.length ?? 0) >= SNAPSHOT_MAX)
   const failed = !full?.data && !!full?.isError
   return { ops: all.slice(0, HISTORY_MAX), capped, loaded: !!full?.data || failed, failed }
 }

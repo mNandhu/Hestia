@@ -2,6 +2,7 @@
 // flight), moon = asleep, x = failed, q = unknown, plug = not managed, dot = the live indicator. Always shown
 // next to a text label, so they're aria-hidden. The pixel loader: 3×3 cells lighting in turn.
 import type { CSSProperties } from 'react'
+import { cells } from './cells'
 
 const SPRITES = {
   sun: {
@@ -17,9 +18,6 @@ const SPRITES = {
 } satisfies Record<string, { color: string; px: string[]; rays?: string[] }>
 
 export type SpriteName = keyof typeof SPRITES
-
-const cells = (rows: string[], mark: string) =>
-  rows.flatMap((row, y) => [...row].flatMap((c, x) => (c === mark ? [[x, y] as const] : [])))
 
 /** A state sprite, `size` px square (use multiples of 7: 14 in lists, 21 in tables, 42 in headers). */
 export function Sprite({ name, size = 14, busy = false }: { name: SpriteName; size?: number; busy?: boolean }) {
@@ -41,7 +39,3 @@ export function Loader({ cell = 3, reverse = false, color }: { cell?: number; re
     </span>
   )
 }
-
-/** The wordmark's star alone (favicon, login sky). */
-export const STAR = ['...x...', '...x...', '..xxx..', 'xxxxxxx', '..xxx..', '...x...', '...x...']
-export const starRects = cells(STAR, 'x').map(([x, y]) => `<rect x="${x}" y="${y}" width="1" height="1"/>`).join('')

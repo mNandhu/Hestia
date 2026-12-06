@@ -1,5 +1,5 @@
 import { Icon } from '../ui/icon'
-import { useToast } from '../ui/toast'
+import { useToast } from '../ui/toastContext'
 
 type CopyServiceUrlProps = {
   id: string

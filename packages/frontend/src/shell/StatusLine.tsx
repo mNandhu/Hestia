@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { useConfigRevision, useConnection, useNow, useServices } from '../api/live'
+import { useConfigRevision, useConnection, useNow, useServices } from '../api/liveState'
 import { useConfig, useMetrics } from '../api/queries'
-import { SpeechBubble, useHestiaHover, usePeek, useHerElsewhere } from '../pixel/Peek'
+import { SpeechBubble } from '../pixel/Peek'
+import { useHestiaHover, usePeek, useHerElsewhere } from '../pixel/usePeek'
 import { Loader, Sprite } from '../pixel/sprites'
 import type { Mood } from '../pixel/hestia'
-import { useBooted } from './boot'
+import { useBooted } from './bootContext'
 import { herSays, moodOf } from './mood'
 
 const EDITS = { exec: 'all edits allowed', routing: 'edits up to routing', tuning: 'edits up to tuning', off: 'edits off' } as const

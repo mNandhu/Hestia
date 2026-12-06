@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
-import { useServices } from '../api/live'
-import { starRects } from '../pixel/sprites'
+import { useServices } from '../api/liveState'
+import { starRects } from '../pixel/cells'
 import { groups } from '../lib/state'
 
 /** The favicon is the star: red when something needs attention, amber while something is changing, the

@@ -1,6 +1,6 @@
 // Hestia's mood in the status line follows the fleet, and what she says when hovered gathers the facts
 // behind it (all of them are on the page anyway). Spec: docs/design/README.md, "Hestia".
-import { idleNow, type Connection, type LiveService } from '../api/live'
+import { idleNow, type Connection, type LiveService } from '../api/liveState'
 import type { Mood } from '../pixel/hestia'
 import { errorLine } from '../lib/look'
 import { dur, groups, managed, plural } from '../lib/state'

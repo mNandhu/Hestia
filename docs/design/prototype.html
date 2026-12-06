@@ -91,7 +91,7 @@ main { max-width: 1320px; margin: 0 auto; padding: 28px 32px 88px; position: rel
 .pb.t-fail { background: var(--fail); }
 .pb.t-sleep { background: var(--pb-sleep); color: var(--pb-sleep-t); }
 .pb.t-unknown { background: repeating-conic-gradient(var(--ink-3) 0 25%, transparent 0 50%) 0 0 / 4px 4px; color: var(--ink); }
-.pb.t-always { background: var(--ink); color: var(--on-ink); }
+.pb.t-unmanaged { background: var(--ink); color: var(--on-ink); }
 @keyframes blink { 50% { opacity: .55; } }
 
 /* keyboard selection: pixel corner brackets, like a game menu cursor */
@@ -192,7 +192,7 @@ body.stale .stale-note { display: flex; }
 
 .state { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; white-space: nowrap; }
 .state.awake { color: var(--awake-t); } .state.change { color: var(--change-t); } .state.fail { color: var(--fail-t); }
-.state.sleep { color: var(--ink-2); } .state.unknown { color: var(--ink-2); } .state.always { color: var(--ink); }
+.state.sleep { color: var(--ink-2); } .state.unknown { color: var(--ink-2); } .state.unmanaged { color: var(--ink); }
 .note { display: block; color: var(--ink-3); font-size: 12.5px; margin-top: 2px; }
 
 .panel { background: var(--surface); border: 1px solid var(--line); }
@@ -435,7 +435,7 @@ document.querySelectorAll('[data-wm]').forEach(el => {
 });
 
 // ---------------- pixel sprites (7x7, same grid as the wordmark) ----------------
-// sun = awake (rays flicker while serving), moon = asleep, x = failed, ? = unknown, plug = always on
+// sun = awake (rays flicker while serving), moon = asleep, x = failed, ? = unknown, plug = not managed
 const SPRITES = {
   sun:  { color: 'var(--awake)', rays: ['r..r..r', '.......', '.......', 'r.....r', '.......', '.......', 'r..r..r'],
           px:   ['.......', '.......', '..xxx..', '..xxx..', '..xxx..', '.......', '.......'] },
@@ -504,7 +504,7 @@ function look(s, z = 21) { // [sprite html, label, tone, note]; z = sprite size 
     case 'cold': return [sprite('moon', z), 'Asleep', 'sleep', 'Wakes on the next request'];
     case 'failed': return [sprite('x', z), 'Failed', 'fail', `${s.last_error.kind}, exit ${s.last_error.exit_code}`];
     case 'unknown': return [sprite('q', z), 'Unknown', 'unknown', 'Status command timed out'];
-    case null: return [sprite('plug', z), 'Always on', 'always', 'Proxied only'];
+    case null: return [sprite('plug', z), 'Always on', 'unmanaged', 'Proxied only'];
   }
 }
 function fx(s) { // a state change in the last 0.8s plays its transition; the negative delay resumes it across re-renders
@@ -787,7 +787,7 @@ const STAR = ['...x...', '...x...', '..xxx..', 'xxxxxxx', '..xxx..', '...x...', 
 const starRects = STAR.flatMap((row, y) => [...row].map((c, x) => c === 'x' ? `<rect x="${x}" y="${y}" width="1" height="1"/>` : '')).join('');
 let favColor = '';
 const tone = s => s.state === 'ready' ? 'awake' : (s.state === 'starting' || s.state === 'stopping') ? 'change' : s.state === 'failed' ? 'fail'
-  : s.state === 'unknown' ? 'unknown' : s.state === 'cold' ? 'sleep' : 'always';
+  : s.state === 'unknown' ? 'unknown' : s.state === 'cold' ? 'sleep' : 'unmanaged';
 let offline = QP.has('offline'), upSince = now() - (3 * 86400 + 4 * 3600 + 12 * 60);
 function renderChrome() {
   const pulse = document.getElementById('pulse');

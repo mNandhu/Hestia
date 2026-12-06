@@ -46,7 +46,7 @@ main { max-width: 1320px; margin: 0 auto; padding: 28px 32px 88px; position: rel
 .pb.t-fail { background: var(--fail); }
 .pb.t-sleep { background: var(--pb-sleep); color: var(--pb-sleep-t); }
 .pb.t-unknown { background: repeating-conic-gradient(var(--ink-3) 0 25%, transparent 0 50%) 0 0 / 4px 4px; color: var(--ink); }
-.pb.t-always { background: var(--ink); color: var(--on-ink); }
+.pb.t-unmanaged { background: var(--ink); color: var(--on-ink); }
 @keyframes blink { 50% { opacity: .55; } }
 
 /* keyboard selection: pixel corner brackets, like a game menu cursor */
@@ -160,7 +160,7 @@ body.stale .stale-note { display: flex; }
 
 .state { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; white-space: nowrap; }
 .state.awake { color: var(--awake-t); } .state.change { color: var(--change-t); } .state.fail { color: var(--fail-t); }
-.state.sleep { color: var(--ink-2); } .state.unknown { color: var(--ink-2); } .state.always { color: var(--ink); }
+.state.sleep { color: var(--ink-2); } .state.unknown { color: var(--ink-2); } .state.unmanaged { color: var(--ink); }
 .note { display: block; color: var(--ink-3); font-size: 12.5px; margin-top: 2px; }
 
 .panel { background: var(--surface); border: 1px solid var(--line); }

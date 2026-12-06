@@ -3,7 +3,7 @@
 import { memo } from 'react'
 import type { OperationRecord, ServiceView } from '../api/client'
 import { serverTime } from '../lib/clock'
-import type { LiveService } from '../api/live'
+import type { LiveService } from '../api/liveState'
 import { transition } from '../lib/changes'
 import { asleepFor, eventText, segments, sleepsIn } from '../lib/look'
 import { dur, spriteFor } from '../lib/state'

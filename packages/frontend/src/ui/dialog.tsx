@@ -2,16 +2,10 @@
 // finishes it; reduced motion shows it at once), a blinking ▼. For actions that need a choice, not for
 // every click. A native modal <dialog>: focus stays inside and the page behind is inert. Esc or a click
 // outside cancels (resolves null); so does leaving the page or the session. Focus returns to where it was.
-import { createContext, use, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLocation } from 'react-router'
 import { useReducedMotion } from './motion'
-
-export type DialogButton<T> = { label: string; value: T; primary?: boolean; quiet?: boolean }
-/** `text`: plain text; `*words*` are shown bold once typed out. */
-export type DialogOptions<T> = { text: string; buttons: DialogButton<T>[] }
-type Ask = <T>(o: DialogOptions<T>) => Promise<T | null>
-
-const DialogContext = createContext<Ask>(() => Promise.resolve(null))
+import { DialogContext, type Ask, type DialogOptions } from './dialogContext'
 
 type Open = DialogOptions<unknown> & { resolve: (v: unknown) => void }
 
@@ -44,9 +38,6 @@ export function DialogProvider({ children }: { children: ReactNode }) {
     </DialogContext>
   )
 }
-
-/** `const ask = useDialog(); const choice = await ask({ text, buttons })` (null when cancelled). */
-export const useDialog = () => use(DialogContext)
 
 function Box({ o, close }: { o: Open; close: (v: unknown) => void }) {
   const plain = o.text.replace(/\*/g, '')

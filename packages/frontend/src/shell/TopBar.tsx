@@ -4,9 +4,9 @@ import { useLogout } from '../api/session'
 import { useKeys } from '../components/keys'
 import { Wordmark } from '../pixel/Wordmark'
 import { Icon } from '../ui/icon'
-import { useToast } from '../ui/toast'
+import { useToast } from '../ui/toastContext'
 import { FleetBar } from './FleetBar'
-import { useSearch } from './search'
+import { useSearch } from './searchContext'
 import { ThemeMenu } from './ThemeSwitch'
 
 export function TopBar() {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { LiveService } from '../api/live'
+import type { LiveService } from '../api/liveState'
 import { asleepFor, reason } from './look'
 
 const starting: LiveService = {

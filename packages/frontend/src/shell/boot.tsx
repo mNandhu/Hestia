@@ -1,12 +1,8 @@
-import { createContext, use, useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useSession } from '../api/session'
 import { Wordmark } from '../pixel/Wordmark'
 import { Loader } from '../pixel/sprites'
-
-const BootContext = createContext(false)
-
-/** True once the boot screen has gone: one-shot animations (her jolt, the login cast) wait for it. */
-export const useBooted = () => use(BootContext)
+import { BootContext } from './bootContext'
 
 /** The boot screen: letters drop in, the star pops, the loader runs, until the session is known (and at
  * least long enough for the drop-in to be seen). */
