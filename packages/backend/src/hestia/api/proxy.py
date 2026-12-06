@@ -43,6 +43,7 @@ async def proxy(
         request,
         error_response,
         record_request=inst.reports.request,
+        trusted_proxies=rt.settings.trusted_proxies,
     )
 
 

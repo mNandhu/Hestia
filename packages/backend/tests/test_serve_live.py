@@ -312,6 +312,22 @@ async def test_a_cancelled_request_before_any_signal_is_still_logged(tmp_path):
     assert "CancelledError" in child.stderr()
 
 
+async def test_the_proxy_listener_ignores_forwarding_headers_from_loopback(tmp_path):
+    """uvicorn would trust them from 127.0.0.1 (FORWARDED_ALLOW_IPS) and rewrite
+    the client address; the proxy listener must keep the real peer."""
+    async with serving(tmp_path, "none") as child:
+        await child.up()
+        async with child.proxy() as p:
+            r = await p.get(
+                "/services/plain/xff", headers={"X-Forwarded-For": "9.9.9.9"}
+            )
+        await child.signal()
+        await child.exits()
+    assert r.text == "127.0.0.1"
+    assert "client_ip=127.0.0.1" in child.stderr()
+    assert "9.9.9.9" not in child.stderr()
+
+
 async def test_a_signal_during_startup_stops_cleanly(tmp_path):
     async with serving(tmp_path, "open") as child:
         await child.gate_entered()  # the proxy's lifespan is starting

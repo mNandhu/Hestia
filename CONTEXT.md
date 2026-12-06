@@ -26,8 +26,11 @@ Owner: `services/health_check.py`. The registry rejects control characters in
 
 **Proxy route** — `/services/<id>/<path>`. Forwards the method, raw path suffix
 when available, query and streaming body. It strips hop-by-hop headers and
-Hestia's session cookies, and sets its own forwarding headers, appending the
-client address to `X-Forwarded-For`. Owner: `api/proxy.py` →
+Hestia's session cookies, and sets its own forwarding headers: the peer's
+address starts a fresh `X-Forwarded-For` chain, and the actual scheme and `Host`
+become `X-Forwarded-Proto` and `X-Forwarded-Host`. A **trusted proxy** peer
+(`HESTIA_TRUSTED_PROXIES`) instead keeps its incoming chain, which gets the peer
+appended, and its proto and host. Owner: `api/proxy.py` →
 `services/proxy_stream.py`.
 
 **Streaming** — bodies are relayed chunk by chunk in both directions, never

@@ -1,3 +1,4 @@
+import re
 from html.parser import HTMLParser
 
 import httpx
@@ -86,6 +87,41 @@ def test_vendored_redoc_keeps_the_csp_patch():
     bundle = (ASSETS_DIR / "redoc-2.5.4" / "redoc.standalone.js").read_text()
     assert "n.nc||globalThis.document?.currentScript?.nonce" in bundle
     assert "cdn.redoc.ly" not in bundle
+
+
+def test_vendored_assets_do_not_point_at_source_maps():
+    """No `.map` files are shipped, so the comments only cause 404s in devtools."""
+    from hestia.api.docs import ASSETS_DIR
+
+    for path in ASSETS_DIR.rglob("*"):
+        if path.suffix in {".js", ".css"}:
+            assert not re.search(
+                r"^(//|/\*)# sourceMappingURL", path.read_text(), re.M
+            ), path
+
+
+@pytest.mark.parametrize(
+    ("path", "content_type"),
+    [
+        ("swagger-ui-5.32.14/LICENSE", "text/plain"),
+        ("swagger-ui-5.32.14/NOTICE", "text/plain"),
+        ("redoc-2.5.4/LICENSE", "text/plain"),
+        ("swagger-ui-5.32.14/swagger-ui.css", "text/css"),
+        ("redoc-2.5.4/redoc.standalone.js", "javascript"),
+    ],
+)
+async def test_docs_assets_have_a_content_type_and_nosniff(
+    make_client, upstream, path, content_type
+):
+    async with make_client(upstream) as (_, app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app.state.admin),
+            base_url="http://hestia.test:8081",
+        ) as client:
+            r = await client.get(f"/_docs/{path}")
+    assert r.status_code == 200
+    assert content_type in r.headers["Content-Type"]
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
 
 
 async def test_csp_stays_on_the_docs_pages(make_client, upstream):

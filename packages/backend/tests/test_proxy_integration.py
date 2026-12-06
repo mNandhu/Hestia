@@ -4,6 +4,7 @@ import httpx
 import pytest
 from pydantic import HttpUrl
 
+from conftest import SERVICES
 from fake_upstream import FakeUpstream, Stream, read_timeout, refuse
 
 
@@ -84,11 +85,141 @@ async def test_request_headers(make_client):
     # httpx sets its own `connection: keep-alive` for the upstream hop; the client's
     # Connection value (naming x-secret-hop) must not be forwarded.
     assert "x-secret-hop" not in h.get("connection", "")
-    assert h["x-forwarded-for"] == "1.2.3.4, 10.0.0.7"
+    # The peer (10.0.0.7) is not a trusted proxy: the client's claims are dropped.
+    assert h.get_list("x-forwarded-for") == ["10.0.0.7"]
     assert h.get_list("x-forwarded-proto") == ["http"]
     assert h.get_list("x-forwarded-host") == ["hestia.test"]
     assert h.get_list("x-forwarded-prefix") == ["/services/ollama"]
     assert "x-forwarded-port" not in h and "forwarded" not in h
+
+
+SPOOF = {
+    "x-forwarded-for": "1.2.3.4, 5.6.7.8",
+    "x-forwarded-proto": "https",
+    "x-forwarded-host": "public.test",
+    "forwarded": "for=1.2.3.4;proto=https",
+}
+
+
+@pytest.mark.parametrize(
+    "trusted", ["10.0.0.7", "10.0.0.0/24", "192.0.2.1, 10.0.0.0/8"]
+)
+async def test_a_trusted_peer_extends_the_chain_and_keeps_proto_and_host(
+    make_client, trusted
+):
+    up = FakeUpstream()
+    async with make_client(up, trusted_proxies=trusted) as (c, _):
+        await c.get("/services/ollama/x", headers=SPOOF)
+    h = up.requests[0].headers
+    assert h.get_list("x-forwarded-for") == ["1.2.3.4, 5.6.7.8, 10.0.0.7"]
+    assert h.get_list("x-forwarded-proto") == ["https"]
+    assert h.get_list("x-forwarded-host") == ["public.test"]
+    assert "forwarded" not in h
+
+
+async def test_a_trusted_peer_without_forwarding_headers_gets_actual_values(
+    make_client,
+):
+    up = FakeUpstream()
+    async with make_client(up, trusted_proxies="10.0.0.7") as (c, _):
+        await c.get("/services/ollama/x")
+    h = up.requests[0].headers
+    assert h.get_list("x-forwarded-for") == ["10.0.0.7"]
+    assert h.get_list("x-forwarded-proto") == ["http"]
+    assert h.get_list("x-forwarded-host") == ["hestia.test"]
+
+
+@pytest.mark.parametrize("trusted", ["", "10.0.1.0/24", "10.0.0.8", "::1, fd00::/8"])
+async def test_an_untrusted_peer_gets_a_fresh_chain(make_client, trusted):
+    up = FakeUpstream()
+    async with make_client(up, trusted_proxies=trusted) as (c, _):
+        await c.get("/services/ollama/x", headers=SPOOF)
+    h = up.requests[0].headers
+    assert h.get_list("x-forwarded-for") == ["10.0.0.7"]
+    assert h.get_list("x-forwarded-proto") == ["http"]
+    assert h.get_list("x-forwarded-host") == ["hestia.test"]
+    assert "forwarded" not in h
+
+
+@pytest.mark.parametrize(
+    ("peer", "trusted", "is_trusted"),
+    [
+        ("fd00::7", "fd00::/64", True),
+        ("fd00::7", "fd00::7", True),
+        ("fd01::7", "fd00::/64", False),
+        ("::ffff:10.0.0.7", "10.0.0.0/24", True),  # IPv4-mapped
+        ("10.0.0.7", "fd00::/64", False),
+        ("not-an-ip", "10.0.0.0/8", False),  # e.g. a unix socket path
+    ],
+)
+def test_peer_trust_with_ipv6(peer, trusted, is_trusted):
+    from starlette.requests import Request
+
+    from hestia.core.config import Settings
+    from hestia.services.proxy_stream import _request_headers
+    from hestia.services.registry import Registry
+
+    service = Registry.from_dict(SERVICES).get("sub")
+    request = Request(
+        {
+            "type": "http",
+            "scheme": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [
+                (b"host", b"hestia.test"),
+                (b"x-forwarded-for", b"1.2.3.4"),
+                (b"x-forwarded-proto", b"https"),
+            ],
+            "client": (peer, 1234),
+        }
+    )
+    trusted_networks = Settings(trusted_proxies=trusted).trusted_proxies
+    h = dict(_request_headers(request, service, trusted_networks))
+    expected = f"1.2.3.4, {peer}" if is_trusted else peer
+    assert h[b"x-forwarded-for"] == expected.encode()
+    assert h[b"x-forwarded-proto"] == (b"https" if is_trusted else b"http")
+
+
+async def test_repeated_forwarded_for_lines_are_joined_for_a_trusted_peer(
+    make_client,
+):
+    up = FakeUpstream()
+    async with make_client(up, trusted_proxies="10.0.0.7") as (c, _):
+        await c.get(
+            "/services/ollama/x",
+            headers=[("x-forwarded-for", "1.1.1.1"), ("x-forwarded-for", "2.2.2.2")],
+        )
+    h = up.requests[0].headers
+    assert h.get_list("x-forwarded-for") == ["1.1.1.1, 2.2.2.2, 10.0.0.7"]
+
+
+async def test_a_trusted_peer_gets_one_proto_and_host_nearest_it(make_client):
+    up = FakeUpstream()
+    async with make_client(up, trusted_proxies="10.0.0.7") as (c, _):
+        await c.get(
+            "/services/ollama/x",
+            headers=[
+                ("x-forwarded-proto", "https"),
+                ("x-forwarded-proto", "http"),
+                ("x-forwarded-host", "a.test, b.test"),
+            ],
+        )
+    h = up.requests[0].headers
+    assert h.get_list("x-forwarded-proto") == ["http"]
+    assert h.get_list("x-forwarded-host") == ["b.test"]
+
+
+async def test_underscore_spellings_of_forwarding_headers_are_dropped(make_client):
+    up = FakeUpstream()
+    async with make_client(up) as (c, _):
+        await c.get(
+            "/services/ollama/x",
+            headers={"x_forwarded_for": "9.9.9.9", "X_Forwarded_Proto": "https"},
+        )
+    names = {k.lower() for k in up.requests[0].headers}
+    assert "x_forwarded_for" not in names and "x_forwarded_proto" not in names
+    assert up.requests[0].headers["x-forwarded-for"] == "10.0.0.7"
 
 
 async def test_response_keeps_repeated_headers_and_drops_hop_by_hop(make_client):

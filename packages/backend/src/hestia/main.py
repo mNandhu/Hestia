@@ -16,7 +16,6 @@ from http.cookiejar import CookieJar, DefaultCookiePolicy
 import httpx
 from fastapi import Depends, FastAPI
 from fastapi.routing import APIRoute
-from fastapi.staticfiles import StaticFiles
 
 from hestia import __version__
 from hestia.api import config, docs, events, metrics, proxy, services, session
@@ -60,7 +59,7 @@ def create_admin_app(runtime: Runtime) -> FastAPI:
     api_errors.install(app)
 
     app.include_router(docs.router)
-    app.mount(docs.ASSETS_URL, StaticFiles(directory=docs.ASSETS_DIR))
+    app.mount(docs.ASSETS_URL, docs.DocsAssets(directory=docs.ASSETS_DIR))
 
     @app.get("/health", include_in_schema=False)
     async def health():

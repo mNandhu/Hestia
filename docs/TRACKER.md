@@ -38,10 +38,10 @@ New items get the next free ID; never reuse one.
   - ✓ report a directory fsync failure as its own outcome: writes return `ConfigWriteView` with `synced`, and the Config page's toast says so (this commit);
   - [x] the control route may answer `202 pending` more often since start clipping: a start that ran out of time is settled by one more look (up to a `status` command's timeout plus a probe), which the bound didn't cover. `control_bound_s` now adds `ServiceHealth.assess_budget_s()` to a start and to a failed stop's settling look (this commit);
   - rename the internal tone `always` (ST-12, needs prototype CSS);
-  - [x] remove test-only public members (ST-8 rest): `ServiceLifecycle.relinquished`, `ReportChannel.open`, `EventBus.subscriber_count` and `CommandDriver.env` are gone; tests check behaviour or read private state through a named helper, and `ConfigDiff.empty` (this commit);
-  - a marker StreamHandler instead of the `type: ignore` in `core/logging_setup.py`;
+  - [x] remove test-only public members (ST-8 rest): `ServiceLifecycle.relinquished`, `ReportChannel.open`, `EventBus.subscriber_count` and `CommandDriver.env` are gone; tests check behaviour or read private state through a named helper (this commit). Left: `ConfigDiff.empty` (`config_store.py`, with the config-write work);
+  - ✓ a marker StreamHandler instead of the `type: ignore` in `core/logging_setup.py` (this commit);
   - re-enable `react/only-export-components`;
-  - docs-asset nits (`sourceMappingURL`, LICENSE content type, `nosniff` on `/_docs`);
+  - ✓ docs-asset nits (`sourceMappingURL`, LICENSE content type, `nosniff` on `/_docs`) (this commit);
   - e2e tests: a session 500 on refetch keeps the app up, no stale toast after sign-out then sign-in, Config "Remove service".
 - [ ] **H9** Architecture review: the candidates in `docs/reviews/2026-12-06-audit.md`. Folds in PR-5, PR-13, WK-1, WK-2, WK-7 and ST-9.
   - [x] Candidate 1: `InstanceSet` (`services/instance_set.py`) owns the Service instances; one synchronous `reconfigure(registry, commit)` does the busy check, builds, renames (disk and revision checks inside `commit`, after building; 412 still before 409) and swaps. (fb051f7)
@@ -185,7 +185,7 @@ regression test before the squash.
 
   A look owed survives a stop (`cold` owing a look). After a launch that may still take effect, the look (or the first recheck of the `unknown` it left) waits out the start timeout the launch had, fixed when the start failed; other `unknown` rechecks wait one idle timeout (D24) (this commit)
 - [x] **B20** Config writes still race external editors: an atomic save after the final check is overwritten, and a `chmod` during staging is reverted. A directory or FIFO repoint makes the 412 path raise or block. Fix: pin the parent dir fd and recheck just before the rename; use a nonblocking regular-file check. Done: every step goes through the directory descriptor opened at read (identity rechecked: a swapped directory is 412, and its temp file is cleaned up there); reads are nonblocking and refuse non-regular files (412 `revision: null` mid-write, 422 on read); the last recheck carries a `chmod` over. Left by design (documented in `_commit` and D27): a save or `chmod` in the few syscalls between the last recheck and `rename` (no compare-and-swap on POSIX). (this commit)
-- [ ] **B21** `X-Forwarded-For`: no trusted-hop handling; the incoming chain is appended to as is.
+- [x] **B21** `X-Forwarded-For`: no trusted-hop handling; the incoming chain is appended to as is. `HESTIA_TRUSTED_PROXIES` (D28); `hestia serve` runs the proxy listener with uvicorn `proxy_headers=False`. (this commit)
 
 ## Open questions
 

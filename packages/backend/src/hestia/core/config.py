@@ -1,10 +1,13 @@
 """Process settings (env / .env). Service definitions live in the registry YAML, not here."""
 
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+IPNetwork = IPv4Network | IPv6Network
 
 API_PREFIX = "/api/v1"
 PROXY_PREFIX = "/services"
@@ -47,6 +50,27 @@ class Settings(BaseSettings):
 
     # Seconds of silence on the SSE stream before a `: ping` comment (D23).
     sse_heartbeat_s: float = Field(default=15.0, gt=0)
+    # Peers whose `X-Forwarded-*` headers the proxy keeps and extends, as a
+    # comma-separated list of IPs and CIDRs (`HESTIA_TRUSTED_PROXIES`). For any
+    # other peer they are ignored and replaced (D28).
+    trusted_proxies: Annotated[tuple[IPNetwork, ...], NoDecode] = ()
+
+    @field_validator("trusted_proxies", mode="before")
+    @classmethod
+    def _parse_trusted_proxies(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        networks = []
+        for item in (part.strip() for part in v.split(",")):
+            if not item:
+                continue
+            try:
+                networks.append(ip_network(item, strict=False))
+            except ValueError:
+                raise ValueError(
+                    f"{item!r} is not an IP address or CIDR network"
+                ) from None
+        return tuple(networks)
 
     def api_key_error(self) -> str | None:
         """Why the gateway can't start for want of an API key, if it can't."""

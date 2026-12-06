@@ -6,6 +6,7 @@ from secrets import token_urlsafe
 from fastapi import APIRouter
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
 
 router = APIRouter(include_in_schema=False)
 
@@ -55,6 +56,20 @@ returns **412**. Check `edit_level` and `tiers` for allowed changes.
 # Pinned npm assets from swagger-ui-dist and redoc, shipped in the backend.
 ASSETS_DIR = Path(__file__).with_name("docs_assets")
 ASSETS_URL = "/_docs"
+
+
+class DocsAssets(StaticFiles):
+    """The vendored assets, never sniffed: the extensionless `LICENSE` and
+    `NOTICE` files would otherwise go out as `application/octet-stream`."""
+
+    def file_response(self, full_path, *args, **kwargs):
+        response = super().file_response(full_path, *args, **kwargs)
+        if not Path(full_path).suffix:
+            response.headers["Content-Type"] = "text/plain; charset=utf-8"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+
 _SWAGGER_ASSETS = f".{ASSETS_URL}/swagger-ui-5.32.14"
 _REDOC_ASSETS = f".{ASSETS_URL}/redoc-2.5.4"
 _FAVICON = f"{_SWAGGER_ASSETS}/favicon-32x32.png"

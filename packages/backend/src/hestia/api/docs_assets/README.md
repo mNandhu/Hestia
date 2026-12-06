@@ -9,8 +9,13 @@ sent with a nonce-based Content-Security-Policy (`api/docs.py`).
 | `swagger-ui-5.32.14/` | `npm pack swagger-ui-dist@5.32.14` | `sha512-nOA2pSQhcmODMUQZpJHYKNuwniDUqcOWGNaSCOoZv12FdOSJ9JxV95HtyRGNMqEBj6h6lCNTy20TgZDYTSuUIg==` |
 | `redoc-2.5.4/` | `npm pack redoc@2.5.4` (`bundles/`) | `sha512-M6jWhG1qoBnH6TFmzJnstyCZ87HmOY/UzDm78mHiYihEdlV/YcS9ogOo1NlElnJMeLsyxHFe2yFc4sNjHTrABQ==` |
 
-The Swagger UI files, the `LICENSE`/`NOTICE` files and all `*.LICENSE.txt`
-files are byte-identical to the packages.
+The Swagger UI JavaScript, the `LICENSE`/`NOTICE` files and all `*.LICENSE.txt`
+files are byte-identical to the packages. Two files lose their trailing
+`sourceMappingURL` comment (no `.map` files ship, so it only causes 404s):
+`swagger-ui.css` and `redoc.standalone.js`. Re-apply that on upgrade
+(`tests/test_docs_integration.py` checks it). `api/docs.py` serves the assets with
+`X-Content-Type-Options: nosniff` and the extensionless `LICENSE`/`NOTICE` as
+`text/plain`.
 
 ## ReDoc patch
 

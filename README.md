@@ -44,6 +44,11 @@ For dashboard end-to-end tests, install Chromium with
 
 - `HESTIA_API_KEY` (required) is the key you sign in with; `hestia serve` won't start without it.
 - `HESTIA_ADMIN_PORT` sets the management port (default `8081`).
+- `HESTIA_TRUSTED_PROXIES` lists the reverse proxies (IPs or CIDRs, comma-separated; default
+  none) whose `X-Forwarded-*` headers the proxy keeps and extends. For any other peer those
+  headers are ignored and the upstream gets the peer's address, scheme and `Host`. Set it
+  when a TLS terminator or another proxy sits in front of the proxy port. An invalid
+  value stops `hestia serve` at startup.
 - `HESTIA_WEB_DIR` overrides the dashboard directory, which defaults to `web/` inside
   the installed `hestia` package. Relative paths resolve against `HESTIA_HOME`.
 

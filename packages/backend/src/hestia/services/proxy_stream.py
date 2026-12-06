@@ -18,7 +18,8 @@ the first chunk), so cleanup can't live only in the body generator.
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from ipaddress import IPv6Address, ip_address
 from itertools import islice
 from time import perf_counter
 from urllib.parse import quote, unquote_to_bytes, urlsplit, urlunsplit
@@ -29,7 +30,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
-from hestia.core.config import PROXY_PREFIX
+from hestia.core.config import PROXY_PREFIX, IPNetwork
 from hestia.core.http import has_request_body
 from hestia.services.lifecycle_service import (
     AdmissionError,
@@ -57,11 +58,13 @@ HOP_BY_HOP = frozenset(
     }
 )
 # Hestia sets these itself; a client's values must never reach the upstream.
-# `Forwarded` (RFC 7239) and `X-Forwarded-Port` are dropped, not rewritten.
+# `Forwarded` (RFC 7239) and `X-Forwarded-Port` are dropped, not rewritten;
+# `_request_headers` rebuilds the others.
 _REPLACED_REQUEST_HEADERS = frozenset(
     {
         b"host",
         b"forwarded",
+        b"x-forwarded-for",
         b"x-forwarded-proto",
         b"x-forwarded-host",
         b"x-forwarded-port",
@@ -133,23 +136,58 @@ def strip_session_cookies(
     return out
 
 
-def _request_headers(request: Request, service: Service) -> list[tuple[bytes, bytes]]:
+def _is_trusted(host: str | None, trusted: Sequence[IPNetwork]) -> bool:
+    if not host or not trusted:
+        return False
+    try:
+        ip = ip_address(host)
+    except ValueError:
+        return False  # not an address (e.g. a unix socket path)
+    if isinstance(ip, IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return any(ip.version == net.version and ip in net for net in trusted)
+
+
+def _joined(request: Request, name: str) -> str:
+    return ", ".join(v for v in request.headers.getlist(name) if v.strip())
+
+
+def _last(request: Request, name: str) -> str:
+    """The entry nearest the trusted hop, for single-valued headers."""
+    values = [v.strip() for v in _joined(request, name).split(",")]
+    return next((v for v in reversed(values) if v), "")
+
+
+def _request_headers(
+    request: Request, service: Service, trusted: Sequence[IPNetwork] = ()
+) -> list[tuple[bytes, bytes]]:
+    """Upstream request headers. From a peer outside `trusted` (the default),
+    incoming `X-Forwarded-*` values are ignored: anyone can send them. A trusted
+    peer's chain is extended with the peer, and its proto and host are kept."""
     headers = [
         (k, v)
         for k, v in strip_session_cookies(
             strip_hop_by_hop(request.headers.raw), b"cookie"
         )
-        if k.lower() not in _REPLACED_REQUEST_HEADERS
+        # Some upstream servers (WSGI/CGI) read `_` as `-`, so
+        # `X_Forwarded_For` would reach them as the real header.
+        if k.lower().replace(b"_", b"-") not in _REPLACED_REQUEST_HEADERS
     ]
-    client_ip = request.client.host if request.client else None
-    prior = request.headers.get("x-forwarded-for")
-    if client_ip:
-        xff = f"{prior}, {client_ip}" if prior else client_ip
-        headers = [(k, v) for k, v in headers if k.lower() != b"x-forwarded-for"]
+    peer = request.client.host if request.client else None
+    believe = _is_trusted(peer, trusted)
+    chain = _joined(request, "x-forwarded-for") if believe else ""
+    xff = ", ".join(p for p in (chain, peer) if p)
+    if xff:
         headers.append((b"x-forwarded-for", xff.encode("latin-1")))
+    proto = (_last(request, "x-forwarded-proto") if believe else "") or (
+        request.url.scheme
+    )
+    host = (_last(request, "x-forwarded-host") if believe else "") or (
+        request.headers.get("host", "")
+    )
     headers += [
-        (b"x-forwarded-proto", request.url.scheme.encode("latin-1")),
-        (b"x-forwarded-host", request.headers.get("host", "").encode("latin-1")),
+        (b"x-forwarded-proto", proto.encode("latin-1")),
+        (b"x-forwarded-host", host.encode("latin-1")),
         (b"x-forwarded-prefix", f"{PROXY_PREFIX}/{service.id}".encode("latin-1")),
     ]
     return headers
@@ -200,6 +238,7 @@ class ProxyResponse(Response):
         render_error: ErrorRenderer,
         *,
         record_request: RequestRecorder | None = None,
+        trusted_proxies: Sequence[IPNetwork] = (),
     ):
         self.background = None  # FastAPI may set it; nothing here schedules any
         self._lifecycle = lifecycle
@@ -209,6 +248,7 @@ class ProxyResponse(Response):
         self._request = request
         self._render_error = render_error
         self._record_request = record_request
+        self._trusted_proxies = trusted_proxies
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         started = perf_counter()
@@ -272,7 +312,11 @@ class ProxyResponse(Response):
         with lease:  # released on any exit, cancellation included
             try:
                 upstream = await open_upstream(
-                    self._client, self._service, self._path, self._request
+                    self._client,
+                    self._service,
+                    self._path,
+                    self._request,
+                    self._trusted_proxies,
                 )
             except UpstreamError as e:
                 lease.release()
@@ -359,7 +403,11 @@ async def _until_disconnect(receive: Receive) -> None:
 
 
 async def open_upstream(
-    client: httpx.AsyncClient, service: Service, path: str, request: Request
+    client: httpx.AsyncClient,
+    service: Service,
+    path: str,
+    request: Request,
+    trusted_proxies: Sequence[IPNetwork] = (),
 ) -> httpx.Response:
     """Send the request upstream and return the response with its body unread.
     Raises UpstreamUnreachable / UpstreamTimeout."""
@@ -368,7 +416,7 @@ async def open_upstream(
     upstream_req = client.build_request(
         request.method,
         url,
-        headers=_request_headers(request, service),
+        headers=_request_headers(request, service, trusted_proxies),
         content=request.stream() if has_request_body(request.headers) else None,
         # HTTPX normalizes dot segments in the URL. HTTP Core's target
         # extension sends the original path and query on the upstream hop.

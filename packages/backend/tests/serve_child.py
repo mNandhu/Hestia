@@ -107,6 +107,8 @@ def upstream(request: httpx.Request) -> httpx.Response:
         streams.append(HeldClose(flood) if "held" in path else Stream(flood))
         last_flood = time.monotonic()
         asyncio.get_running_loop().create_task(_report_stall())
+    elif path.endswith("/xff"):
+        return httpx.Response(200, text=request.headers.get("x-forwarded-for", ""))
     elif path.endswith("/cancelled"):
         raise asyncio.CancelledError
     else:

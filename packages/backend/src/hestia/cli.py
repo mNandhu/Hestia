@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from hestia.core.config import Settings
 from hestia.services.command_runner import CommandRunner
 from hestia.services.driver_command import CommandDriver
@@ -93,7 +95,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "openapi":
         return _openapi(args.output, check=args.check)
 
-    settings = Settings()
+    try:
+        settings = Settings()
+    except ValidationError as e:
+        for err in e.errors():
+            name = "HESTIA_" + ".".join(str(p) for p in err["loc"]).upper()
+            print(f"hestia: {name}: {err['msg']}", file=sys.stderr)
+        return 2
     try:
         registry = Registry.load(settings.config_path)
     except RegistryError as e:
@@ -192,7 +200,9 @@ async def serve_listeners(
             )
         )
 
-    proxy_srv = server(app, proxy, "on")
+    # The proxy hop reads `X-Forwarded-*` itself, by `HESTIA_TRUSTED_PROXIES`
+    # (proxy_stream); uvicorn must not rewrite the client address or scheme.
+    proxy_srv = server(app, proxy, "on", proxy_headers=False)
     # Backstop: an SSE client that stopped reading can't hold shutdown forever.
     admin_srv = server(app.state.admin, admin, "off", timeout_graceful_shutdown=10)
     events = app.state.runtime.events
