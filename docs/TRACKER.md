@@ -140,11 +140,11 @@ regression test before the squash.
 
 ## Deployment
 
-- [ ] **X1** Dockerfile: frontend build stage → uv runtime, slim + `openssh-client`; healthcheck on `/health`
-- [ ] **X2** Compose with Tailscale sidecar (legacy `docker-compose-tailscale.yml` pattern); config directory mounted writable; SSH key + `known_hosts` read-only, `BatchMode=yes`
-- [ ] **X3** Deploy on the tailnet (`hestia:8080`); route Ollama through it (ComfyUI after P5.2)
-- [ ] **X5** Docs: HTTPS via `tailscale serve` (uvicorn trusts `X-Forwarded-Proto`/`-For` only from `FORWARDED_ALLOW_IPS`, default 127.0.0.1: right for the management listener when `tailscale serve` runs on the same host; covered by `test_auth_live.py`. The proxy listener ignores them; it needs `HESTIA_TRUSTED_PROXIES=127.0.0.1` there, D28); proxied apps share one origin (cookies/storage); bare-metal bind to the tailnet address; restricted SSH user / `authorized_keys` `command=`; remote-shell quoting with `ssh`
-- [ ] **X4** `-ansible` image variant (adds `ansible-core`) (D13)
+- [x] **X1** Dockerfile: frontend build stage → uv runtime, slim + `openssh-client`; healthcheck on `/health`. Root `Dockerfile`: pnpm build → non-editable uv sync into `/opt/hestia` → `python:3.12-slim` with `openssh-client` and `tini`, user `hestia` (UID/GID build args), ssh drop-in (`BatchMode`, `StrictHostKeyChecking yes`, `UpdateHostKeys no`). `runtime` is the default target. CI `image` job builds both targets and smoke-tests health, the dashboard and a clean stop ("Package Hestia as a container image with a Tailscale Compose setup")
+- [x] **X2** Compose with Tailscale sidecar (legacy `docker-compose-tailscale.yml` pattern); config directory mounted writable; SSH key + `known_hosts` read-only, `BatchMode=yes`. `deploy/compose.yaml`: kernel-mode sidecar with MagicDNS and a `/healthz` gate, no published ports, `deploy/ssh` as a read-only `~/.ssh`, 30 s stop grace. A config write through the API into the mounted dir was checked locally; the sidecar itself waits for X3 ("Package Hestia as a container image with a Tailscale Compose setup")
+- [ ] **X3** Deploy on the tailnet (`hestia:8080`); route Ollama through it (ComfyUI after P5.2). Also confirm on the real host: MagicDNS resolves from the `hestia` container, and `tailscale serve --bg` as written in `deploy/README.md`
+- [x] **X5** Docs: HTTPS via `tailscale serve` (uvicorn trusts `X-Forwarded-Proto`/`-For` only from `FORWARDED_ALLOW_IPS`, default 127.0.0.1: right for the management listener when `tailscale serve` runs on the same host; covered by `test_auth_live.py`. The proxy listener ignores them; it needs `HESTIA_TRUSTED_PROXIES=127.0.0.1` there, D28); proxied apps share one origin (cookies/storage); bare-metal bind to the tailnet address; restricted SSH user / `authorized_keys` `command=`; remote-shell quoting with `ssh`. `deploy/README.md` ("Package Hestia as a container image with a Tailscale Compose setup")
+- [x] **X4** `-ansible` image variant (adds `ansible-core`) (D13). `--target ansible` (`HESTIA_TARGET=ansible` in compose): `ansible-core` in its own venv under `/opt/ansible`, linked into `/usr/local/bin` ("Package Hestia as a container image with a Tailscale Compose setup")
 
 ## Bugs found later
 

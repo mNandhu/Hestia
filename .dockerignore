@@ -1,0 +1,15 @@
+# The Dockerfile copies explicit paths; this keeps the context small and
+# keeps local secrets and runtime state out of it.
+**/node_modules
+**/.venv
+**/__pycache__
+**/dist
+.git
+**/.env*
+**/hestia.yml
+local-setup/
+packages/backend/src/hestia/web/
+packages/e2e/playwright-report/
+packages/e2e/test-results/
+deploy/*
+!deploy/ssh_config

@@ -1,0 +1,8 @@
+# Installed as /etc/ssh/ssh_config.d/hestia.conf. Commands run unattended, so
+# ssh must never prompt, and ~/.ssh is mounted read-only: unknown host keys fail
+# instead of being learned. ssh keeps the first value it sees and reads
+# ~/.ssh/config before this file, so a mounted config can still override these.
+Host *
+    BatchMode yes
+    StrictHostKeyChecking yes
+    UpdateHostKeys no

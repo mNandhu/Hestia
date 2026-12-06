@@ -88,6 +88,10 @@ web-build:
 build: web-build
     cd {{backend}} && uv build
 
+# Container image: runtime (tagged hestia:latest) or ansible (hestia:ansible); see deploy/README.md
+image target="runtime":
+    docker build --target {{target}} -t hestia:{{ if target == "runtime" { "latest" } else { target } }} .
+
 # Run the gateway as in production
 serve:
     uv run --project {{backend}} hestia serve

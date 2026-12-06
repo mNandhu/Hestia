@@ -19,3 +19,9 @@ local-setup/
 
 # Built dashboard (pnpm --dir packages/frontend build)
 packages/backend/src/hestia/web/
+
+# Compose deployment state (deploy/README.md)
+deploy/config/
+deploy/ssh/
+deploy/tailscale/
+deploy/hestia.env

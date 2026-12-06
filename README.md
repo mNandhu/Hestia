@@ -33,6 +33,12 @@ Hestia loads hand edits to `hestia.yml` on restart or on a successful config API
 write against the current file. Saving through the dashboard applies the new
 registry while the gateway is running.
 
+## Deployment
+
+`deploy/` runs Hestia with Docker Compose next to a Tailscale sidecar, so it joins
+the tailnet as `hestia`. `deploy/README.md` covers that setup, HTTPS through
+`tailscale serve`, bare-metal installs and locking down the SSH key that commands use.
+
 ## Dashboard
 
 The management listener serves the built dashboard at `http://localhost:8081/`.
@@ -58,6 +64,7 @@ For dashboard end-to-end tests, install Chromium with
 packages/backend/   FastAPI app (Python, uv)
 packages/frontend/  dashboard (React, Vite)
 packages/e2e/       browser tests (Playwright)
+deploy/             Compose + Tailscale sidecar, deployment guide (Dockerfile at the root)
 docs/               plans and decisions
 CONTEXT.md          glossary — the names used in code
 CLAUDE.md           commands, invariants, gotchas
@@ -69,6 +76,7 @@ CLAUDE.md           commands, invariants, gotchas
 
 - `just dev`, `just dev-api`, `just web` run both dev servers, the gateway alone,
   or the dashboard alone.
+- `just image [ansible]` builds the container image.
 - `just serve` runs the gateway. `just web-build` builds the dashboard and
   `just build` builds the wheel with it included.
 - `just check` validates the registry. `just test` runs backend tests and

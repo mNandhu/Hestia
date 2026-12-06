@@ -137,6 +137,9 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
 - Cache-only queries (filled by the stream) use `queryFn: skipToken`, not `enabled: false`.
 - `client.ts` looks up `fetch` per call. API tests that use relative URLs need the
   `vi.hoisted` `Request` patch before openapi-fetch captures Node's constructor.
+- Image: root `Dockerfile` (targets `runtime`, `ansible`); `deploy/` holds the Compose
+  file and the deployment guide. The web stage installs pnpm from `packageManager` with
+  npm (Node 25+ has no corepack). CI's `image` job builds both targets and smoke-tests one.
 - Use `just build` to bake the dashboard into the wheel. A bare `uv build` packages
   whatever is already in `web/`.
   The wheel is built from the sdist, so package metadata can't point outside

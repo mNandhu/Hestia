@@ -1,0 +1,64 @@
+# Hestia on the tailnet as `hestia` (proxy :8080, dashboard :8081).
+# Setup and notes: deploy/README.md. Run from this directory:
+#   docker compose up -d --build
+# Runtime state lives next to this file (gitignored): config/, ssh/, tailscale/.
+
+services:
+  tailscale:
+    # Pinned: the health endpoint settings below need 1.78+. Bump deliberately.
+    image: tailscale/tailscale:v1.104.7
+    hostname: hestia
+    environment:
+      # Needed for the first start only: with TS_AUTH_ONCE the node logs in once
+      # and later starts reuse tailscale/state, so an expired key doesn't matter.
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_AUTH_ONCE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      # Kernel networking: Hestia shares this network namespace and needs real
+      # routes to 100.x addresses (httpx and ssh don't use a userspace proxy).
+      TS_USERSPACE: "false"
+      # MagicDNS names in hestia.yml and for ssh targets.
+      TS_ACCEPT_DNS: "true"
+      TS_ENABLE_HEALTH_CHECK: "true"
+      TS_LOCAL_ADDR_PORT: 127.0.0.1:9002
+    volumes:
+      # Node identity, and the `tailscale serve` setup if you add one (README).
+      - ./tailscale/state:/var/lib/tailscale
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9002/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  hestia:
+    build:
+      context: ..
+      target: ${HESTIA_TARGET:-runtime}   # `ansible` adds ansible-playbook
+      args:
+        UID: ${HESTIA_UID:-1000}
+        GID: ${HESTIA_GID:-1000}
+    # No `ports:`: Hestia is reachable on the tailnet only. It binds 0.0.0.0 in
+    # the sidecar's namespace: the tailnet, loopback (`tailscale serve`, the image
+    # health check) and this project's Docker network, which has no other members.
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_healthy
+        # A recreated sidecar is a new network namespace; follow it.
+        restart: true
+    # HESTIA_* settings. deploy/.env holds only the values this file reads.
+    env_file: hestia.env
+    volumes:
+      # A directory, not the file: config writes replace hestia.yml by rename.
+      - ./config:/config
+      # Key(s), known_hosts and optional config for `ssh` commands.
+      - ./ssh:/home/hestia/.ssh:ro
+    # Hestia drains requests on SIGTERM; Docker sends SIGKILL after this.
+    stop_grace_period: 30s
+    restart: unless-stopped
