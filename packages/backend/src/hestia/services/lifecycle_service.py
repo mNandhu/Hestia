@@ -172,7 +172,7 @@ class Lease:
 class ServiceLifecycle:
     def __init__(
         self,
-        service: Service,
+        definition: Callable[[], Service],
         driver: Driver,
         health: HealthCheck,
         *,
@@ -181,7 +181,9 @@ class ServiceLifecycle:
         backoff_base_s: float = BACKOFF_BASE_S,
         backoff_cap_s: float = BACKOFF_CAP_S,
     ):
-        self.service = service
+        # The instance's current definition (D19), read whenever it acts: a
+        # tuning edit applies to the next decision without touching state.
+        self._definition = definition
         self._driver = driver
         self._health = health
         self._on_change = on_change
@@ -219,6 +221,10 @@ class ServiceLifecycle:
         self._notify_pending = False
 
     # --- views ---
+
+    @property
+    def service(self) -> Service:
+        return self._definition()
 
     @property
     def state(self) -> LifecycleState:

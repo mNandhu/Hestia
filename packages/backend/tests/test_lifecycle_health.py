@@ -116,8 +116,8 @@ async def test_late_joiner_gets_no_lease_while_http_readiness_fails():
     driver = StatusDriver()
     records = []
     async with httpx.AsyncClient(transport=upstream) as client:
-        health = ServiceHealth(svc, client, driver, poll_interval_s=0.01)
-        lc = ServiceLifecycle(svc, driver, health, on_operation=records.append)
+        health = ServiceHealth(lambda: svc, client, driver, poll_interval_s=0.01)
+        lc = ServiceLifecycle(lambda: svc, driver, health, on_operation=records.append)
         await bounded(lc.reconcile())
         assert lc.state is S.COLD
 
@@ -171,8 +171,8 @@ async def test_late_none_start_is_settled_by_tcp_not_the_default_http_path():
         )
         driver = FakeDriver()
         driver.start_gate = asyncio.Event()
-        health = ServiceHealth(svc, client, driver, poll_interval_s=0.01)
-        lc = ServiceLifecycle(svc, driver, health)
+        health = ServiceHealth(lambda: svc, client, driver, poll_interval_s=0.01)
+        lc = ServiceLifecycle(lambda: svc, driver, health)
         lc._state = S.COLD  # skip boot reconciliation (it is HTTP here)
 
         start = asyncio.create_task(lc.start())
@@ -294,8 +294,8 @@ async def test_recovery_after_a_failed_stop_needs_readiness(how):
     )
     driver = StatusDriver()
     async with httpx.AsyncClient(transport=upstream) as client:
-        health = ServiceHealth(svc, client, driver, poll_interval_s=0.01)
-        lc = ServiceLifecycle(svc, driver, health, backoff_base_s=0.05)
+        health = ServiceHealth(lambda: svc, client, driver, poll_interval_s=0.01)
+        lc = ServiceLifecycle(lambda: svc, driver, health, backoff_base_s=0.05)
         await bounded(lc.reconcile())
         with pytest.raises(OperationError):
             await bounded(lc.start())
@@ -336,8 +336,8 @@ async def test_timed_out_launcher_with_http_503_and_no_status_is_cleaned_up():
         driver.start_error = OperationError(
             "command_timeout", "command timed out", spawned=True
         )
-        health = ServiceHealth(svc, client, driver, poll_interval_s=0.01)
-        lc = ServiceLifecycle(svc, driver, health)
+        health = ServiceHealth(lambda: svc, client, driver, poll_interval_s=0.01)
+        lc = ServiceLifecycle(lambda: svc, driver, health)
         lc._state = S.COLD
         with pytest.raises(OperationError):
             await bounded(lc.start())
@@ -532,14 +532,18 @@ async def test_rebind_between_readiness_and_liveness_looks_again():
     new = service(status=["status-it"], health_path="/new", start_timeout_s=0.05)
     driver = StatusDriver()
     async with httpx.AsyncClient(transport=upstream) as client:
-        health = ServiceHealth(old, client, driver, poll_interval_s=0.01)
-        lc = ServiceLifecycle(old, driver, health)
+        current = old  # the instance's definition, as `ServiceInstance` holds it
+
+        def definition() -> Service:
+            return current
+
+        health = ServiceHealth(definition, client, driver, poll_interval_s=0.01)
+        lc = ServiceLifecycle(definition, driver, health)
         lc._state = S.COLD
         driver.status_gate = asyncio.Event()
         start = asyncio.create_task(lc.start())
         await bounded(driver.status_entered.wait())  # liveness, after the 503
-        health.rebind(new)  # what ServiceInstance.rebind does
-        lc.service = new
+        current = new  # what `ServiceInstance.rebind` does
         driver.status_gate.set()
         await bounded(start)  # late, but ready
         assert lc.state is S.READY
@@ -558,7 +562,9 @@ async def test_boot_adopts_a_running_none_service_by_tcp():
     ):
         svc = service(upstream=f"http://127.0.0.1:{port}", readiness="none")
         driver = FakeDriver()
-        lc = ServiceLifecycle(svc, driver, ServiceHealth(svc, client, driver))
+        lc = ServiceLifecycle(
+            lambda: svc, driver, ServiceHealth(lambda: svc, client, driver)
+        )
         obs = await bounded(lc.reconcile())
         assert (obs.state, obs.source) == (RUNNING, "tcp")
         assert lc.state is S.READY and lc.ready_assumed
@@ -578,7 +584,9 @@ async def test_boot_adopts_up_but_not_ready_as_failed():
     ):
         svc = service(upstream=f"http://127.0.0.1:{port}", health_path="/health")
         driver = FakeDriver()
-        lc = ServiceLifecycle(svc, driver, ServiceHealth(svc, client, driver))
+        lc = ServiceLifecycle(
+            lambda: svc, driver, ServiceHealth(lambda: svc, client, driver)
+        )
         await bounded(lc.reconcile())
         assert lc.state is S.FAILED and lc.cooldown_remaining_s() == 0
         assert lc.last_observation.source == "tcp"

@@ -20,8 +20,9 @@ def _driver(tmp_path, *, environ=None, **overrides):
         "stop": [sys.executable, "-c", "pass"],
         **overrides,
     }
+    service = Service.model_validate(settings)
     return CommandDriver(
-        Service.model_validate(settings),
+        lambda: service,
         CommandRunner(2, kill_grace_s=0.05),
         cwd=tmp_path,
         environ={} if environ is None else environ,

@@ -284,16 +284,17 @@ class ServiceHealth:
       ready; it tells a service that is up but not ready (Hestia must clean it
       up) from one that is down, and confirms stops.
 
-    A tuning edit rebinds the definition (e.g. a new health path) while a
-    look may be in flight. Every look notes `revision` before it starts and
-    looks again if a rebind happened meanwhile, so a result from the old
-    definition never decides anything (the caller applies it without
-    yielding, so no rebind can slip in after the check). `assess` does this
-    for its readiness and liveness looks together."""
+    `definition()` is the instance's current Service (D19), read at every
+    look. A tuning edit (e.g. a new health path) can replace it while a look
+    is in flight: every look notes the definition it started with and looks
+    again if it changed meanwhile, so a result from the old definition never
+    decides anything (the caller applies it without yielding, so no edit can
+    slip in after the check). `assess` does this for its readiness and
+    liveness looks together."""
 
     def __init__(
         self,
-        service: Service,
+        definition: Callable[[], Service],
         client: httpx.AsyncClient,
         driver: Driver,
         *,
@@ -301,28 +302,25 @@ class ServiceHealth:
         probe_timeout_s: float = PROBE_TIMEOUT_S,
         errors: ProbeErrorLog | None = None,
     ):
-        self._service = service
+        self._definition = definition
         self._client = client
         self._driver = driver
         self._poll_interval_s = poll_interval_s
         self._probe_timeout_s = probe_timeout_s
         self.errors = errors or ProbeErrorLog()
-        # Bumped by every rebind: the definition a look started with is stale.
-        self.revision = 0
 
-    def rebind(self, service: Service) -> None:
-        """Use an edited definition with the same lifecycle key (D19)."""
-        self._service = service
-        self.revision += 1
+    @property
+    def _service(self) -> Service:
+        return self._definition()
 
     async def _current(
         self, look: Callable[[float], Awaitable[ObserveResult]], timeout_s: float
     ) -> ObserveResult:
         # Unbounded only under endless edits; each look bounds itself.
         while True:
-            revision = self.revision
+            started_with = self._service
             result = await look(timeout_s)
-            if self.revision == revision:
+            if self._service is started_with:
                 return result
 
     # --- liveness ---
@@ -384,9 +382,9 @@ class ServiceHealth:
         try:
             async with _timeout_at(deadline):
                 while True:
-                    revision = self.revision
+                    started_with = self._service
                     result = await self._assess_once(deadline)
-                    if self.revision == revision:
+                    if self._service is started_with:
                         return result
         except TimeoutError:
             return Assessment(

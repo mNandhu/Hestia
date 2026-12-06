@@ -2,7 +2,7 @@
 
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -12,17 +12,23 @@ from hestia.services.registry import Service
 
 
 class CommandDriver:
+    """`definition()` is the instance's current Service (D19), read whenever a
+    command runs, so a tuning edit (e.g. `command_timeout_s`) applies to the
+    next command. The argv, `env:` grants and `ssh_agent` are lifecycle-key
+    fields: an edit to them builds a new instance, so `env` is fixed here."""
+
     manages_lifecycle = True
 
     def __init__(
         self,
-        service: Service,
+        definition: Callable[[], Service],
         runner: CommandRunner,
         *,
         cwd: Path,
         environ: Mapping[str, str] = os.environ,
     ) -> None:
-        self._service = service
+        self._definition = definition
+        service = definition()
         self._runner = runner
         self._cwd = cwd
         self._env = {
@@ -33,12 +39,6 @@ class CommandDriver:
         self._env.update({name: environ[name] for name in service.env})
         if service.ssh_agent and "SSH_AUTH_SOCK" in environ:
             self._env["SSH_AUTH_SOCK"] = environ["SSH_AUTH_SOCK"]
-
-    def rebind(self, service: Service) -> None:
-        """Use an edited definition with the same lifecycle key (D19): the
-        argv, env and ssh_agent are unchanged, so `_env` still holds."""
-        assert service.lifecycle_key() == self._service.lifecycle_key()
-        self._service = service
 
     @property
     def env(self) -> dict[str, str]:
@@ -55,13 +55,14 @@ class CommandDriver:
     async def _change(
         self, purpose: Literal["start", "stop"], deadline: float | None
     ) -> None:
-        argv = self._service.start if purpose == "start" else self._service.stop
+        service = self._definition()
+        argv = service.start if purpose == "start" else service.stop
         assert argv is not None  # Required by the registry for command drivers.
         result = await self._runner.run(
             argv,
             env=self._env,
             cwd=self._cwd,
-            timeout_s=self._service.command_timeout_s,
+            timeout_s=service.command_timeout_s,
             purpose=purpose,
             deadline=deadline,
         )
@@ -77,7 +78,8 @@ class CommandDriver:
             )
 
     async def status(self, deadline: float | None = None) -> ObserveResult | None:
-        argv = self._service.status
+        service = self._definition()
+        argv = service.status
         if argv is None:
             return None
         started = time.monotonic()
@@ -86,7 +88,7 @@ class CommandDriver:
                 argv,
                 env=self._env,
                 cwd=self._cwd,
-                timeout_s=self._service.command_timeout_s,
+                timeout_s=service.command_timeout_s,
                 purpose="status",
                 deadline=deadline,
             )
@@ -100,7 +102,7 @@ class CommandDriver:
             )
         if result.exit_code == 0:
             state = Observation.RUNNING
-        elif result.exit_code in self._service.stopped_exit_codes:
+        elif result.exit_code in service.stopped_exit_codes:
             state = Observation.STOPPED
         else:
             state = Observation.UNKNOWN
@@ -112,11 +114,12 @@ class CommandDriver:
         )
 
     def missing_executables(self) -> list[tuple[str, OperationError]]:
+        service = self._definition()
         missing = []
         for purpose, argv in (
-            ("start", self._service.start),
-            ("stop", self._service.stop),
-            ("status", self._service.status),
+            ("start", service.start),
+            ("stop", service.stop),
+            ("status", service.status),
         ):
             if argv is not None and (
                 error := find_missing_executable(argv, self._env, self._cwd)

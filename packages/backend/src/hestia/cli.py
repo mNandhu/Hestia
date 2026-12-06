@@ -19,7 +19,7 @@ def _check(settings: Settings, registry: Registry) -> int:
     failed = False
     for service in registry.all():
         problems = (
-            command_problems(CommandDriver(service, runner, cwd=cwd))
+            command_problems(CommandDriver(lambda s=service: s, runner, cwd=cwd))
             if service.has_driver
             else ()
         )

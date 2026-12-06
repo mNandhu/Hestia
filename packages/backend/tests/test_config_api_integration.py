@@ -619,9 +619,11 @@ async def test_health_path_is_tuning(tmp_path):
             cfg["revision"],
         )
         assert r.status_code == 200, r.text
-        # Rebound, not rebuilt: the probe reads the path from the live service.
+        # Rebound, not rebuilt: the live instance carries the new path (its
+        # health check reads the instance's definition at every look).
         assert app.state.runtime.instance("plain") is inst
-        assert inst.health._service.health_path == "/ok"
+        view = (await c.get("/api/v1/services/plain")).json()
+        assert view["health_path"] == "/ok"
 
 
 async def test_every_write_that_changes_the_file_is_recorded(tmp_path):

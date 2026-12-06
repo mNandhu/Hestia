@@ -63,7 +63,7 @@ async def client():
 def health(service, client, driver=None, **kw) -> ServiceHealth:
     kw.setdefault("poll_interval_s", 0.02)
     kw.setdefault("probe_timeout_s", 0.5)
-    return ServiceHealth(service, client, driver or NoneDriver(), **kw)
+    return ServiceHealth(lambda: service, client, driver or NoneDriver(), **kw)
 
 
 def http_look(service, client, timeout_s=0.5, errors=None):
@@ -266,13 +266,6 @@ async def test_a_logging_failure_never_escapes_the_probe(
     finally:
         logger.filters.clear()
     assert o.state is UNKNOWN and "ValueError" in o.detail
-
-
-def test_rebind_bumps_the_revision(client):
-    h = health(svc(free_port()), client)
-    before = h.revision
-    h.rebind(svc(free_port(), health_path="/other"))
-    assert h.revision == before + 1
 
 
 # --- status precedence ---

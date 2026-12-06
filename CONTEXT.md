@@ -47,7 +47,10 @@ upstream HTTP client, command runner, service instances, background tasks), on
 
 **Service instance** — one Service's driver, health check, lifecycle and load-time
 **problems** (e.g. a missing executable). Leases, activity and operations hang off
-the instance, not the id (D19). Owner: `services/service_instance.py`. The set of
+the instance, not the id (D19). The instance holds the one current Service
+definition; its driver, health check and lifecycle read it when they act, so a
+tuning edit (`rebind`) replaces it in one place, and a relinquished instance keeps
+its own. Owner: `services/service_instance.py`. The set of
 running instances, and the one synchronous step that applies a config edit to them
 (`reconfigure`), belong to `InstanceSet` (`services/instance_set.py`).
 

@@ -4,6 +4,11 @@ Everything per-service that lives for the life of a definition hangs off the
 instance, never off the service id, so a config edit can swap an instance
 (`InstanceSet.reconfigure`) without an old lease or operation touching the new
 one.
+
+The instance holds the one current `Service` definition. Its driver, health
+check and lifecycle read it (`definition()`) whenever they act, so a tuning
+edit (`rebind`) is a single assignment, and a relinquished instance keeps
+reading its own definition.
 """
 
 import os
@@ -55,18 +60,15 @@ class ServiceInstance:
     def rebind(self, service: Service) -> None:
         """Apply an edit that keeps the lifecycle key (tuning fields such as
         timeouts, idle_timeout_s, max_waiting): driver, health check and
-        lifecycle all read the new definition from now on. Leases, operations
-        and activity are untouched. Synchronous: no await can interleave."""
+        lifecycle read the new definition from their next step on. Leases,
+        operations and activity are untouched. Synchronous: no await can
+        interleave."""
         if service.id != self.service.id:
             raise ValueError("rebind can't change a service's id")
         if service.lifecycle_key() != self.service.lifecycle_key():
             raise ValueError(
                 f"{service.id!r}: lifecycle fields changed; needs a new instance"
             )
-        if isinstance(self.driver, CommandDriver):
-            self.driver.rebind(service)
-        self.health.rebind(service)
-        self.lifecycle.service = service
         self.service = service
 
 
@@ -83,16 +85,21 @@ def build_instance(
     """`on_change(instance)` runs (deferred, coalesced) after any change of the
     instance's lifecycle state, counters or operation. `on_operation(instance,
     record)` runs (deferred) once per finished start or stop."""
+    inst: ServiceInstance | None = None
+
+    def definition() -> Service:
+        # The instance's current definition; the one built from until it exists.
+        return service if inst is None else inst.service
+
     driver: Driver
     problems: tuple[Problem, ...] = ()
     if service.driver == "command":
-        command = CommandDriver(service, runner, cwd=cwd, environ=environ)
+        command = CommandDriver(definition, runner, cwd=cwd, environ=environ)
         problems = command_problems(command)
         driver = command
     else:
         driver = NoneDriver()
-    health = ServiceHealth(service, client, driver)
-    inst: ServiceInstance | None = None
+    health = ServiceHealth(definition, client, driver)
 
     def changed() -> None:
         if on_change is not None and inst is not None:
@@ -107,7 +114,7 @@ def build_instance(
         driver=driver,
         health=health,
         lifecycle=ServiceLifecycle(
-            service, driver, health, on_change=changed, on_operation=operation
+            definition, driver, health, on_change=changed, on_operation=operation
         ),
         problems=problems,
     )

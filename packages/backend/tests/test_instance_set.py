@@ -14,11 +14,6 @@ from hestia.services.service_instance import ServiceInstance
 from fake_lifecycle import FakeDriver, FakeHealth
 
 
-class _Health(FakeHealth):
-    def rebind(self, service: Service) -> None:
-        pass
-
-
 def registry(**services: dict) -> Registry:
     return Registry.from_dict(
         {
@@ -50,11 +45,12 @@ class Harness:
         if service.id == self.fail_build:
             raise RuntimeError("constructor failed")
         self.built.append(service.id)
-        health = _Health()
+        health = FakeHealth()
         driver = FakeDriver(health, manages=False)
-        return ServiceInstance(
-            service, driver, health, ServiceLifecycle(service, driver, health)
-        )
+        # The lifecycle reads the instance's definition, as `build_instance` wires it.
+        lifecycle = ServiceLifecycle(lambda: inst.service, driver, health)
+        inst = ServiceInstance(service, driver, health, lifecycle)
+        return inst
 
     def commit(self) -> None:
         self.commits += 1

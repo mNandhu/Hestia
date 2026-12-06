@@ -50,7 +50,7 @@ def make(
     driver = FakeDriver(health, manages=manages)
     service = make_service(**kw) if manages else _none_service()
     lc = ServiceLifecycle(
-        service,
+        lambda: service,
         driver,
         health,
         on_change=on_change,

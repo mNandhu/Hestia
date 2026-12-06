@@ -182,7 +182,6 @@ async def test_rebind_applies_tuning_to_the_live_instance(make_client, tmp_path)
         )
         inst.rebind(edited)
         assert inst.service is edited and lc.service is edited
-        assert inst.driver._service is edited and inst.health._service is edited
         assert inst.lifecycle is lc
         view = (await c.get("/api/v1/services/cmd")).json()
         assert view["start_timeout_s"] == 8.5 and view["max_waiting"] == 7
