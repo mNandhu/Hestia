@@ -11,7 +11,9 @@ import pytest
 import yaml
 
 from hestia.services import config_store
+from hestia.services.config_io import ConfigWorkers
 from hestia.services.config_store import (
+    ConfigDiff,
     ConfigEditError,
     ConfigFile,
     check_revision,
@@ -264,6 +266,43 @@ def test_removing_an_inherited_field_spells_out_the_merge():
     assert out.endswith("  b:\n    # b's comment\n    <<: *base\n")
 
 
+MERGED_WITH_ALIASES = """\
+x-env: &env [A, B]
+x-base: &base
+  upstream: http://shared:1
+  health_path: null
+  env: *env
+  timeouts: &t
+    connect_s: 3
+services:
+  a:
+    <<: *base
+  b:
+    <<: *base
+"""
+
+
+def test_spelling_out_a_merge_keeps_aliases_to_inherited_nodes():
+    # Dropping `health_path` spells out `a`'s merge (H8): the anchored nodes it
+    # inherited unchanged stay aliases, not copies; nothing else moves.
+    before, _, out = render_edit(MERGED_WITH_ALIASES, "a", health_path=None)
+    assert yaml.safe_load(out)["services"]["b"] == before["b"]
+    a = out[out.index("  a:") : out.index("  b:")]
+    assert "<<" not in a and "    env: *env\n" in a and "    timeouts: *t\n" in a
+    assert out.startswith(MERGED_WITH_ALIASES[: MERGED_WITH_ALIASES.index("services:")])
+    assert out.endswith("  b:\n    <<: *base\n")
+    assert "&id" not in out
+
+
+def test_spelling_out_a_merge_copies_a_changed_inherited_node():
+    _, _, out = render_edit(
+        MERGED_WITH_ALIASES, "a", health_path=None, timeouts={"connect_s": 9}
+    )
+    a = out[out.index("  a:") : out.index("  b:")]
+    assert "    env: *env\n" in a and "connect_s: 9" in a
+    assert yaml.safe_load(out)["x-base"]["timeouts"] == {"connect_s": 3}
+
+
 # --- audit 2026-12-06, second pass: merge edges, aliased parents -----------------
 
 MERGE_SOURCE = """\
@@ -418,7 +457,7 @@ def test_the_reread_gate_tells_a_missing_key_from_a_null_one(before, after):
     assert config_store._faithful(current, {}, before.encode())
 
 
-def test_a_cancelled_off_loop_call_cleans_up_after_the_loop_is_gone():
+def test_a_cancelled_worker_call_cleans_up_after_the_loop_is_gone():
     release, discarded = threading.Event(), threading.Event()
     made = []
 
@@ -433,7 +472,7 @@ def test_a_cancelled_off_loop_call_cleans_up_after_the_loop_is_gone():
 
     loop = asyncio.new_event_loop()
     try:
-        task = loop.create_task(config_store._off_loop(fn, discard))
+        task = loop.create_task(ConfigWorkers().run(fn, discard))
         loop.call_later(0.05, task.cancel)
         with pytest.raises(asyncio.CancelledError):
             loop.run_until_complete(task)
@@ -494,7 +533,7 @@ def test_validate_reports_each_bad_service():
 def test_diff_is_semantic():
     old = {"a": {"upstream": "http://a:1", "health_path": "/x"}}
     same = {"a": {"upstream": "http://a:1/", "health_path": "x"}}
-    assert diff_services(old, same).empty
+    assert diff_services(old, same) == ConfigDiff()
     moved = {"a": {"upstream": "http://a:2", "health_path": "/x", "max_waiting": 3}}
     assert diff_services(old, moved).changed == {"a": ("max_waiting", "upstream")}
 

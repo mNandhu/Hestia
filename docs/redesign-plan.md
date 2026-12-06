@@ -81,27 +81,40 @@ niche is any service, any host, any start mechanism, behind one small proxy.
 | D26 | **Management auth.** One principal, full access. Scripts send `Authorization: Bearer <key>` (constant-time compare). `POST /api/v1/session` trades the key for a signed, expiring HttpOnly `SameSite=Strict` cookie. Rotating the key invalidates it; `DELETE` clears it. Login attempts and wrong bearer keys are rate-limited. A rejected key returns 401 `unauthorized` when under the limit. The guard applies to methods other than GET, HEAD and OPTIONS. If headers indicate a body, the guard requires `application/json` (415 otherwise). A present `Origin` must match the management origin (403 otherwise). Without `Origin`, the guard requires `Sec-Fetch-Site: same-origin` or an `Authorization` header. HTTPS uses the `__Host-hestia_session` cookie name. The proxy strips Hestia's session cookies in both directions. Proxied apps share one origin | Cookies ignore ports; the separate management listener and origin guard protect the dashboard |
 | D27 | **Config edits.** `GET /api/v1/config` returns the disk revision (file hash) as `ETag` and also reports the running revision. Writes require `If-Match` (428 if missing, 412 if stale): `PUT /api/v1/config` for the whole registry or `PUT`/`DELETE /api/v1/config/services/{id}` for one service. `HESTIA_CONFIG_EDITS` sets the highest allowed tier (default `exec`, above `routing` and `tuning`); `off` disables writes. Adding or removing a service requires `routing`; supplied fields on a new service also need their own tiers. Disallowed edits get 403 `edit_locked`. D19 also blocks removal during operations or reserved control actions, and reusing an id while its removed instance still has work. Existing leases can finish on the removed instance. A reserved restart keeps the same instance through both steps. See the write path below | Single-service edits avoid merge-patch ambiguity for fields where `null` is meaningful |
 
-**D27 write path.** Under the config lock, resolve and read the target through
-one descriptor with `O_NOFOLLOW`, recording its device, inode and mode. Validate
-and stage a temp file with the original permission bits set before file fsync.
+**D27 write path.** Under the config lock, resolve the target and open its
+directory once; every later step goes through that directory descriptor. Read
+the target through one nonblocking descriptor with `O_NOFOLLOW`, refusing
+anything but a regular file (422; a FIFO or device never blocks), and record
+the directory's and the file's device and inode and the file's mode. File I/O
+runs in a small bounded pool of daemon threads, so writes abandoned on a stuck
+disk can't pile up threads. Validate and stage a temp file
+(`.hestia.yml.<random>.tmp`) with the original permission bits set before file
+fsync. Startup removes such temp files left in the config directory (regular
+files with exactly that name shape).
 The disk view masks upstream credentials and omits values from malformed `env:`
 entries. YAML parse errors use fixed wording and a location when available.
 Round-trip YAML keeps comments where possible. Inherited keys get local
 overrides, and dropping an inherited key flattens the merge. Shared nodes are
 never edited in place. An alias can become a merge with overrides when its
 anchor is defined elsewhere, or the edited node can become a plain copy.
-Flattening can drop aliases to surviving inherited nodes. If needed, retry with
+Flattening keeps unchanged inherited nodes that have an anchor as aliases of
+it; other inherited values become plain copies. If needed, retry with
 edited services as plain copies. The rendered YAML must
 read back with the intended services and the full mapping outside `services`
 unchanged.
 
 Before committing, refuse writes while `Runtime.closing` (503 `shutting_down`).
-Recheck the resolved path, file identity and revision (412 on conflict, including
-a symlink retarget to another regular file). Check D19, atomically replace the
-file if changed, swap the running registry and publish changes in one synchronous
-step. Then attempt to sync the directory. A directory fsync failure is logged
-as a warning and the write still returns 200. An external save between the final check and
-the rename can be overwritten, as can a permissions change during staging.
+Recheck the resolved path, directory identity, file identity and revision (412
+on conflict, including a symlink retarget to another regular file, a swapped
+directory, or a path that is no longer a regular file, which reports
+`revision: null`). Check D19, recheck once more, carry over a permissions
+change made since staging, atomically replace the file if changed, swap the
+running registry and publish changes in one synchronous step. Then attempt to
+sync the directory. A directory fsync failure is logged as a warning; the write
+still returns 200, with `synced: false` (the dashboard says so in its toast).
+Remaining window: POSIX `rename` is no compare-and-swap, so an external save
+or `chmod` landing in the few syscalls between the last recheck and the rename
+is overwritten.
 History and SSE describe the running transition:
 `revision_before` is the previous running revision, or the pre-write disk
 revision when there was no running revision. Hand edits load on restart or as
@@ -175,7 +188,8 @@ comfyui:
 - `GET/PUT /api/v1/config`, `PUT/DELETE /api/v1/config/services/{id}` (D27):
   `If-Match` revision → validate → atomic write (temp file + rename in the config
   directory) → hot-swap Registry under D19; edit tiers via `HESTIA_CONFIG_EDITS`;
-  bounded config change history.
+  bounded config change history. Writes answer `ConfigWriteView` (the config
+  plus `synced`).
 - `hestia serve` requires `HESTIA_API_KEY`. Protected management routes accept
   bearer or session auth. Login and logout are public and subject to the
   management origin guard (D26). Proxy stays open.

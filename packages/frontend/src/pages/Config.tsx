@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useBeforeUnload, useBlocker, useNavigate, useParams } from 'react-router'
-import { api, unwrap } from '../api/client'
+import { api, unwrap, type Schemas } from '../api/client'
 import { useConfigRevision, useConnection, useServices } from '../api/live'
 import { keys } from '../api/query'
 import { configSnapshot, useConfig, type ConfigSnapshot } from '../api/queries'
@@ -61,7 +61,8 @@ function Editor({ selected, config, query, issues, setIssues }: {
       const raw = body
         ? await unwrap(api.PUT(servicePath, { params, body, bodySerializer: serializeDefinition, parseAs: 'text' }))
         : await unwrap(api.DELETE(servicePath, { params, parseAs: 'text' }))
-      return configSnapshot(raw)
+      // A write answers with the config plus `synced` (ConfigWriteView).
+      return configSnapshot(raw) as ConfigSnapshot & Pick<Schemas['ConfigWriteView'], 'synced'>
     },
   })
 
@@ -161,7 +162,9 @@ function Editor({ selected, config, query, issues, setIssues }: {
       void client.invalidateQueries({ queryKey: keys.config })
       dispatch({ type: 'saved' })
       setIssues(() => ({}))
-      toast(write.body ? 'Saved' : 'Service removed')
+      toast(saved.synced === false
+        ? 'Applied, but hestia.yml may not survive a crash (directory sync failed)'
+        : write.body ? 'Saved' : 'Service removed')
       if (destination) {
         navigatingAfterWrite.current = true
         try {

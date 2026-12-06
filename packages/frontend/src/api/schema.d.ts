@@ -419,6 +419,47 @@ export interface components {
                 [key: string]: "tuning" | "routing" | "exec";
             };
         };
+        /** ConfigWriteView */
+        ConfigWriteView: {
+            /**
+             * Edit Level
+             * @enum {string}
+             */
+            edit_level: "off" | "tuning" | "routing" | "exec";
+            /** Proxy Port */
+            proxy_port: number;
+            /**
+             * Revision
+             * @description Revision of the config file on disk.
+             */
+            revision: string;
+            /**
+             * Running Revision
+             * @description Revision loaded by the gateway, or null if it did not load a file.
+             */
+            running_revision: string | null;
+            /**
+             * Services
+             * @description Service definitions as written on disk, with environment variable values omitted.
+             */
+            services: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
+            /**
+             * Synced
+             * @description False if the file was replaced, and the gateway reloaded, but syncing its directory failed: the change may not survive a crash or power loss. True otherwise, including when the file did not change.
+             */
+            synced: boolean;
+            /**
+             * Tiers
+             * @description Edit tier for each service field.
+             */
+            tiers: {
+                [key: string]: "tuning" | "routing" | "exec";
+            };
+        };
         /**
          * ErrorBody
          * @description Every management error. `kind` is stable and machine-readable;
@@ -864,7 +905,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ConfigView"];
+                    "application/json": components["schemas"]["ConfigWriteView"];
                 };
             };
             /** @description Unauthorized */
@@ -894,7 +935,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The file changed since you read it. */
+            /** @description The file changed since you read it. `revision` is the file's revision now, or null if the config path is no longer a regular file. */
             412: {
                 headers: {
                     [name: string]: unknown;
@@ -1025,7 +1066,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ConfigView"];
+                    "application/json": components["schemas"]["ConfigWriteView"];
                 };
             };
             /** @description Unauthorized */
@@ -1055,7 +1096,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The file changed since you read it. */
+            /** @description The file changed since you read it. `revision` is the file's revision now, or null if the config path is no longer a regular file. */
             412: {
                 headers: {
                     [name: string]: unknown;
@@ -1133,7 +1174,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ConfigView"];
+                    "application/json": components["schemas"]["ConfigWriteView"];
                 };
             };
             /** @description Unauthorized */
@@ -1172,7 +1213,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The file changed since you read it. */
+            /** @description The file changed since you read it. `revision` is the file's revision now, or null if the config path is no longer a regular file. */
             412: {
                 headers: {
                     [name: string]: unknown;
@@ -1190,7 +1231,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description The request body or resulting config is invalid. Kind `invalid_config` (the resulting config) carries `errors`, one message per service ID, and `issues`: for each service ID, `{loc, msg}` items. `loc` is relative to the service definition (`["timeouts", "read_s"]`, list indices as strings, `[]` for the service as a whole). Both are `{}` when the file or the rendered result is at fault, not one service. Kind `invalid_request` (the request body) carries `errors` as a list of `{loc, msg}` items and no `issues`. */
+            /** @description The resulting config is invalid (kind `invalid_config`), for example because another service in the file was broken by hand. It carries `errors`, one message per service ID, and `issues`: for each service ID, `{loc, msg}` items. Both are `{}` when the file itself is at fault, not one service. */
             422: {
                 headers: {
                     [name: string]: unknown;

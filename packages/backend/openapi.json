@@ -265,6 +265,79 @@
         "title": "ConfigView",
         "type": "object"
       },
+      "ConfigWriteView": {
+        "properties": {
+          "edit_level": {
+            "enum": [
+              "off",
+              "tuning",
+              "routing",
+              "exec"
+            ],
+            "title": "Edit Level",
+            "type": "string"
+          },
+          "proxy_port": {
+            "title": "Proxy Port",
+            "type": "integer"
+          },
+          "revision": {
+            "description": "Revision of the config file on disk.",
+            "title": "Revision",
+            "type": "string"
+          },
+          "running_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Revision loaded by the gateway, or null if it did not load a file.",
+            "title": "Running Revision"
+          },
+          "services": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "description": "Service definitions as written on disk, with environment variable values omitted.",
+            "title": "Services",
+            "type": "object"
+          },
+          "synced": {
+            "description": "False if the file was replaced, and the gateway reloaded, but syncing its directory failed: the change may not survive a crash or power loss. True otherwise, including when the file did not change.",
+            "title": "Synced",
+            "type": "boolean"
+          },
+          "tiers": {
+            "additionalProperties": {
+              "enum": [
+                "tuning",
+                "routing",
+                "exec"
+              ],
+              "type": "string"
+            },
+            "description": "Edit tier for each service field.",
+            "title": "Tiers",
+            "type": "object"
+          }
+        },
+        "required": [
+          "revision",
+          "running_revision",
+          "edit_level",
+          "proxy_port",
+          "tiers",
+          "services",
+          "synced"
+        ],
+        "title": "ConfigWriteView",
+        "type": "object"
+      },
       "ErrorBody": {
         "additionalProperties": true,
         "description": "Every management error. `kind` is stable and machine-readable;\n`detail` is for humans. Some kinds add fields (documented per route).",
@@ -1311,7 +1384,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConfigView"
+                  "$ref": "#/components/schemas/ConfigWriteView"
                 }
               }
             },
@@ -1363,7 +1436,7 @@
                 }
               }
             },
-            "description": "The file changed since you read it."
+            "description": "The file changed since you read it. `revision` is the file's revision now, or null if the config path is no longer a regular file."
           },
           "415": {
             "content": {
@@ -1526,7 +1599,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConfigView"
+                  "$ref": "#/components/schemas/ConfigWriteView"
                 }
               }
             },
@@ -1588,7 +1661,7 @@
                 }
               }
             },
-            "description": "The file changed since you read it."
+            "description": "The file changed since you read it. `revision` is the file's revision now, or null if the config path is no longer a regular file."
           },
           "415": {
             "content": {
@@ -1608,7 +1681,7 @@
                 }
               }
             },
-            "description": "The request body or resulting config is invalid. Kind `invalid_config` (the resulting config) carries `errors`, one message per service ID, and `issues`: for each service ID, `{loc, msg}` items. `loc` is relative to the service definition (`[\"timeouts\", \"read_s\"]`, list indices as strings, `[]` for the service as a whole). Both are `{}` when the file or the rendered result is at fault, not one service. Kind `invalid_request` (the request body) carries `errors` as a list of `{loc, msg}` items and no `issues`."
+            "description": "The resulting config is invalid (kind `invalid_config`), for example because another service in the file was broken by hand. It carries `errors`, one message per service ID, and `issues`: for each service ID, `{loc, msg}` items. Both are `{}` when the file itself is at fault, not one service."
           },
           "428": {
             "content": {
@@ -1700,7 +1773,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConfigView"
+                  "$ref": "#/components/schemas/ConfigWriteView"
                 }
               }
             },
@@ -1752,7 +1825,7 @@
                 }
               }
             },
-            "description": "The file changed since you read it."
+            "description": "The file changed since you read it. `revision` is the file's revision now, or null if the config path is no longer a regular file."
           },
           "415": {
             "content": {

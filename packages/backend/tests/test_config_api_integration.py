@@ -539,10 +539,10 @@ async def test_write_failure_before_and_after_the_rename(tmp_path, monkeypatch, 
                 raise OSError(errno.EIO, "injected")
             return real_fsync(fd)
 
-        def replace(src, dst):
-            if fault == "replace" and str(dst) == str(path):
+        def replace(src, dst, **kw):
+            if fault == "replace" and str(dst) in (str(path), path.name):
                 raise OSError(errno.EIO, "injected")
-            return real_replace(src, dst)
+            return real_replace(src, dst, **kw)
 
         edited = {**PLAIN, "upstream": "http://new.test"}
         with monkeypatch.context() as mp:
@@ -557,7 +557,8 @@ async def test_write_failure_before_and_after_the_rename(tmp_path, monkeypatch, 
                 r = await jput(
                     c, "/api/v1/config/services/plain", edited, before["revision"]
                 )
-                assert r.status_code == 200
+                # Written and loaded, but maybe not durable: and it says so.
+                assert r.status_code == 200 and r.json()["synced"] is False
         assert not list(tmp_path.glob(".hestia.yml.*.tmp"))
         after = await get_config(c)
         history = (await c.get("/api/v1/config/history")).json()
@@ -948,8 +949,8 @@ async def test_a_cancelled_write_leaves_nothing_behind(tmp_path, monkeypatch):
         staged = threading.Event()
         real_stage = config_store.stage_write
 
-        def stage_write(*args):
-            out = real_stage(*args)
+        def stage_write(*args, **kw):
+            out = real_stage(*args, **kw)
             staged.set()
             return out
 
@@ -957,7 +958,10 @@ async def test_a_cancelled_write_leaves_nothing_behind(tmp_path, monkeypatch):
         with held_render(monkeypatch) as (entered, release):
             write = asyncio.create_task(
                 config_store.apply_edit(
-                    rt, f'"{cfg["revision"]}"', lambda s: {**s, "plain": body}
+                    rt,
+                    f'"{cfg["revision"]}"',
+                    lambda s: {**s, "plain": body},
+                    io=app.state.admin.state.config_io,
                 )
             )
             await until(entered)
@@ -1154,3 +1158,220 @@ async def test_a_falsy_services_value_is_not_an_empty_registry(tmp_path, service
         r = await jput(c, "/api/v1/config/services/new", PLAIN, etag)
         assert r.status_code == 422
         assert app.state.runtime.instance("plain") is not None
+
+
+# --- B20 and H8: racing editors, odd files, durability, worker threads -------------
+
+
+async def test_delete_422_describes_only_the_resulting_config(tmp_path):
+    """DELETE has no body: its 422 is always `invalid_config`."""
+    async with file_client(tmp_path, text_with(tmp_path)) as (_, app):
+        paths = app.state.admin.openapi()["paths"]
+    item = paths["/api/v1/config/services/{service_id}"]
+    delete = item["delete"]["responses"]["422"]["description"]
+    assert "invalid_config" in delete and "request body" not in delete
+    assert "invalid_request" not in delete
+    assert "request body" in item["put"]["responses"]["422"]["description"]
+
+
+async def test_a_write_reports_that_it_was_synced(tmp_path):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, _):
+        cfg = await get_config(c)
+        assert "synced" not in cfg
+        body = {**PLAIN, "upstream": "http://new.test"}
+        r = await jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+        assert r.status_code == 200 and r.json()["synced"] is True
+        # A write that leaves the bytes alone has nothing to sync.
+        r = await jput(c, "/api/v1/config/services/plain", body, r.json()["revision"])
+        assert r.status_code == 200 and r.json()["synced"] is True
+
+
+@contextlib.contextmanager
+def unblock_fifo(path):
+    """If a read of the FIFO at `path` blocks (the bug under test), end it
+    after a while with EOF, so the test fails instead of hanging."""
+    stop = threading.Event()
+
+    def writer():
+        if stop.wait(2):
+            return
+        while not stop.is_set():
+            try:
+                os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:  # no reader yet, or not a FIFO
+                stop.wait(0.05)
+
+    t = threading.Thread(target=writer, daemon=True)
+    t.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        t.join(5)
+
+
+@pytest.mark.parametrize("kind", ["fifo", "directory"])
+async def test_a_config_path_that_is_no_longer_a_file_is_412(
+    tmp_path, monkeypatch, kind
+):
+    """Repointed to a FIFO or a directory while a write prepares: a 412 that
+    neither blocks the event loop on the FIFO nor raises on the directory."""
+    path = tmp_path / "hestia.yml"
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, app):
+        rt = app.state.runtime
+        cfg = await get_config(c)
+        body = {**PLAIN, "upstream": "http://new.test"}
+        with held_render(monkeypatch) as (entered, release):
+            put = asyncio.create_task(
+                jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+            )
+            await until(entered)
+            path.unlink()
+            if kind == "fifo":
+                os.mkfifo(path)
+            else:
+                path.mkdir()
+            release.set()
+            with unblock_fifo(path):
+                r = await put
+        assert r.status_code == 412 and r.json()["kind"] == "stale_revision"
+        assert r.json()["revision"] is None
+        assert not temp_files(tmp_path)
+        assert rt.registry.revision == cfg["revision"]
+        # Reading or writing it now is refused, without blocking either.
+        with unblock_fifo(path):
+            r = await c.get("/api/v1/config")
+        assert r.status_code == 422 and r.json()["kind"] == "invalid_config"
+        with unblock_fifo(path):
+            r = await jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+        assert r.status_code == 422 and r.json()["kind"] == "invalid_config"
+
+
+async def test_a_chmod_while_the_write_stages_is_kept(tmp_path, monkeypatch):
+    path = tmp_path / "hestia.yml"
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, _):
+        path.chmod(0o644)
+        cfg = await get_config(c)
+        body = {**PLAIN, "upstream": "http://new.test"}
+        with held_render(monkeypatch) as (entered, release):
+            put = asyncio.create_task(
+                jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+            )
+            await until(entered)
+            path.chmod(0o600)
+            release.set()
+            r = await put
+        assert r.status_code == 200, r.text
+        assert "http://new.test" in path.read_text()
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+async def test_a_directory_swapped_while_staging_is_412_without_leftovers(
+    tmp_path, monkeypatch
+):
+    """The write works through the directory it read from: swapped for
+    another (holding the very same file), it's refused, and the temp file
+    staged in the old one is removed."""
+    text = text_with(tmp_path)
+    conf, old = tmp_path / "conf", tmp_path / "conf.old"
+    conf.mkdir()
+    (tmp_path / "hestia.yml").symlink_to("conf/hestia.yml")
+    async with file_client(tmp_path, text) as (c, app):
+        cfg = await get_config(c)
+        real_fsync = os.fsync
+
+        def fsync(fd):  # staging: the temp file exists by now
+            real_fsync(fd)
+            if not old.exists():
+                conf.rename(old)
+                conf.mkdir()
+                os.link(old / "hestia.yml", conf / "hestia.yml")
+
+        monkeypatch.setattr(os, "fsync", fsync)
+        body = {**PLAIN, "upstream": "http://new.test"}
+        r = await jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+        monkeypatch.undo()
+        assert r.status_code == 412 and r.json()["kind"] == "stale_revision"
+        assert not temp_files(old) and not temp_files(conf)
+        assert (conf / "hestia.yml").read_text() == text
+        assert app.state.runtime.registry.revision == cfg["revision"]
+
+
+async def test_startup_sweeps_stale_temp_files(tmp_path):
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (tmp_path / "hestia.yml").symlink_to("conf/hestia.yml")
+    stale = [conf / ".hestia.yml.ab12_xyz.tmp", conf / ".hestia.yml.k3zpq0w9.tmp"]
+    for p in stale:
+        p.write_text("left over")
+    victim = tmp_path / "victim"
+    victim.write_text("kept")
+    kept = [
+        conf / ".hestia.yml.short.tmp",
+        conf / ".other.yml.ab12_xyz.tmp",
+        conf / ".hestia.yml.ab12_xyz.tmp.bak",
+        tmp_path / ".hestia.yml.ab12_xyz.tmp",  # not where the file is
+    ]
+    for p in kept:
+        p.write_text("not ours")
+    link = conf / ".hestia.yml.linkname.tmp"
+    link.symlink_to(victim)
+    folder = conf / ".hestia.yml.dirname0.tmp"
+    folder.mkdir()
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, _):
+        assert not any(p.exists() for p in stale)
+        assert all(p.read_text() == "not ours" for p in kept)
+        assert link.is_symlink() and victim.read_text() == "kept"
+        assert folder.is_dir()
+        assert (await c.get("/api/v1/config")).status_code == 200
+
+
+async def test_abandoned_writes_hold_a_bounded_number_of_threads(tmp_path, monkeypatch):
+    """Writes cancelled while a stuck fsync holds their thread: the threads
+    stay within the pool's bound, and the next write waits for one to end."""
+
+    def live() -> int:
+        return sum(t.name == "hestia-config-io" for t in threading.enumerate())
+
+    text = text_with(tmp_path)
+    async with file_client(tmp_path, text) as (c, app):
+        rt = app.state.runtime
+        cfg = await get_config(c)
+        io = app.state.admin.state.config_io
+        bound = io.size
+        release, real_fsync = threading.Event(), os.fsync
+
+        def fsync(fd):
+            if not release.wait(10):
+                raise AssertionError("a held fsync was never released")
+            return real_fsync(fd)
+
+        monkeypatch.setattr(os, "fsync", fsync)
+        try:
+            for i in range(bound + 2):
+                body = {**PLAIN, "upstream": f"http://new{i}.test"}
+                write = asyncio.create_task(
+                    config_store.apply_edit(
+                        rt,
+                        f'"{cfg["revision"]}"',
+                        lambda s, body=body: {**s, "plain": body},
+                        io=io,
+                    )
+                )
+                await asyncio.sleep(0.2)
+                assert not write.done()
+                write.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await write
+                assert live() <= bound
+        finally:
+            release.set()
+        monkeypatch.undo()
+        for _ in range(500):
+            if not live() and not temp_files(tmp_path):
+                break
+            await asyncio.sleep(0.01)
+        assert not live() and not temp_files(tmp_path)
+        assert file_bytes(tmp_path) == text.encode()
+        r = await jput(c, "/api/v1/config/services/plain", PLAIN, cfg["revision"])
+        assert r.status_code == 200, r.text

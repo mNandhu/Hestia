@@ -10,10 +10,12 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, Response
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.requests import HTTPConnection
 
 from hestia.api.errors import ApiError, ErrorBody, errors
 from hestia.api.views import ConfigChangeView, config_change_view
 from hestia.services import config_store
+from hestia.services.config_io import ConfigWorkers
 from hestia.services.config_store import ConfigEditError, ConfigFile, Services
 from hestia.services.registry import FIELD_TIERS, EditLevel, EditTier
 from hestia.services.runtime import Runtime, get_runtime
@@ -51,7 +53,13 @@ _WRITE_RESPONSES = {
         "model": ErrorBody,
         "description": "A service is busy. Retry when it is idle.",
     },
-    412: {"model": ErrorBody, "description": "The file changed since you read it."},
+    412: {
+        "model": ErrorBody,
+        "description": (
+            "The file changed since you read it. `revision` is the file's revision"
+            " now, or null if the config path is no longer a regular file."
+        ),
+    },
     422: {
         "model": ErrorBody,
         "description": (
@@ -71,6 +79,21 @@ _WRITE_RESPONSES = {
         "description": "Hestia is shutting down. Nothing was written.",
     },
 }
+# DELETE has no body: its 422 is only ever the resulting config.
+_DELETE_RESPONSES = {
+    **_WRITE_RESPONSES,
+    **errors(404),
+    422: {
+        "model": ErrorBody,
+        "description": (
+            "The resulting config is invalid (kind `invalid_config`), for example"
+            " because another service in the file was broken by hand. It carries"
+            " `errors`, one message per service ID, and `issues`: for each"
+            " service ID, `{loc, msg}` items. Both are `{}` when the file itself"
+            " is at fault, not one service."
+        ),
+    },
+}
 
 
 class ConfigView(BaseModel):
@@ -83,6 +106,16 @@ class ConfigView(BaseModel):
     tiers: dict[str, EditTier] = Field(description="Edit tier for each service field.")
     services: dict[str, dict[str, Any]] = Field(
         description="Service definitions as written on disk, with environment variable values omitted."
+    )
+
+
+class ConfigWriteView(ConfigView):
+    synced: bool = Field(
+        description=(
+            "False if the file was replaced, and the gateway reloaded, but syncing"
+            " its directory failed: the change may not survive a crash or power"
+            " loss. True otherwise, including when the file did not change."
+        )
     )
 
 
@@ -112,12 +145,20 @@ def _api_error(e: ConfigEditError) -> ApiError:
     return ApiError(_STATUS[e.kind], e.kind, e.message, **e.extra)
 
 
-async def _write(rt: Runtime, if_match: str | None, edit, response: Response):
+def get_config_io(conn: HTTPConnection) -> ConfigWorkers:
+    """FastAPI dependency: the management app's config I/O threads."""
+    return conn.app.state.config_io
+
+
+async def _write(
+    rt: Runtime, io: ConfigWorkers, if_match: str | None, edit, response: Response
+) -> ConfigWriteView:
     try:
-        written = await config_store.apply_edit(rt, if_match, edit)
+        written = await config_store.apply_edit(rt, if_match, edit, io=io)
     except ConfigEditError as e:
         raise _api_error(e) from None
-    return _view(rt, written, response)
+    view = _view(rt, written.file, response)
+    return ConfigWriteView(**view.model_dump(), synced=written.synced)
 
 
 @router.get(
@@ -139,7 +180,7 @@ async def get_config(response: Response, rt: Runtime = Depends(get_runtime)):
 @router.put(
     "",
     summary="Replace the service registry",
-    response_model=ConfigView,
+    response_model=ConfigWriteView,
     responses=_WRITE_RESPONSES,
 )
 async def replace_config(
@@ -147,15 +188,16 @@ async def replace_config(
     response: Response,
     if_match: str | None = Header(None, description=_IF_MATCH),
     rt: Runtime = Depends(get_runtime),
+    io: ConfigWorkers = Depends(get_config_io),
 ):
     """Any service omitted from the request is removed."""
-    return await _write(rt, if_match, lambda _: body.services, response)
+    return await _write(rt, io, if_match, lambda _: body.services, response)
 
 
 @router.put(
     "/services/{service_id}",
     summary="Create or replace a service definition",
-    response_model=ConfigView,
+    response_model=ConfigWriteView,
     responses=_WRITE_RESPONSES,
 )
 async def put_config_service(
@@ -164,6 +206,7 @@ async def put_config_service(
     response: Response,
     if_match: str | None = Header(None, description=_IF_MATCH),
     rt: Runtime = Depends(get_runtime),
+    io: ConfigWorkers = Depends(get_config_io),
 ):
     """Send the full definition, such as `{"upstream": "http://example.test:8080"}`.
     The path supplies the ID."""
@@ -171,20 +214,21 @@ async def put_config_service(
     def edit(current: Services) -> Services:
         return {**current, service_id: body}
 
-    return await _write(rt, if_match, edit, response)
+    return await _write(rt, io, if_match, edit, response)
 
 
 @router.delete(
     "/services/{service_id}",
     summary="Remove a service definition",
-    response_model=ConfigView,
-    responses={**_WRITE_RESPONSES, **errors(404)},
+    response_model=ConfigWriteView,
+    responses=_DELETE_RESPONSES,
 )
 async def delete_config_service(
     service_id: str,
     response: Response,
     if_match: str | None = Header(None, description=_IF_MATCH),
     rt: Runtime = Depends(get_runtime),
+    io: ConfigWorkers = Depends(get_config_io),
 ):
     """The upstream stays in its current state, and in-flight requests can finish."""
 
@@ -193,7 +237,7 @@ async def delete_config_service(
             raise ConfigEditError("unknown_service", f"unknown service {service_id!r}")
         return {k: v for k, v in current.items() if k != service_id}
 
-    return await _write(rt, if_match, edit, response)
+    return await _write(rt, io, if_match, edit, response)
 
 
 @router.get(

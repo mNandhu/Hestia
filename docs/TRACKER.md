@@ -32,13 +32,13 @@ New items get the next free ID; never reuse one.
 
   (bd6a61f, 2f2e292)
 - [ ] **H8** Audit leftovers, each small and independent:
-  - a bounded worker pool for config `_off_loop`;
-  - a startup sweep of stale `.hestia.yml.*.tmp` files;
-  - keep aliases to surviving inherited nodes when flattening a parent;
-  - report a directory fsync failure as its own outcome (now a warning plus 200);
+  - ✓ a bounded worker pool for config `_off_loop` (`services/config_io.py`, `ConfigWorkers` on the management app's state) (this commit);
+  - ✓ a startup sweep of stale `.hestia.yml.*.tmp` files (`sweep_temp_files`, in the lifespan) (this commit);
+  - ✓ keep aliases to surviving inherited nodes when flattening a parent (unchanged anchored nodes) (this commit);
+  - ✓ report a directory fsync failure as its own outcome: writes return `ConfigWriteView` with `synced`, and the Config page's toast says so (this commit);
   - [x] the control route may answer `202 pending` more often since start clipping: a start that ran out of time is settled by one more look (up to a `status` command's timeout plus a probe), which the bound didn't cover. `control_bound_s` now adds `ServiceHealth.assess_budget_s()` to a start and to a failed stop's settling look (this commit);
   - rename the internal tone `always` (ST-12, needs prototype CSS);
-  - [x] remove test-only public members (ST-8 rest): `ServiceLifecycle.relinquished`, `ReportChannel.open`, `EventBus.subscriber_count` and `CommandDriver.env` are gone; tests check behaviour or read private state through a named helper (this commit). Left: `ConfigDiff.empty` (`config_store.py`, with the config-write work);
+  - [x] remove test-only public members (ST-8 rest): `ServiceLifecycle.relinquished`, `ReportChannel.open`, `EventBus.subscriber_count` and `CommandDriver.env` are gone; tests check behaviour or read private state through a named helper, and `ConfigDiff.empty` (this commit);
   - a marker StreamHandler instead of the `type: ignore` in `core/logging_setup.py`;
   - re-enable `react/only-export-components`;
   - docs-asset nits (`sourceMappingURL`, LICENSE content type, `nosniff` on `/_docs`);
@@ -54,7 +54,7 @@ New items get the next free ID; never reuse one.
   - [x] Candidate 4 leftovers (GPT P3s, all reproduced): (a) a queued `service.updated` can render the replacement before `config.changed` (pre-existing; tag lifecycle updates with instance identity); (b) a same-id swap between an idle stop's finish and its deferred report loses the record (pre-existing); (c) re-applying the same `Registry` object mid-assessment can mix definitions in the health check (only via `InstanceSet.reconfigure` directly; use a per-binding generation). Fixed with one token: `ServiceInstance.binding`, fresh per instance and per `rebind`. (a) lifecycle `service.updated` events carry it and `delta_frame` drops one whose binding is no longer current; (c) `ServiceHealth` compares it instead of the `Service` object; (b) `relinquish` delivers records not yet sent (`flush_records`) before the cut, ahead of the swap's `forget` (this commit)
   - [ ] Candidate 5 leftover (pre-existing, GPT P2): after a reconnect that missed more ops than the snapshot holds, stale REST data plus the new snapshot read as `capped: false`, so the strip draws one state across the gap.
   - [ ] Server-side field facts (candidate 3, speculative): the `fallback`s in `components/configModel.ts` still mirror registry defaults (rest of WK-2).
-  - [ ] Review leftovers: DELETE `/config/services/{id}` reuses the PUT 422 description; e2e for 422 field focus, picker badges on another service and clearing on switch.
+  - [ ] Review leftovers: ✓ DELETE `/config/services/{id}` reuses the PUT 422 description (its own now, this commit); e2e for 422 field focus, picker badges on another service and clearing on switch.
     - [x] Backend part: a reconciliation that can't be scheduled is logged and the rest of `reconfigure` (other instances, `forget`) still runs; `Runtime.open` runs inside the lifespan's `try`, so a failed build still runs `aclose`; `Runtime` keeps attribute overrides for tests (`drain_wait_s`, `control_margin_s`, `control_bound_s`), now documented on the class (this commit)
 
 ## Phase 1 — Registry + streaming proxy
@@ -184,7 +184,7 @@ regression test before the squash.
   - plain `unknown` rechecks wait max(idle, start) instead of the idle timeout.
 
   A look owed survives a stop (`cold` owing a look). After a launch that may still take effect, the look (or the first recheck of the `unknown` it left) waits out the start timeout the launch had, fixed when the start failed; other `unknown` rechecks wait one idle timeout (D24) (this commit)
-- [ ] **B20** Config writes still race external editors: an atomic save after the final check is overwritten, and a `chmod` during staging is reverted. A directory or FIFO repoint makes the 412 path raise or block. Fix: pin the parent dir fd and recheck just before the rename; use a nonblocking regular-file check.
+- [x] **B20** Config writes still race external editors: an atomic save after the final check is overwritten, and a `chmod` during staging is reverted. A directory or FIFO repoint makes the 412 path raise or block. Fix: pin the parent dir fd and recheck just before the rename; use a nonblocking regular-file check. Done: every step goes through the directory descriptor opened at read (identity rechecked: a swapped directory is 412, and its temp file is cleaned up there); reads are nonblocking and refuse non-regular files (412 `revision: null` mid-write, 422 on read); the last recheck carries a `chmod` over. Left by design (documented in `_commit` and D27): a save or `chmod` in the few syscalls between the last recheck and `rename` (no compare-and-swap on POSIX). (this commit)
 - [ ] **B21** `X-Forwarded-For`: no trusted-hop handling; the incoming chain is appended to as is.
 
 ## Open questions

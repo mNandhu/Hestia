@@ -28,6 +28,8 @@ from hestia.core.access_log import AccessLog
 from hestia.core.config import API_PREFIX, Settings
 from hestia.core.logging_setup import setup_logging
 from hestia.services.auth import AuthRateLimiter
+from hestia.services.config_io import ConfigWorkers
+from hestia.services.config_store import sweep_temp_files
 from hestia.services.registry import Registry
 from hestia.services.runtime import Runtime
 
@@ -53,6 +55,8 @@ def create_admin_app(runtime: Runtime) -> FastAPI:
     app.state.runtime = runtime
     app.state.session_clock = time
     app.state.auth_rate_limiter = AuthRateLimiter()
+    # The bounded worker threads config writes do their file I/O in.
+    app.state.config_io = ConfigWorkers()
     api_errors.install(app)
 
     app.include_router(docs.router)
@@ -105,6 +109,9 @@ def create_app(
             timeout=None,
             cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         ) as client:
+            # Temp files a config write left behind (a crash, a stuck fsync at
+            # exit). No write of this process can be using one yet.
+            sweep_temp_files(settings.config_path)
             try:
                 # Builds service instances and starts the idle monitor and
                 # boot reconciliation in the background; serving doesn't wait
