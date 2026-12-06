@@ -4,11 +4,11 @@ import { memo } from 'react'
 import type { OperationRecord, ServiceView } from '../api/client'
 import { serverTime } from '../lib/clock'
 import type { LiveService } from '../api/live'
-import { useMetrics } from '../api/queries'
 import { transition } from '../lib/changes'
 import { asleepFor, eventText, segments, sleepsIn } from '../lib/look'
 import { dur, spriteFor } from '../lib/state'
-import { stripCells, type Cell } from '../lib/strip'
+import { historyCells, type History } from '../lib/history'
+import type { Cell } from '../lib/strip'
 import { Loader, Sprite } from '../pixel/sprites'
 
 /** The state sprite (a loader while waking or going to sleep), `size` px; plays the wake/sleep transition. */
@@ -24,18 +24,17 @@ export function StateSprite({ s, size = 21, loaderCell }: { s: ServiceView; size
 
 export type StripProps = {
   s: ServiceView
-  ops: readonly OperationRecord[]
-  capped: boolean
-  /** Server start, unix s. */
-  since: number | null
+  history: History
   now: number
+  /** When the server started (`useServerStart`, read once per page). */
+  since: number | null
   big?: boolean
 }
 
 /** The last 6 hours: 36 blocks of 10 minutes; the newest stamps in on wake. */
-export function Strip({ s, ops, capped, since, now, big }: StripProps) {
+export function Strip({ s, history, now, since, big }: StripProps) {
   const fx = transition(s)
-  const cells = stripCells({ ops, state: s.state, now: serverTime(now) / 1000, since, capped })
+  const cells = historyCells(history, { state: s.state, now: serverTime(now) / 1000, since })
   const label = s.state === null ? 'No wake or sleep history' : `Last 6 hours: ${describe(cells)}`
   return (
     <div className={`strip${big ? ' big' : ''}`} title={s.state === null ? label : 'Last 6 hours'} role="img" aria-label={label} style={fx.style}>
@@ -53,9 +52,9 @@ function describe(cells: Cell[]): string {
 }
 
 /** The idle column: the countdown to sleep in pixel segments, "Busy", "Never sleeps", "Asleep 31m". */
-export function Idle({ s, ops, now }: { s: LiveService; ops: readonly OperationRecord[]; now: number }) {
+export function Idle({ s, now }: { s: LiveService; now: number }) {
   if (s.state === 'cold') {
-    const t = asleepFor(s, ops, now)
+    const t = asleepFor(s, now)
     return t != null ? <span className="muted">Asleep {dur(t)}</span> : null
   }
   if (s.state !== 'ready') return null
@@ -103,9 +102,3 @@ export const Loading = () => <div className="panel empty"><Loader cell={5} /></d
 export const Axis = () => (
   <div className="axis" aria-hidden="true"><span>6h ago</span><span>4h</span><span>2h</span><span>now</span></div>
 )
-
-/** When the server started (unix s), from the metrics' uptime: an uncapped history reaches back to it. */
-export function useServerStart(): number | null {
-  const m = useMetrics()
-  return m.data ? serverTime(m.dataUpdatedAt) / 1000 - m.data.uptime_s : null
-}

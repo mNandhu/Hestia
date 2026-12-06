@@ -1,6 +1,6 @@
 // The "last 6 hours" strip: 36 blocks of 10 minutes, oldest first, worked out from a service's finished
 // starts and stops plus its current state. The history is in memory on the server (lost on restart, last
-// 50 per service), so time it doesn't cover is hatched ("no history"), never guessed as asleep.
+// HISTORY_MAX per service), so time it doesn't cover is hatched ("no history"), never guessed as asleep.
 import type { LifecycleState, OperationRecord } from '../api/client'
 
 /** on = awake, wake = waking, bad = a failed start, '' = asleep, none = no history, off = not managed. */
@@ -20,7 +20,7 @@ export type StripInput = {
   now: number
   /** When the server started (unix seconds), if known: an uncapped history reaches back to it. */
   since?: number | null
-  /** The history may be missing older operations (the server keeps 50, the stream snapshot 10): nothing
+  /** The history may be missing older operations (the server keeps HISTORY_MAX, the stream snapshot SNAPSHOT_MAX: lib/history.ts): nothing
    * before its first operation is known. */
   capped: boolean
 }

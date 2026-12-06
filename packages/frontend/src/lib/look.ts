@@ -2,7 +2,6 @@
 // page and Activity. Counters tick between stream updates from `at` (when the view arrived).
 import { idleNow, type LiveService } from '../api/live'
 import type { OperationRecord, ServiceView } from '../api/client'
-import { serverTime } from './clock'
 import { dur, secs } from './state'
 
 /** `cooldown_s` advanced to `now` (ms). */
@@ -51,14 +50,8 @@ export function reason(s: LiveService, { now }: ReasonCtx): string | null {
   }
 }
 
-/** How long it has been asleep: since the last stop that finished, if that's in the history. */
-export function asleepFor(s: ServiceView, ops: readonly OperationRecord[], now: number): number | null {
-  if (s.state !== 'cold') return null
-  const stop = ops.find(o => o.kind === 'stop' && o.outcome === 'ok')
-  const last = ops[0]
-  if (!stop || last !== stop) return null // something since (a failed start) — no clean answer
-  return Math.max(0, serverTime(now) / 1000 - (stop.started_at + stop.duration_s))
-}
+/** How long it has been asleep: the server's age of the `cold` state, advanced to `now` (ms). */
+export const asleepFor = (s: LiveService, now: number): number | null => (s.state === 'cold' ? stateAgeNow(s, now) : null)
 
 /** The idle countdown: one segment per minute left (scaled down past 15 minutes), amber near the end. */
 export function segments(left: number, timeout: number): { n: number; on: number; low: boolean } {

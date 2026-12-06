@@ -3,20 +3,20 @@
 // brackets), Enter opens, s / x / r start, stop, restart.
 import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
-import { useHistories, type History } from '../api/history'
+import { useHistories, useServerStart } from '../api/history'
+import { EMPTY_HISTORY, type History } from '../lib/history'
 import { useNow, useServices, type LiveService } from '../api/live'
 import { useConfig } from '../api/queries'
 import { ACTIONS, ActionIcon, title, useControl } from '../components/control'
 import { CopyServiceUrl } from '../components/CopyServiceUrl'
 import { actionForKey, useKeys } from '../components/keys'
-import { Idle, Loading, StateSprite, Strip, useServerStart } from '../components/pieces'
+import { Idle, Loading, StateSprite, Strip } from '../components/pieces'
 import { reason } from '../lib/look'
 import { groups, managed, own, stateLabel, tone, type Group } from '../lib/state'
 import { EmptyState } from '../pixel/Peek'
 import { useSearch } from '../shell/search'
 
 const FILTERS: [Group, string][] = [['all', 'All'], ['awake', 'Awake'], ['changing', 'Changing'], ['asleep', 'Asleep'], ['issues', 'Issues']]
-const NO_HISTORY: History = { ops: [], capped: false, loaded: false, failed: false }
 
 // The keyboard selection survives a trip to a service page and back.
 let remembered: string | null = null
@@ -30,13 +30,13 @@ export default function Services() {
   const navigate = useNavigate()
   const control = useControl()
   const now = useNow(1000)
-  const since = useServerStart()
   const config = useConfig().data
 
   const all = services ?? []
   const q = query.trim().toLowerCase()
   const list = all.filter(groups[filter]).filter(s => s.id.toLowerCase().includes(q))
   const histories = useHistories(list.filter(managed).map(s => s.id)) // only the rows on screen
+  const since = useServerStart() // once here, not per row: filtering rows mustn't refetch metrics
   const current = list.some(s => s.id === sel) ? sel : (list[0]?.id ?? null)
   const select = (id: string | null) => {
     remembered = id
@@ -106,7 +106,7 @@ export default function Services() {
                 key={s.id}
                 s={s}
                 selected={s.id === current}
-                history={own(histories, s.id) ?? NO_HISTORY}
+                history={own(histories, s.id) ?? EMPTY_HISTORY}
                 now={now}
                 since={since}
                 proxyPort={config?.proxy_port}
@@ -157,11 +157,11 @@ function Row({ s, selected, history, now, since, proxyPort, control, open }: Row
         {stateReason && <span className="note">{stateReason}</span>}
       </td>
       <td className="c-strip">
-        <Strip s={s} ops={history.ops} capped={history.capped} since={since} now={now} />
+        <Strip s={s} history={history} now={now} since={since} />
       </td>
       <td className={`c-traffic num${s.in_flight ? '' : ' zero'}`}>{s.in_flight}</td>
       <td className={`c-traffic num${s.waiting ? ' warn' : ' zero'}`}>{s.waiting}</td>
-      <td className="c-idle"><Idle s={s} ops={history.ops} now={now} /></td>
+      <td className="c-idle"><Idle s={s} now={now} /></td>
       <td>
         <div className="row-actions" onClick={e => e.stopPropagation()}>
           <CopyServiceUrl id={s.id} port={proxyPort} iconOnly />

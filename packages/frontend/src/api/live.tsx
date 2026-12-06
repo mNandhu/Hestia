@@ -4,6 +4,7 @@
 import { skipToken, useQuery, type Query } from '@tanstack/react-query'
 import { createContext, use, useEffect, useState, type ReactNode } from 'react'
 import { forgetState, resetStates, trackStates } from '../lib/changes'
+import { fromSnapshot, recordOperation } from '../lib/history'
 import { own } from '../lib/state'
 import { useToast } from '../ui/toast'
 import type { OperationRecord, Schemas, ServiceView } from './client'
@@ -12,19 +13,17 @@ import { keys, queryClient } from './query'
 /** A service as last received, with `at`: when it arrived (ms, `Date.now()`), so counters like `idle_s`
  * can tick between updates (see `idleNow`). */
 export type LiveService = ServiceView & { at: number }
-/** Recent operations per service id, newest first: the snapshot's last 10, plus every one finished since.
- * For the full history (up to 50, oldest first) use `GET /api/v1/services/{id}/operations` under
- * `keys.history(id)`. Look ids up with `Object.hasOwn` (or `useOperations(id)`). */
+/** Recent operations per service id, newest first: the snapshot's last `SNAPSHOT_MAX`, plus every one finished
+ * since (capped at `HISTORY_MAX`; both in lib/history.ts, which also keeps this list sorted and unique). Pages
+ * read the merged result from `useHistory` / `useHistories` (api/history.ts), which adds the full history
+ * (`GET /api/v1/services/{id}/operations` under `keys.history(id)`). Look ids up with `Object.hasOwn` (or
+ * `useOperations(id)`). */
 export type OperationsById = Record<string, OperationRecord[]>
 
 /** connecting: before the first snapshot. live: streaming. reconnecting: dropped; showing the last state. */
 export type Connection = 'connecting' | 'live' | 'reconnecting'
 
 const LiveContext = createContext<Connection>('connecting')
-
-/** How many operations the server keeps per service, and so how many the stream's cache and the full history
- * (`api/history.ts`) hold. */
-export const HISTORY_MAX = 50
 
 /** Forget full histories (`keys.history(id)`), in-flight reads included. */
 function dropHistories(which: (q: Query) => boolean) {
@@ -62,7 +61,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         dropHistories(q => !ids.has(String(q.queryKey[1])))
         queryClient.setQueryData<LiveService[]>(keys.services, s.services.map(v => ({ ...v, at })))
         // The snapshot lists each service's operations oldest first; the cache keeps newest first.
-        queryClient.setQueryData<OperationsById>(keys.operations, byId(Object.entries(s.operations).map(([id, ops]) => [id, [...ops].reverse()])))
+        queryClient.setQueryData<OperationsById>(keys.operations, byId(Object.entries(s.operations).map(([id, ops]) => [id, fromSnapshot(ops)])))
         queryClient.setQueryData(keys.configRevision, s.config_revision)
         if (dropped && everLive) {
           void queryClient.invalidateQueries({ queryKey: keys.config })
@@ -91,7 +90,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
       es.addEventListener('operation.finished', e => {
         const op = data<Schemas['OperationFinishedEvent']>(e).operation
         queryClient.setQueryData<OperationsById>(keys.operations, old =>
-          byId([...Object.entries(old ?? {}).filter(([k]) => k !== op.service_id), [op.service_id, [op, ...(own(old, op.service_id) ?? [])].slice(0, HISTORY_MAX)]]),
+          byId([...Object.entries(old ?? {}).filter(([k]) => k !== op.service_id), [op.service_id, recordOperation(own(old, op.service_id), op)]]),
         )
         void queryClient.invalidateQueries({ queryKey: keys.history(op.service_id) })
         void queryClient.invalidateQueries({ queryKey: keys.metrics })

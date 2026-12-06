@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LiveService } from '../api/live'
-import { reason } from './look'
+import { asleepFor, reason } from './look'
 
 const starting: LiveService = {
   id: 'svc',
@@ -24,6 +24,20 @@ const starting: LiveService = {
   problems: [],
   at: 30_000,
 }
+
+describe('asleepFor', () => {
+  const cold: LiveService = { ...starting, state: 'cold', state_age_s: 600, waiting: 0, current_operation: null }
+
+  it("is the server's age of the cold state, advanced between updates", () => {
+    expect(asleepFor(cold, cold.at)).toBe(600)
+    expect(asleepFor(cold, cold.at + 4000)).toBe(604)
+  })
+
+  it('is nothing for any other state, or without an age', () => {
+    expect(asleepFor({ ...cold, state: 'ready' }, cold.at)).toBeNull()
+    expect(asleepFor({ ...cold, state_age_s: null }, cold.at)).toBeNull()
+  })
+})
 
 describe('reason', () => {
   it('shows elapsed start time on the first snapshot and advances it between updates', () => {

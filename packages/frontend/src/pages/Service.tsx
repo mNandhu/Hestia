@@ -4,13 +4,14 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../api/client'
-import { useHistory } from '../api/history'
+import { useHistory, useServerStart } from '../api/history'
+import { opKey } from '../lib/history'
 import { idleNow, useConnection, useNow, useService, type LiveService } from '../api/live'
 import { healthQuery, useConfig, useMetrics } from '../api/queries'
 import { ACTIONS, ActionIcon, title, useControl } from '../components/control'
 import { CopyServiceUrl } from '../components/CopyServiceUrl'
 import { actionForKey, useKeys } from '../components/keys'
-import { Axis, Event, Loading, StateSprite, Strip, useServerStart } from '../components/pieces'
+import { Axis, Event, Loading, StateSprite, Strip } from '../components/pieces'
 import { cooldownNow, lastStart, reason, sleepsIn } from '../lib/look'
 import { can, dur, managed, own, plural, secs, stateLabel, tone } from '../lib/state'
 import { EmptyState } from '../pixel/Peek'
@@ -44,8 +45,8 @@ export default function Service() {
 
 function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof useControl> }) {
   const now = useNow(1000)
-  const since = useServerStart()
   const history = useHistory(s.id)
+  const since = useServerStart()
   const config = useConfig().data
   const metrics = own(useMetrics().data?.services, s.id)
   const left = sleepsIn(s, now)
@@ -103,7 +104,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
               <span><i className="nohist" />no history</span>
             </span>
           </div>
-          <Strip s={s} ops={history.ops} capped={history.capped} since={since} now={now} big />
+          <Strip s={s} history={history} now={now} since={since} big />
           <Axis />
         </div>}
       </section>
@@ -146,7 +147,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
             <span>{plural(starts, 'start')}{failed ? `, ${failed} failed` : ''}</span>
           </div>
           {history.ops.length ? (
-            <ul className="events">{history.ops.map(o => <Event key={`${o.kind}:${o.started_at}`} o={o} now={now} />)}</ul>
+            <ul className="events">{history.ops.map(o => <Event key={opKey(o)} o={o} now={now} />)}</ul>
           ) : (
             <p style={{ margin: 0, padding: '16px 20px', color: 'var(--ink-3)' }}>No starts or stops since Hestia started.</p>
           )}

@@ -44,9 +44,9 @@ Vite alone, using `HESTIA_ADMIN_URL` or `HESTIA_ADMIN_PORT` from env or root `.e
 Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
 - `api/` — `client.ts` (typed `api`, `unwrap()` → data or `ApiError` with `kind`), `query.ts`
   (`queryClient`, `keys`), `session.ts`, `queries.ts` (config, metrics, on-demand `healthQuery`).
-  `live.tsx` is the sole writer of services, recent operations (`HISTORY_MAX`) and the running
+  `live.tsx` is the sole writer of services, recent operations and the running
   revision; pages never fetch the service list. `useService` returns `undefined` before the first
-  snapshot and `null` for a missing id. `history.ts` merges `GET .../operations` with the stream.
+  snapshot and `null` for a missing id. `history.ts` holds the hooks (`useHistory`, `useHistories`, `useServerStart`) over `lib/history.ts`.
 - `shell/` — `AppShell`, top bar, fleet bar, status line, `mood.ts`, boot, theme and search.
   `gate.ts` serves both `AppShell` and `/login`. It keeps the app up on a failed refetch;
   first-read errors go to `SessionError.tsx` or `SetupError.tsx` via `setupError`.
@@ -54,9 +54,9 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
   `components/` — `configModel` (form data and errors), `configDraft` (the Config page's draft policy: reducer,
   selectors, write body, 4xx mapping; 422 `issues` → field keys), `ConfigFields`, `CopyServiceUrl`,
   `useControl` (actions, drain dialog, toasts), `useKeys` / `actionForKey`, shared pieces (`Loading`, sprites, strips).
-- `lib/` — `state.ts` (tone, `stateLabel`, `can`, groups, `dur`, `own`), `strip.ts` (6-hour strips),
+- `lib/` — `state.ts` (tone, `stateLabel`, `can`, groups, `dur`, `own`), `history.ts` (the one place that merges stream and REST operations, dedupes, caps, decides `capped`, and feeds `strip.ts`; `HISTORY_MAX` / `SNAPSHOT_MAX` mirror the backend's limits and a test checks them; the stream cache in `live.tsx` goes through its `fromSnapshot` / `recordOperation`), `strip.ts` (6-hour strips),
   `changes.ts` (SSE state transitions), `look.ts` (reasons and counters), `clock.ts` (server time).
-  Vitest (`pnpm --dir packages/frontend test`) covers next, configModel, configDraft, look, history, session, gate and strip.
+  Vitest (`pnpm --dir packages/frontend test`) covers next, configModel, configDraft, look, history (`lib/history.test.ts`), session, gate and strip.
 - `pixel/` — `wordmark.js`, `hestia.js` (ports of `docs/design/*.js`: keep in step), `Sprite`, `Loader`,
   `Wordmark`, `EmptyState`, `usePeek`. `ui/` — `useDialog` (pixel confirm box), `useToast`, `Icon`,
   `motion.ts` (live reduced-motion preference).

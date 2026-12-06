@@ -9,7 +9,7 @@ export const keys = {
   session: ['session'] as const,
   services: ['services'] as const,
   operations: ['operations'] as const,
-  /** A service's full operation history (`GET .../operations`, oldest first, up to 50); the stream
+  /** A service's full operation history (`GET .../operations`, oldest first, up to `HISTORY_MAX`); the stream
    * invalidates it when an operation finishes and on reconnect. */
   history: (id: string) => ['history', id] as const,
   historyAll: ['history'] as const,
