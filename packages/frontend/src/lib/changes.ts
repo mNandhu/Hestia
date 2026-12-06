@@ -1,6 +1,5 @@
-// When each service last changed state, as seen on the live stream: for the wake/sleep transitions (played
-// once, ~0.8 s) and "Waking 22s of 2m". Only a change seen happening counts: a snapshot (first connect,
-// reconnect) records states without a time, so a reload or reconnect replays nothing and claims no elapsed time.
+// When each service last changed state, as seen on the live stream, for the wake/sleep animations
+// (played once, ~0.8 s). Snapshots record states without a time so a reload or reconnect skips the animation.
 import type { CSSProperties } from 'react'
 import type { LifecycleState, ServiceView } from '../api/client'
 

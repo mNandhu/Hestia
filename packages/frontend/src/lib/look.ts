@@ -5,17 +5,12 @@ import type { OperationRecord, ServiceView } from '../api/client'
 import { serverTime } from './clock'
 import { dur, secs } from './state'
 
-/** Registry defaults for fields left out of hestia.yml (`GET /api/v1/config` shows the file as written). */
-export const DEFAULTS = { start_timeout_s: 120, max_waiting: 100 }
-
-/** A setting from the config file, or its default. */
-export function setting<K extends keyof typeof DEFAULTS>(raw: Record<string, unknown> | undefined, key: K): number {
-  const v = raw?.[key]
-  return typeof v === 'number' ? v : DEFAULTS[key]
-}
-
 /** `cooldown_s` advanced to `now` (ms). */
 export const cooldownNow = (s: LiveService, now: number) => Math.max(0, s.cooldown_s - Math.max(0, now - s.at) / 1000)
+
+/** `state_age_s` advanced to `now` (ms). */
+const stateAgeNow = (s: LiveService, now: number) =>
+  s.state_age_s == null ? null : s.state_age_s + Math.max(0, now - s.at) / 1000
 
 /** Seconds until it goes to sleep, or null when it won't (busy or requests queued, never sleeps, not awake). */
 export function sleepsIn(s: LiveService, now: number): number | null {
@@ -29,20 +24,20 @@ export const errorLine = (e: NonNullable<ServiceView['last_error']>) =>
 
 export type ReasonCtx = {
   now: number
-  /** When it entered its current state (ms), if seen. */
-  since: number | null
-  /** start_timeout_s from the config. */
-  startTimeout: number
 }
 
 /** The line under the state label: "Serving 2", "Idle 4m", "Wakes on the next request", ... */
-export function reason(s: LiveService, { now, since, startTimeout }: ReasonCtx): string | null {
+export function reason(s: LiveService, { now }: ReasonCtx): string | null {
   switch (s.state) {
     case 'ready':
       if (s.ready_assumed) return '*No readiness check, so assumed awake'
       return s.in_flight ? `Serving ${s.in_flight}` : `Idle ${dur(idleNow(s, now))}`
-    case 'starting':
-      return since != null ? `${dur((now - since) / 1000)} of ${dur(startTimeout)}` : `Up to ${dur(startTimeout)}`
+    case 'starting': {
+      if (s.start_timeout_s == null) return null
+      const age = stateAgeNow(s, now)
+      const timeout = dur(s.start_timeout_s)
+      return age == null ? `Up to ${timeout}` : `${dur(age)} of ${timeout}`
+    }
     case 'stopping':
       return s.in_flight ? `Letting ${s.in_flight} finish` : 'Waiting for it to stop'
     case 'cold':
@@ -77,7 +72,6 @@ export function segments(left: number, timeout: number): { n: number; on: number
 const WHAT = {
   start: { ok: 'Woke up', error: 'Failed to wake', cancelled: 'Start cancelled' },
   stop: { ok: 'Went to sleep', error: 'Failed to stop', cancelled: 'Stop cancelled' },
-  observe: { ok: 'State checked', error: "Couldn't read state", cancelled: 'Check cancelled' },
 } as const
 const WHY = { request: 'A request came in', idle: 'Idle timeout', manual: 'From the dashboard' } as const
 

@@ -10,8 +10,7 @@ import { ACTIONS, ActionIcon, title, useControl } from '../components/control'
 import { CopyServiceUrl } from '../components/CopyServiceUrl'
 import { actionForKey, useKeys } from '../components/keys'
 import { Idle, Loading, StateSprite, Strip, useServerStart } from '../components/pieces'
-import { stateSince } from '../lib/changes'
-import { reason, setting } from '../lib/look'
+import { reason } from '../lib/look'
 import { groups, managed, own, stateLabel, tone, type Group } from '../lib/state'
 import { EmptyState } from '../pixel/Peek'
 import { useSearch } from '../shell/search'
@@ -110,7 +109,6 @@ export default function Services() {
                 history={own(histories, s.id) ?? NO_HISTORY}
                 now={now}
                 since={since}
-                startTimeout={setting(own(config?.services, s.id), 'start_timeout_s')}
                 proxyPort={config?.proxy_port}
                 control={control}
                 open={() => {
@@ -133,15 +131,14 @@ type RowProps = {
   history: History
   now: number
   since: number | null
-  startTimeout: number
   proxyPort: number | undefined
   control: ReturnType<typeof useControl>
   open: () => void
 }
 
-function Row({ s, selected, history, now, since, startTimeout, proxyPort, control, open }: RowProps) {
+function Row({ s, selected, history, now, since, proxyPort, control, open }: RowProps) {
   const upstream = s.upstream.replace(/^https?:\/\//, '')
-  const stateReason = reason(s, { now, since: stateSince(s), startTimeout })
+  const stateReason = reason(s, { now })
   return (
     <tr className={selected ? 'sel' : ''} onClick={open} aria-selected={selected}>
       <td>

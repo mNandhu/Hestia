@@ -27,6 +27,7 @@ async def test_cold_request_wakes_then_proxies(make_client, tmp_path):
         assert lifecycle(app).state == "ready" and lifecycle(app).in_flight == 0
         v = (await c.get("/api/v1/services/cmd")).json()
     assert v["state"] == "ready" and v["driver"] == "command"
+    assert v["start_timeout_s"] == 5.0 and v["max_waiting"] == 100
     assert v["readiness"] == "command" and v["ready_assumed"] is False
     assert v["last_observation"]["state"] == "running"
     assert v["last_observation"]["source"] == "status"
@@ -177,6 +178,8 @@ async def test_none_service_is_proxied_without_lifecycle(make_client):
     # No boot probe, no start: the upstream saw only the proxied request.
     assert len(up.requests) == 1
     assert v["driver"] == "none" and v["state"] is None
+    assert v["start_timeout_s"] is None and v["max_waiting"] is None
+    assert v["state_age_s"] is None
     assert v["idle_timeout_s"] is None and v["last_observation"] is None
     assert v["in_flight"] == 0 and v["problems"] == []
 

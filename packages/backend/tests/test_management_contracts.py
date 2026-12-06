@@ -2,6 +2,8 @@
 rebind, the event bus and service change events."""
 
 import asyncio
+import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -9,6 +11,7 @@ from fastapi.routing import iter_route_contexts
 
 from hestia.core.config import Settings
 from hestia.main import create_app
+from hestia.services import lifecycle_service
 from hestia.services.events import EventBus
 from hestia.services.registry import (
     FIELD_TIERS,
@@ -169,21 +172,51 @@ def test_registry_load_records_revision(tmp_path):
 async def test_rebind_applies_tuning_to_the_live_instance(make_client, tmp_path):
     m = Marker(tmp_path)
     async with make_client(FakeUpstream(), {"services": {"cmd": m.service()}}) as (
-        _,
+        c,
         app,
     ):
         inst = app.state.runtime.instance("cmd")
         lc = inst.lifecycle
         edited = inst.service.model_copy(
-            update={"max_waiting": 7, "command_timeout_s": 3}
+            update={"max_waiting": 7, "command_timeout_s": 3, "start_timeout_s": 8.5}
         )
         inst.rebind(edited)
         assert inst.service is edited and lc.service is edited
         assert inst.driver._service is edited and inst.health._service is edited
         assert inst.lifecycle is lc
+        view = (await c.get("/api/v1/services/cmd")).json()
+        assert view["start_timeout_s"] == 8.5 and view["max_waiting"] == 7
         moved = edited.model_copy(update={"start": ["other"]})
         with pytest.raises(ValueError):
             inst.rebind(moved)
+
+
+async def test_service_view_state_age_resets_only_on_transition(
+    make_client, tmp_path, monkeypatch
+):
+    now = time.monotonic()
+    monkeypatch.setattr(
+        lifecycle_service, "time", SimpleNamespace(monotonic=lambda: now)
+    )
+    m = Marker(tmp_path)
+    async with make_client(FakeUpstream(), {"services": {"cmd": m.service()}}) as (
+        c,
+        app,
+    ):
+        lc = app.state.runtime.instance("cmd").lifecycle
+        await lc.reconcile()
+        view = (await c.get("/api/v1/services/cmd")).json()
+        assert view["state"] == "cold" and view["state_age_s"] == 0.0
+
+        now += 22.34
+        await lc.reconcile()  # Still cold.
+        view = (await c.get("/api/v1/services/cmd")).json()
+        assert view["state"] == "cold" and view["state_age_s"] == 22.3
+
+        m.path.touch()
+        await lc.reconcile()
+        view = (await c.get("/api/v1/services/cmd")).json()
+        assert view["state"] == "ready" and view["state_age_s"] == 0.0
 
 
 async def test_lifecycle_changes_publish_service_updated(make_client, tmp_path):

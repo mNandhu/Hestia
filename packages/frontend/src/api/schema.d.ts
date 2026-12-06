@@ -490,7 +490,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "start" | "stop" | "observe";
+            kind: "start" | "stop";
             /**
              * Outcome
              * @enum {string}
@@ -630,6 +630,8 @@ export interface components {
             in_flight: number;
             last_error: components["schemas"]["OperationErrorView"] | null;
             last_observation: components["schemas"]["ObservationView"] | null;
+            /** Max Waiting */
+            max_waiting: number | null;
             /** Problems */
             problems: components["schemas"]["ServiceProblemView"][];
             /**
@@ -639,7 +641,11 @@ export interface components {
             readiness: "http" | "tcp" | "command" | "none";
             /** Ready Assumed */
             ready_assumed: boolean;
+            /** Start Timeout S */
+            start_timeout_s: number | null;
             state: components["schemas"]["LifecycleState"] | null;
+            /** State Age S */
+            state_age_s: number | null;
             /** Upstream */
             upstream: string;
             /** Waiting */

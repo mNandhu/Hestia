@@ -11,8 +11,7 @@ import { ACTIONS, ActionIcon, title, useControl } from '../components/control'
 import { CopyServiceUrl } from '../components/CopyServiceUrl'
 import { actionForKey, useKeys } from '../components/keys'
 import { Axis, Event, Loading, StateSprite, Strip, useServerStart } from '../components/pieces'
-import { stateSince } from '../lib/changes'
-import { cooldownNow, lastStart, reason, setting, sleepsIn } from '../lib/look'
+import { cooldownNow, lastStart, reason, sleepsIn } from '../lib/look'
 import { can, dur, managed, own, plural, secs, stateLabel, tone } from '../lib/state'
 import { EmptyState } from '../pixel/Peek'
 import { Loader } from '../pixel/sprites'
@@ -48,14 +47,11 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
   const since = useServerStart()
   const history = useHistory(s.id)
   const config = useConfig().data
-  const raw = own(config?.services, s.id)
   const metrics = own(useMetrics().data?.services, s.id)
-  const startTimeout = setting(raw, 'start_timeout_s')
-  const maxWaiting = setting(raw, 'max_waiting')
   const left = sleepsIn(s, now)
   const cooldown = cooldownNow(s, now)
   const isManaged = managed(s)
-  const stateReason = reason(s, { now, since: stateSince(s), startTimeout })
+  const stateReason = reason(s, { now })
   const failedOp = history.ops.find(o => o.outcome === 'error')
   const starts = metrics ? metrics.wakes.count : history.ops.filter(o => o.kind === 'start').length
   const failed = metrics ? metrics.wakes.failed : history.ops.filter(o => o.kind === 'start' && o.outcome === 'error').length
@@ -134,7 +130,9 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
         <div className="stat"><div className="k">In flight</div><div className="v">{s.in_flight}</div></div>
         <div className="stat">
           <div className="k">Queued</div>
-          <div className="v" style={s.waiting ? { color: 'var(--change-t)' } : undefined}>{s.waiting} <small>of {maxWaiting}</small></div>
+          <div className="v" style={s.waiting ? { color: 'var(--change-t)' } : undefined}>
+            {s.waiting}{s.max_waiting != null && <> <small>of {s.max_waiting}</small></>}
+          </div>
         </div>
         <div className="stat"><div className="k">{left != null ? 'Sleeps in' : 'Idle'}</div><div className="v">{idleStat}</div></div>
         <div className="stat"><div className="k">Last start took</div><div className="v">{isManaged ? secs(took) : '—'}</div></div>
@@ -162,8 +160,8 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
             <dt>Upstream</dt><dd className="mono">{s.upstream}</dd>
             <dt>Health check</dt><dd className="mono">{s.health_path ? `GET ${s.health_path}` : 'TCP connect'}</dd>
             <dt>Sleep after idle</dt><dd>{s.idle_timeout_s ? dur(s.idle_timeout_s) : 'Never'}</dd>
-            <dt>Start timeout</dt><dd>{isManaged ? dur(startTimeout) : 'None'}</dd>
-            <dt>Queue limit</dt><dd>{maxWaiting}</dd>
+            <dt>Start timeout</dt><dd>{s.start_timeout_s != null ? dur(s.start_timeout_s) : 'None'}</dd>
+            <dt>Queue limit</dt><dd>{s.max_waiting ?? 'None'}</dd>
           </dl>
           <HealthCheck key={s.id} id={s.id} />
         </section>

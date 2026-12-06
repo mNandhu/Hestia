@@ -64,10 +64,13 @@ class ServiceView(BaseModel):
     driver: DriverKind
     # Lifecycle state; None for driver `none` (Hestia doesn't track it).
     state: LifecycleState | None
+    state_age_s: float | None
     in_flight: int
     waiting: int
     idle_s: float
     idle_timeout_s: float | None
+    start_timeout_s: float | None
+    max_waiting: int | None
     readiness: ReadinessMode
     # `ready` came from readiness `none`: nothing was checked (D22).
     ready_assumed: bool
@@ -116,10 +119,13 @@ def service_view(inst: ServiceInstance) -> ServiceView:
         health_path=s.health_path,
         driver=s.driver,
         state=lc.state if lc.manages_lifecycle else None,
+        state_age_s=round(lc.state_for(), 1) if lc.manages_lifecycle else None,
         in_flight=lc.in_flight,
         waiting=lc.waiting,
         idle_s=round(lc.idle_for(), 1),
         idle_timeout_s=s.idle_timeout_s if s.has_driver else None,
+        start_timeout_s=s.start_timeout_s if s.has_driver else None,
+        max_waiting=s.max_waiting if s.has_driver else None,
         readiness=s.readiness_mode,
         ready_assumed=lc.ready_assumed,
         last_observation=observation_view(lc.last_observation),
@@ -139,7 +145,7 @@ class OperationRecordView(BaseModel):
     """A finished start or stop (history, SSE `operation.finished`)."""
 
     service_id: str
-    kind: OperationKind
+    kind: Literal["start", "stop"]
     trigger: OperationTrigger
     started_at: float  # unix time
     duration_s: float

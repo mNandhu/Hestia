@@ -61,7 +61,7 @@ export function stripCells({ ops, state, now, since = null, capped }: StripInput
 
   // Proxied only: Hestia never starts or stops it and doesn't watch it, so it has nothing to show.
   if (state === null) return Array<Cell>(BLOCKS).fill('off')
-  const list = ops.filter(o => o.kind !== 'observe').toSorted((a, b) => a.started_at - b.started_at)
+  const list = ops.toSorted((a, b) => a.started_at - b.started_at)
   const first = list[0]
   const known = since != null && !capped ? Math.min(since, first?.started_at ?? since) : first?.started_at ?? end
 

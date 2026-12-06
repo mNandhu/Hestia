@@ -193,6 +193,7 @@ class ServiceLifecycle:
         self._lock = asyncio.Lock()
         self._activity = ServiceActivity()
         self._state = LifecycleState.UNKNOWN
+        self._state_since = time.monotonic()
         # Bumped on every state change; an observation only applies if nothing
         # moved the state while it ran.
         self._generation = 0
@@ -222,6 +223,9 @@ class ServiceLifecycle:
     @property
     def state(self) -> LifecycleState:
         return self._state
+
+    def state_for(self) -> float:
+        return time.monotonic() - self._state_since
 
     @property
     def manages_lifecycle(self) -> bool:
@@ -828,6 +832,7 @@ class ServiceLifecycle:
             return
         log.info("%s: %s -> %s", self.service.id, self._state, state)
         self._state = state
+        self._state_since = time.monotonic()
         if state in (LifecycleState.READY, LifecycleState.COLD):
             self._owed = None  # ready, or seen down: nothing owed
         elif state is LifecycleState.UNKNOWN:

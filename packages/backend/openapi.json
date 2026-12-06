@@ -466,8 +466,7 @@
           "kind": {
             "enum": [
               "start",
-              "stop",
-              "observe"
+              "stop"
             ],
             "title": "Kind",
             "type": "string"
@@ -814,6 +813,17 @@
               }
             ]
           },
+          "max_waiting": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Waiting"
+          },
           "problems": {
             "items": {
               "$ref": "#/components/schemas/ServiceProblemView"
@@ -835,6 +845,17 @@
             "title": "Ready Assumed",
             "type": "boolean"
           },
+          "start_timeout_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Timeout S"
+          },
           "state": {
             "anyOf": [
               {
@@ -844,6 +865,17 @@
                 "type": "null"
               }
             ]
+          },
+          "state_age_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State Age S"
           },
           "upstream": {
             "title": "Upstream",
@@ -860,10 +892,13 @@
           "health_path",
           "driver",
           "state",
+          "state_age_s",
           "in_flight",
           "waiting",
           "idle_s",
           "idle_timeout_s",
+          "start_timeout_s",
+          "max_waiting",
           "readiness",
           "ready_assumed",
           "last_observation",
