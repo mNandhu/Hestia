@@ -1,4 +1,4 @@
-"""Contracts between the lifecycle, drivers and health checks (phase 2).
+"""Contracts between the lifecycle, drivers and health checks.
 
 The lifecycle (`lifecycle_service.py`) only talks to these two interfaces:
 
@@ -67,6 +67,7 @@ class OperationError(Exception):
         exit_code: int | None = None,
         output_tail: str | None = None,
         hint: str | None = None,
+        spawned: bool | None = None,
     ):
         super().__init__(message)
         self.kind = kind
@@ -74,6 +75,10 @@ class OperationError(Exception):
         self.output_tail = output_tail
         # Fix suggestion, e.g. how to install a missing executable (D13).
         self.hint = hint
+        # False: the command never ran (no slot or no time before the
+        # deadline, executable missing, spawn failed), so it changed nothing.
+        # None: not known, or not a command error.
+        self.spawned = spawned
 
 
 class Driver(Protocol):
@@ -84,18 +89,36 @@ class Driver(Protocol):
         """False for `none`: Hestia never starts/stops it, never waits on it."""
         ...
 
-    async def start(self) -> None:
-        """Launch the service and return. Raises OperationError."""
+    async def start(self, deadline: float) -> None:
+        """Launch the service and return, by `deadline` (`time.monotonic()`,
+        the start budget): past it the launch is abandoned with a
+        `command_timeout`. Raises OperationError."""
         ...
 
     async def stop(self) -> None:
         """Ask the service to stop and return. Raises OperationError."""
         ...
 
-    async def status(self) -> ObserveResult | None:
-        """Run the `status` command if there is one, else None. Never raises:
-        failures to run it are an `unknown` observation."""
+    async def status(self, deadline: float | None = None) -> ObserveResult | None:
+        """Run the `status` command if there is one, else None. `deadline`
+        (`time.monotonic()`) bounds the wait for a command slot and the run.
+        Never raises: failures to run it are an `unknown` observation."""
         ...
+
+
+@dataclass(frozen=True)
+class Assessment:
+    """One combined look outside a start's readiness wait (D22): the
+    readiness mode, then liveness if readiness did not pass."""
+
+    # The readiness mode passed: the service may be `ready`. For mode `none`:
+    # liveness passed (readiness itself is assumed).
+    ready: bool
+    # The decisive look: the readiness look if it passed, else the liveness
+    # look. `observation.state` says whether the process is up at all.
+    observation: ObserveResult
+    # Readiness mode `none`: nothing beyond liveness was checked.
+    assumed: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,14 +131,20 @@ class ReadyResult:
 
 
 class HealthCheck(Protocol):
-    async def observe(self) -> ObserveResult:
-        """One observation. Uses `status` if the driver has one, else HTTP
-        (if health_path), else TCP. Never raises."""
+    async def assess(self) -> Assessment:
+        """Readiness, then liveness if readiness fails (D18, D22): for a start
+        that ran out of time, a stop that failed, recovery from `unknown` and
+        boot. Liveness is the `status` command if there is one, else a TCP
+        connect, never the HTTP health path; on its own it never makes a
+        service ready. Mode `none` checks liveness only (readiness assumed).
+        One deadline bounds the whole look, command slot waits included, and
+        a definition edit meanwhile repeats it. Never raises."""
         ...
 
     async def wait_ready(self, deadline: float) -> ReadyResult:
         """Poll the readiness mode (D22) until it passes or `time.monotonic()`
-        reaches `deadline`. Never raises; cancellation propagates."""
+        reaches `deadline`. Mode `none` passes (assumed) unless the deadline
+        has already passed. Never raises; cancellation propagates."""
         ...
 
     async def confirm_stopped(self, timeout_s: float) -> ObserveResult:
@@ -129,11 +158,11 @@ class NoneDriver:
 
     manages_lifecycle = False
 
-    async def start(self) -> None:
+    async def start(self, deadline: float) -> None:
         raise RuntimeError("driver 'none' cannot start a service")
 
     async def stop(self) -> None:
         raise RuntimeError("driver 'none' cannot stop a service")
 
-    async def status(self) -> ObserveResult | None:
+    async def status(self, deadline: float | None = None) -> ObserveResult | None:
         return None

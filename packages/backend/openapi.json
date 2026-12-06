@@ -1285,7 +1285,7 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "Hestia is shutting down. Nothing was written."
           }
         },
         "security": [
@@ -1510,7 +1510,7 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "Hestia is shutting down. Nothing was written."
           }
         },
         "security": [
@@ -1674,7 +1674,7 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "Hestia is shutting down. Nothing was written."
           }
         },
         "security": [

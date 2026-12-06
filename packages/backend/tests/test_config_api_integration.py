@@ -2,12 +2,19 @@
 revisions, tiers, validation, D19 hot-swap, events, history."""
 
 import asyncio
+import contextlib
 import errno
 import os
 import stat
+import threading
 
 import pytest
 import yaml
+
+from hestia.services import config_store
+from hestia.services.registry import FIELD_TIERS, config_revision
+
+from command_service import Marker, wait_for
 from config_app import (
     file_client,
     gated_upstream,
@@ -16,10 +23,6 @@ from config_app import (
     services_yaml,
     settle_boot,
 )
-
-from hestia.services.registry import FIELD_TIERS, config_revision
-
-from command_service import Marker, wait_for
 
 PLAIN = {"upstream": "http://plain.test", "health_path": None, "readiness": "tcp"}
 
@@ -218,6 +221,7 @@ async def test_invalid_config_is_422_per_service(tmp_path, monkeypatch):
         services = {
             "plain": PLAIN,
             "Bad": {"upstream": "http://b"},
+            "newline\n": {"upstream": "http://b"},
             "typo": {"upstream": "http://t", "drvier": "command"},
             "noenv": {
                 "upstream": "http://n",
@@ -231,13 +235,29 @@ async def test_invalid_config_is_422_per_service(tmp_path, monkeypatch):
         assert r.status_code == 422
         body = r.json()
         assert body["kind"] == "invalid_config"
-        assert set(body["errors"]) == {"Bad", "typo", "noenv"}
+        assert set(body["errors"]) == {"Bad", "newline\n", "typo", "noenv"}
         assert "NOT_SET_HERE" in body["errors"]["noenv"]
 
         r = await jput(
             c, "/api/v1/config/services/x", {"upstream": "nope"}, cfg["revision"]
         )
         assert r.status_code == 422 and set(r.json()["errors"]) == {"x"}
+        assert file_bytes(tmp_path) == before
+
+
+async def test_config_edit_cannot_write_upstream_credentials(tmp_path):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, _):
+        cfg = await get_config(c)
+        before = file_bytes(tmp_path)
+        r = await jput(
+            c,
+            "/api/v1/config/services/plain",
+            {"upstream": "http://private-user:private-password@plain.test"},
+            cfg["revision"],
+        )
+        assert r.status_code == 422
+        assert "upstream: must not include credentials" in r.json()["errors"]["plain"]
+        assert "private-user" not in r.text and "private-password" not in r.text
         assert file_bytes(tmp_path) == before
 
 
@@ -591,3 +611,440 @@ async def test_yaml_1_1_ids_and_a_comment_only_file(tmp_path):
         assert text.startswith("# Keep this header\n")
         assert list(yaml.safe_load(text)["services"]) == ["yes"]
         assert app.state.runtime.instance("yes") is not None
+
+
+# --- audit 2026-12-06: anchors, reload events, off-loop writes ---------------------
+
+
+async def test_edit_next_to_a_yaml_anchor(tmp_path):
+    text = """\
+x-base: &base
+  health_path: null
+  readiness: tcp
+  timeouts:
+    connect_s: 3
+services:
+  a:
+    <<: *base
+    upstream: http://a.test
+  b:
+    <<: *base
+    upstream: http://b.test
+"""
+    async with file_client(tmp_path, text) as (c, app):
+        rt = app.state.runtime
+        b = rt.instance("b")
+        cfg = await get_config(c)
+        body = {**cfg["services"]["a"], "timeouts": {"connect_s": 9}}
+        r = await jput(c, "/api/v1/config/services/a", body, cfg["revision"])
+        assert r.status_code == 200, r.text
+        written = yaml.safe_load(file_bytes(tmp_path))
+        assert written["services"]["a"]["timeouts"] == {"connect_s": 9}
+        assert written["services"]["b"] == cfg["services"]["b"]
+        assert rt.instance("b") is b and b.service.timeouts.connect_s == 3
+
+
+async def test_reloading_a_comment_only_hand_edit_publishes_the_revision(tmp_path):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, app):
+        rt = app.state.runtime
+        loaded = rt.registry.revision
+        hand = text_with(tmp_path) + "# a comment, nothing else\n"
+        (tmp_path / "hestia.yml").write_text(hand)
+        cfg = await get_config(c)
+        assert cfg["revision"] != cfg["running_revision"]
+        with rt.events.subscribe() as sub:
+            # Saving the form unchanged: the file stays byte for byte.
+            r = await jput(c, "/api/v1/config/services/plain", PLAIN, cfg["revision"])
+            assert r.status_code == 200, r.text
+            events = await drain(sub)
+        assert file_bytes(tmp_path) == hand.encode()
+        assert r.json()["running_revision"] == cfg["revision"]
+        [changed] = [e for e in events if e.type == "config.changed"]
+        # The transition: from the revision running before to the file's.
+        assert loaded != cfg["revision"]
+        assert changed.data.revision_before == loaded
+        assert changed.data.revision_after == cfg["revision"]
+        assert rt.registry.revision == cfg["revision"]
+        [row] = (await c.get("/api/v1/config/history")).json()
+        assert (row["revision_before"], row["revision_after"]) == (
+            loaded,
+            cfg["revision"],
+        )
+
+
+@contextlib.contextmanager
+def held_render(monkeypatch):
+    """Hold every render (it runs while a write prepares) until `release` is
+    set; `entered` says one is held. The wait is bounded so a render on the
+    event loop fails the test instead of hanging it, and fails it loudly: a
+    render that ran on unreleased would lose the interleaving under test."""
+    entered, release = threading.Event(), threading.Event()
+    real = config_store.render
+
+    def render(*args):
+        entered.set()
+        if not release.wait(5):
+            raise AssertionError("a held render was never released")
+        return real(*args)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(config_store, "render", render)
+        yield entered, release
+
+
+async def until(event: threading.Event) -> None:
+    for _ in range(500):
+        if event.is_set():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("never happened")
+
+
+def temp_files(tmp_path) -> list:
+    return list(tmp_path.glob(".*.yml.*.tmp"))
+
+
+class SpyLock(asyncio.Lock):
+    """`Runtime.config_lock` that says when a writer has to wait for it."""
+
+    def __init__(self):
+        super().__init__()
+        self.contended = asyncio.Event()
+
+    async def acquire(self):
+        if self.locked():
+            self.contended.set()
+        return await super().acquire()
+
+
+@contextlib.contextmanager
+def held_fsync(monkeypatch):
+    """Hold the first fsync (staging the temp file) until `release`; record
+    whether any fsync ran on a thread with an event loop running."""
+    entered, release = threading.Event(), threading.Event()
+    on_loop: list[int] = []
+    real = os.fsync
+
+    def fsync(fd):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(fd)
+        except RuntimeError:
+            pass
+        if not entered.is_set():
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("a held fsync was never released")
+        return real(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fsync", fsync)
+        yield entered, release, on_loop
+
+
+@pytest.mark.parametrize("held", [held_render, held_fsync])
+async def test_a_write_does_not_block_the_event_loop(tmp_path, monkeypatch, held):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, _):
+        cfg = await get_config(c)
+        with held(monkeypatch) as (entered, release, *rest):
+            body = {**PLAIN, "timeouts": {"connect_s": 2}}
+            put = asyncio.create_task(
+                jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+            )
+            await until(entered)
+            # The loop still serves other requests while the write prepares.
+            assert (await c.get("/api/v1/config")).status_code == 200
+            assert (await c.get("/services/plain/x")).status_code == 200
+            assert not put.done()
+            release.set()
+            r = await put
+        assert r.status_code == 200, r.text
+        if rest:
+            [on_loop] = rest
+            assert not on_loop  # neither the temp file's nor the directory's
+
+
+@pytest.mark.parametrize("noop", [False, True])
+async def test_a_hand_edit_while_a_write_prepares_is_412(tmp_path, monkeypatch, noop):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, app):
+        rt = app.state.runtime
+        cfg = await get_config(c)
+        # (noop: the write wouldn't change the file; the commit checks anyway.)
+        body = PLAIN if noop else {**PLAIN, "upstream": "http://new.test"}
+        hand = services_yaml({"plain": PLAIN, "external": PLAIN})
+        with held_render(monkeypatch) as (entered, release):
+            put = asyncio.create_task(
+                jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+            )
+            await until(entered)
+            (tmp_path / "hestia.yml").write_text(hand)
+            release.set()
+            r = await put
+        assert r.status_code == 412 and r.json()["kind"] == "stale_revision"
+        assert r.json()["revision"] == config_revision(hand.encode())
+        assert file_bytes(tmp_path) == hand.encode() and not temp_files(tmp_path)
+        assert rt.registry.revision == cfg["revision"]
+        assert rt.instance("external") is None
+        assert rt.instance("plain").service.upstream_base == "http://plain.test"
+
+
+async def test_a_lease_taken_while_a_write_prepares_is_409(tmp_path, monkeypatch):
+    text = text_with(tmp_path)
+    async with file_client(tmp_path, text) as (c, app):
+        inst = app.state.runtime.instance("plain")
+        cfg = await get_config(c)
+        body = {**PLAIN, "upstream": "http://moved.test"}  # a lifecycle field
+        with held_render(monkeypatch) as (entered, release):
+            put = asyncio.create_task(
+                jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+            )
+            await until(entered)
+            lease = await inst.lifecycle.acquire()
+            release.set()
+            r = await put
+        lease.release()
+        assert r.status_code == 409 and r.json()["services"] == ["plain"]
+        assert file_bytes(tmp_path) == text.encode() and not temp_files(tmp_path)
+        assert app.state.runtime.instance("plain") is inst
+
+
+async def test_racing_writes_with_the_same_revision(tmp_path, monkeypatch):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, app):
+        lock = app.state.runtime.config_lock = SpyLock()
+        cfg = await get_config(c)
+        url = "/api/v1/config/services/plain"
+        with held_render(monkeypatch) as (entered, release):
+            first = asyncio.create_task(
+                jput(c, url, {**PLAIN, "upstream": "http://one.test"}, cfg["revision"])
+            )
+            await until(entered)
+            second = asyncio.create_task(
+                jput(c, url, {**PLAIN, "upstream": "http://two.test"}, cfg["revision"])
+            )
+            # The second write waits for the lock while the first one holds it.
+            await asyncio.wait_for(lock.contended.wait(), 5)
+            assert not first.done()
+            release.set()
+            r1, r2 = await first, await second
+        assert r1.status_code == 200 and r2.status_code == 412
+        assert r2.json()["revision"] == r1.json()["revision"]
+        services = yaml.safe_load(file_bytes(tmp_path))["services"]
+        assert services["plain"]["upstream"] == "http://one.test"
+        assert not temp_files(tmp_path)
+
+
+async def test_a_cancelled_write_leaves_nothing_behind(tmp_path, monkeypatch):
+    text = text_with(tmp_path)
+    async with file_client(tmp_path, text) as (c, app):
+        rt = app.state.runtime
+        cfg = await get_config(c)
+        body = {**PLAIN, "upstream": "http://new.test"}
+        staged = threading.Event()
+        real_stage = config_store.stage_write
+
+        def stage_write(*args):
+            out = real_stage(*args)
+            staged.set()
+            return out
+
+        monkeypatch.setattr(config_store, "stage_write", stage_write)
+        with held_render(monkeypatch) as (entered, release):
+            write = asyncio.create_task(
+                config_store.apply_edit(
+                    rt, f'"{cfg["revision"]}"', lambda s: {**s, "plain": body}
+                )
+            )
+            await until(entered)
+            write.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await write
+            release.set()  # the thread runs on and stages its temp file...
+            await until(staged)
+        for _ in range(100):  # ...which is then discarded
+            if not temp_files(tmp_path):
+                break
+            await asyncio.sleep(0.01)
+        assert not temp_files(tmp_path)
+        assert file_bytes(tmp_path) == text.encode()
+        assert rt.registry.revision == cfg["revision"]
+        # The lock was released.
+        r = await jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+        assert r.status_code == 200, r.text
+
+
+# --- audit 2026-12-06, second pass -------------------------------------------------
+
+
+async def test_a_write_that_outlives_shutdown_is_refused(tmp_path, monkeypatch):
+    text = text_with(tmp_path)
+    async with file_client(tmp_path, text) as (c, app):
+        rt = app.state.runtime
+        cfg = await get_config(c)
+        body = {**PLAIN, "upstream": "http://new.test"}
+        with held_render(monkeypatch) as (entered, release):
+            put = asyncio.create_task(
+                jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+            )
+            await until(entered)
+            # The proxy's lifespan ends while the write prepares.
+            await rt.aclose()
+            release.set()
+            r = await put
+        assert r.status_code == 503 and r.json()["kind"] == "shutting_down"
+        assert file_bytes(tmp_path) == text.encode() and not temp_files(tmp_path)
+        assert rt.registry.revision == cfg["revision"]
+        # And a write after shutdown doesn't get as far as reading the file.
+        r = await jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+        assert r.status_code == 503
+
+
+async def test_a_repointed_config_symlink_is_412(tmp_path, monkeypatch):
+    # Both files have the same bytes, so the revision alone can't tell.
+    text = text_with(tmp_path)
+    (tmp_path / "a.yml").write_text(text)
+    (tmp_path / "b.yml").write_text(text)
+    link = tmp_path / "hestia.yml"
+    link.symlink_to("a.yml")
+    async with file_client(tmp_path, text) as (c, app):
+        cfg = await get_config(c)
+        body = {**PLAIN, "upstream": "http://new.test"}
+        with held_render(monkeypatch) as (entered, release):
+            put = asyncio.create_task(
+                jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+            )
+            await until(entered)
+            link.unlink()
+            link.symlink_to("b.yml")
+            release.set()
+            r = await put
+        assert r.status_code == 412 and r.json()["kind"] == "stale_revision"
+        for name in ("a.yml", "b.yml"):
+            assert (tmp_path / name).read_text() == text
+        assert link.readlink().name == "b.yml" and not temp_files(tmp_path)
+        assert app.state.runtime.registry.revision == cfg["revision"]
+        # Retried, it writes the file the link points to now.
+        r = await jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+        assert r.status_code == 200, r.text
+        assert (tmp_path / "a.yml").read_text() == text
+        assert "http://new.test" in (tmp_path / "b.yml").read_text()
+
+
+async def test_a_symlink_swapped_in_while_staging_never_redirects_the_write(
+    tmp_path, monkeypatch
+):
+    """The file read is the file renamed over: a path that briefly becomes a
+    symlink to another file while the write stages can't send the rename
+    there."""
+    text = text_with(tmp_path)
+    a, b = tmp_path / "a.yml", tmp_path / "b.yml"
+    a.write_text(text)
+    b.write_text(text)
+    (tmp_path / "hestia.yml").symlink_to("a.yml")
+    real_render, real_fsync = config_store.render, os.fsync
+    swapped = []
+
+    def render(*args):
+        out = real_render(*args)
+        a.rename(tmp_path / "a.bak")
+        a.symlink_to("b.yml")
+        swapped.append(True)
+        return out
+
+    def fsync(fd):
+        real_fsync(fd)
+        if a.is_symlink():
+            (tmp_path / "a.bak").rename(a)  # restored before the commit
+
+    async with file_client(tmp_path, text) as (c, app):
+        cfg = await get_config(c)
+        monkeypatch.setattr(config_store, "render", render)
+        monkeypatch.setattr(os, "fsync", fsync)
+        body = {**PLAIN, "upstream": "http://new.test"}
+        r = await jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+        monkeypatch.undo()
+        assert swapped and not a.is_symlink()
+        assert b.read_text() == text
+        assert r.status_code == 200, r.text
+        assert "http://new.test" in a.read_text()
+        assert app.state.runtime.registry.revision == config_revision(a.read_bytes())
+        assert not temp_files(tmp_path)
+
+
+async def test_hand_edited_upstream_credentials_are_never_shown(tmp_path):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, _):
+        hand = PLAIN | {"upstream": "http://admin:hunter2@plain.test"}
+        (tmp_path / "hestia.yml").write_text(services_yaml({"plain": hand}))
+        r = await c.get("/api/v1/config")
+        assert r.status_code == 200 and "hunter2" not in r.text
+        shown = r.json()["services"]["plain"]["upstream"]
+        assert shown == "http://***@plain.test"
+        # Sending the view back is refused rather than rewriting the upstream.
+        r2 = await c.put(
+            "/api/v1/config",
+            json={"services": r.json()["services"]},
+            headers={"If-Match": r.headers["etag"]},
+        )
+        assert r2.status_code == 422 and "hunter2" not in r2.text
+        assert b"hunter2" in file_bytes(tmp_path)
+
+
+async def test_a_list_valued_upstream_never_shows_its_credentials(tmp_path):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, _):
+        hand = PLAIN | {"upstream": ["http://admin:hunter2@plain.test"]}
+        (tmp_path / "hestia.yml").write_text(services_yaml({"plain": hand}))
+        r = await c.get("/api/v1/config")
+        assert r.status_code == 200 and "hunter2" not in r.text
+        # Sending the view back is refused, and says nothing of the value.
+        r2 = await c.put(
+            "/api/v1/config",
+            json={"services": r.json()["services"]},
+            headers={"If-Match": r.headers["etag"]},
+        )
+        assert r2.status_code == 422 and "hunter2" not in r2.text
+        # So is a write to another service, which validates the file's too.
+        r3 = await jput(c, "/api/v1/config/services/new", PLAIN, r.json()["revision"])
+        assert r3.status_code == 422 and "hunter2" not in r3.text
+        assert b"hunter2" in file_bytes(tmp_path)
+
+
+async def test_a_duplicate_key_error_never_echoes_either_value(tmp_path):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, _):
+        (tmp_path / "hestia.yml").write_text(
+            "services:\n  plain:\n"
+            "    upstream: http://admin:hunter2@plain.test\n"
+            "    upstream: http://plain.test\n"
+            "    health_path: null\n    readiness: tcp\n"
+        )
+        cfg = await get_config(c)  # PyYAML: the last one wins
+        body = {**PLAIN, "upstream": "http://new.test"}
+        r = await jput(c, "/api/v1/config/services/plain", body, cfg["revision"])
+        assert r.status_code == 422 and "hunter2" not in r.text
+        assert "line 4, column 5" in r.json()["detail"], r.text
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        '    upstream: "http://admin:hunter2@plain.test\n',
+        "    upstream: {u: http://admin:hunter2@plain.test: y}\n",
+    ],
+)
+async def test_a_yaml_error_never_echoes_the_broken_line(tmp_path, broken):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, _):
+        (tmp_path / "hestia.yml").write_text("services:\n  plain:\n" + broken)
+        r = await c.get("/api/v1/config")
+        assert r.status_code == 422 and "hunter2" not in r.text
+        assert "line " in r.json()["detail"]
+
+
+@pytest.mark.parametrize("services", ["false", "0", "''"])
+async def test_a_falsy_services_value_is_not_an_empty_registry(tmp_path, services):
+    async with file_client(tmp_path, text_with(tmp_path)) as (c, app):
+        (tmp_path / "hestia.yml").write_text(f"services: {services}\n")
+        r = await c.get("/api/v1/config")
+        assert r.status_code == 422 and r.json()["kind"] == "invalid_config"
+        # Nor can a write treat it as one (and remove every service).
+        etag = config_revision(file_bytes(tmp_path))
+        r = await jput(c, "/api/v1/config/services/new", PLAIN, etag)
+        assert r.status_code == 422
+        assert app.state.runtime.instance("plain") is not None

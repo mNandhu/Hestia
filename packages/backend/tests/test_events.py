@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from hestia.api import events as api_events
-from hestia.api.events import HEARTBEAT, event_stream, format_frame
+from hestia.api import events_stream
+from hestia.api.events_stream import HEARTBEAT, event_stream, format_frame
 from hestia.api.views import ResetEvent
 from hestia.services.driver_base import OperationError
 from hestia.services.events import EVENTS_VERSION
@@ -212,14 +212,14 @@ async def test_bus_close_ends_the_stream_after_queued_events(make_client):
 
 
 async def test_default_queue_limit_is_the_documented_one():
-    assert api_events.MAX_QUEUE == 256
-    assert api_events.SNAPSHOT_OPERATIONS == 10
+    assert events_stream.MAX_QUEUE == 256
+    assert events_stream.SNAPSHOT_OPERATIONS == 10
 
 
 async def test_a_client_that_stops_reading_is_cut_and_unsubscribed(
     make_client, monkeypatch
 ):
-    monkeypatch.setattr(api_events, "WRITE_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(events_stream, "WRITE_TIMEOUT_S", 0.05)
     async with make_client(FakeUpstream()) as (_, app):
         rt = app.state.runtime
         sent = []
@@ -229,7 +229,7 @@ async def test_a_client_that_stops_reading_is_cut_and_unsubscribed(
             if message.get("body"):  # the snapshot write never completes
                 await asyncio.Event().wait()
 
-        response = api_events.EventStreamResponse(event_stream(rt, 60))
+        response = events_stream.EventStreamResponse(event_stream(rt, 60))
         await asyncio.wait_for(response.stream_response(send), 1)
         assert [m["type"] for m in sent] == [
             "http.response.start",
@@ -246,7 +246,7 @@ async def test_a_failed_write_releases_the_subscription_at_once(make_client):
             if message.get("body"):
                 raise OSError("client went away")
 
-        response = api_events.EventStreamResponse(event_stream(rt, 60))
+        response = events_stream.EventStreamResponse(event_stream(rt, 60))
         with pytest.raises(OSError):
             await response.stream_response(send)
         assert rt.events.subscriber_count == 0

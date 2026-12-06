@@ -21,7 +21,7 @@ import httpx
 from starlette.requests import HTTPConnection
 
 from hestia.core.config import Settings
-from hestia.services.command_runner import CommandRunner
+from hestia.services.command_runner import KILL_GRACE_S, CommandRunner
 from hestia.services.driver_base import OperationError
 from hestia.services.events import EventBus
 from hestia.services.history import History, OperationRecord
@@ -39,9 +39,10 @@ ControlAction = Literal["start", "stop", "restart"]
 # 202 `pending` (the stop itself keeps draining as long as it takes: a long
 # LLM stream is never cut by a non-forced stop).
 DRAIN_WAIT_S = 30.0
-# Slack on top of an operation's own timeouts: a timed-out command gets SIGTERM,
-# then 5 s grace before SIGKILL, and a failed step may observe once more.
-CONTROL_MARGIN_S = 6.0
+# Slack on top of an operation's own timeouts: the kill grace of a timed-out
+# command, plus a second. A follow-up observation after a failed step can take
+# longer (a `status` command); past the bound the route answers `pending`.
+CONTROL_MARGIN_S = KILL_GRACE_S + 1.0
 
 
 class UnknownServiceError(LookupError):
@@ -121,6 +122,10 @@ class Runtime:
     metrics: Metrics = field(default_factory=Metrics)
     # Serializes config writes (read file → check revision → write → swap).
     config_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Set first thing in `aclose`: from then on no config write commits (the
+    # instances it would swap in can't be built any more).
+    closing: bool = field(default=False, init=False)
+    _closed: bool = field(default=False, init=False, repr=False)
     # Control-route wait bounds (see DRAIN_WAIT_S, CONTROL_MARGIN_S).
     drain_wait_s: float = DRAIN_WAIT_S
     control_margin_s: float = CONTROL_MARGIN_S
@@ -188,14 +193,11 @@ class Runtime:
         self.metrics.record_operation(rec)
         self.events.publish("operation.finished", rec.service_id, rec)
 
-    async def open(
-        self, client: httpx.AsyncClient, environ: Mapping[str, str] = os.environ
-    ) -> None:
+    async def open(self, client: httpx.AsyncClient) -> None:
         """Build instances, then start the idle monitor and boot reconciliation
         in the background: a hung `status` (ssh) must not delay serving."""
         self.client = client
         self.runner = CommandRunner(self.settings.max_commands)
-        self._environ = environ
         self.instances = {s.id: self.build(s) for s in self.registry.all()}
         self._spawn(
             idle_monitor(
@@ -299,7 +301,7 @@ class Runtime:
                         started_at=started_at,
                         duration_s=time.monotonic() - t0,
                         outcome="error",
-                        final_state=inst.lifecycle.state.value,
+                        final_state=inst.lifecycle.state,
                         error=OperationError(e.kind, e.message),
                         force=force and phase == "stop",
                     )
@@ -381,7 +383,16 @@ class Runtime:
 
     async def aclose(self) -> None:
         """Stop background tasks, cancel lifecycle operations, release pipes.
-        The client itself is closed by the lifespan's `async with`."""
+        The client itself is closed by the lifespan's `async with`.
+
+        A config write that hasn't committed yet is refused from here on,
+        before it renames anything (`closing`): `hestia serve` drains the
+        management listener before the proxy's lifespan ends, so this only
+        catches writes that outlived that drain."""
+        self.closing = True
+        if self._closed:
+            return
+        self._closed = True
         tasks, self._tasks = list(self._tasks), set()
         for t in tasks:
             t.cancel()

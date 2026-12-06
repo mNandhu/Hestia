@@ -8,22 +8,30 @@ outage must not read as "stopped").
 
 import asyncio
 import errno
+import logging
 import socket
 import time
+from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
 import httpx
 
 from hestia.services.driver_base import (
+    Assessment,
     Driver,
     Observation,
+    ObservationSource,
     ObserveResult,
     ReadyResult,
 )
 from hestia.services.registry import Service
 
+log = logging.getLogger(__name__)
+
 PROBE_TIMEOUT_S = 5.0
 POLL_INTERVAL_S = 0.5
+# Unexpected observation errors: a traceback at most this often per service.
+ERROR_LOG_INTERVAL_S = 600.0
 
 _MAX_CHAIN = 16
 
@@ -62,10 +70,58 @@ def _describe(exc: BaseException) -> str:
     return f"{exc.__class__.__name__}: {exc}".rstrip(": ")
 
 
+class ProbeErrorLog:
+    """Logs unexpected observation errors (bugs, not upstream trouble) with
+    their traceback: the first, then at most one per `interval_s`, saying how
+    many were left out. A readiness poll every 0.5 s must not flood the log.
+    One per Service instance (`ServiceHealth.errors`)."""
+
+    def __init__(
+        self,
+        interval_s: float = ERROR_LOG_INTERVAL_S,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self._interval_s = interval_s
+        self._clock = clock
+        self._next_at: float | None = None
+        self._skipped = 0
+
+    def report(self, service_id: str, what: str, exc: BaseException) -> None:
+        """Never raises (except on cancellation): a broken log handler or
+        filter must not escape the probe that called it."""
+        try:
+            now = self._clock()
+            if self._next_at is not None and now < self._next_at:
+                self._skipped += 1
+                return
+            self._next_at = now + self._interval_s
+            skipped, self._skipped = self._skipped, 0
+            more = f" ({skipped} more since the last report)" if skipped else ""
+            log.error(
+                "%s: %s observation failed%s",
+                service_id,
+                what,
+                more,
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+        except Exception:
+            pass
+
+
+def _report(
+    errors: ProbeErrorLog | None, service: Service, what: str, exc: BaseException
+) -> None:
+    (errors or ProbeErrorLog()).report(service.id, what, exc)
+
+
 async def observe_http(
-    client: httpx.AsyncClient, service: Service, timeout_s: float
+    client: httpx.AsyncClient,
+    service: Service,
+    timeout_s: float,
+    errors: ProbeErrorLog | None = None,
 ) -> ObserveResult:
-    """One GET to `health_path` (D18). Never raises, except on cancellation."""
+    """One GET to `health_path` (D18). Never raises, except on cancellation.
+    Unexpected errors go to `errors` (default: logged every time)."""
     assert service.health_path is not None
     start = time.perf_counter()
     url = service.upstream_base + service.health_path
@@ -89,7 +145,11 @@ async def observe_http(
                 latency_ms=_ms(start),
             )
         return _http_unknown(start, _describe(e))
-    except Exception as e:  # e.g. client already closed: uncertain, never raise
+    except Exception as e:
+        # Never raise. A closed client (shutdown) is expected; anything else
+        # is a bug, which must not pass silently as upstream uncertainty.
+        if not client.is_closed:
+            _report(errors, service, "HTTP", e)
         return _http_unknown(start, _describe(e))
     ok = (
         code in service.health_ok_status
@@ -120,7 +180,9 @@ def _host_port(service: Service) -> tuple[str, int]:
     return parts.hostname, port
 
 
-async def observe_tcp(service: Service, timeout_s: float) -> ObserveResult:
+async def observe_tcp(
+    service: Service, timeout_s: float, errors: ProbeErrorLog | None = None
+) -> ObserveResult:
     """Can a TCP connection be opened to the upstream port? Never raises,
     except on cancellation."""
     start = time.perf_counter()
@@ -134,7 +196,11 @@ async def observe_tcp(service: Service, timeout_s: float) -> ObserveResult:
         return ObserveResult(
             Observation.STOPPED, "tcp", "connection refused", latency_ms=_ms(start)
         )
-    except Exception as e:  # OSError (DNS etc.) or anything odd: uncertain
+    except OSError as e:  # DNS, unreachable, reset...: uncertain
+        return _tcp_unknown(start, _describe(e))
+    except Exception as e:
+        # Never raise, but a bug must not pass silently as uncertainty.
+        _report(errors, service, "TCP", e)
         return _tcp_unknown(start, _describe(e))
     return ObserveResult(Observation.RUNNING, "tcp", latency_ms=_ms(start))
 
@@ -192,16 +258,38 @@ def _tcp_unknown(start: float, detail: str) -> ObserveResult:
 
 
 async def observe_endpoint(
-    client: httpx.AsyncClient, service: Service, timeout_s: float
+    client: httpx.AsyncClient,
+    service: Service,
+    timeout_s: float,
+    errors: ProbeErrorLog | None = None,
 ) -> ObserveResult:
     """HTTP if the service has a health_path, else TCP (no `status` command)."""
     if service.health_path is not None:
-        return await observe_http(client, service, timeout_s)
-    return await observe_tcp(service, timeout_s)
+        return await observe_http(client, service, timeout_s, errors)
+    return await observe_tcp(service, timeout_s, errors)
 
 
 class ServiceHealth:
-    """Implements `HealthCheck` for one Service."""
+    """Implements `HealthCheck` for one Service.
+
+    Two kinds of look (D18, D22):
+
+    - Readiness: what the readiness mode asks. `http`: the health path,
+      `tcp`: a connect to the upstream port, `command`: the status command.
+      Only readiness makes a service ready. Mode `none` has no readiness look
+      (it is assumed).
+    - Liveness (`observe`): is the process up at all? The status command if
+      there is one, else a TCP connect, never the HTTP health path (a service
+      that is up may answer it with 404 or 503). Liveness never makes a service
+      ready; it tells a service that is up but not ready (Hestia must clean it
+      up) from one that is down, and confirms stops.
+
+    A tuning edit rebinds the definition (e.g. a new health path) while a
+    look may be in flight. Every look notes `revision` before it starts and
+    looks again if a rebind happened meanwhile, so a result from the old
+    definition never decides anything (the caller applies it without
+    yielding, so no rebind can slip in after the check). `assess` does this
+    for its readiness and liveness looks together."""
 
     def __init__(
         self,
@@ -211,42 +299,124 @@ class ServiceHealth:
         *,
         poll_interval_s: float = POLL_INTERVAL_S,
         probe_timeout_s: float = PROBE_TIMEOUT_S,
+        errors: ProbeErrorLog | None = None,
     ):
         self._service = service
         self._client = client
         self._driver = driver
         self._poll_interval_s = poll_interval_s
         self._probe_timeout_s = probe_timeout_s
+        self.errors = errors or ProbeErrorLog()
+        # Bumped by every rebind: the definition a look started with is stale.
+        self.revision = 0
 
     def rebind(self, service: Service) -> None:
         """Use an edited definition with the same lifecycle key (D19)."""
         self._service = service
+        self.revision += 1
+
+    async def _current(
+        self, look: Callable[[float], Awaitable[ObserveResult]], timeout_s: float
+    ) -> ObserveResult:
+        # Unbounded only under endless edits; each look bounds itself.
+        while True:
+            revision = self.revision
+            result = await look(timeout_s)
+            if self.revision == revision:
+                return result
+
+    # --- liveness ---
 
     async def observe(self) -> ObserveResult:
-        return await self._observe(self._probe_timeout_s)
+        """One liveness look (see the class docstring)."""
+        return await self._current(self._liveness, self._probe_timeout_s)
 
-    async def _observe(self, timeout_s: float) -> ObserveResult:
+    async def _liveness(
+        self, timeout_s: float, deadline: float | None = None
+    ) -> ObserveResult:
         # `status` wins when there is one: it sees what a probe can't (tmux).
-        # It bounds itself (command_timeout_s) and never raises.
-        status = await self._driver.status()
+        # It bounds itself (command_timeout_s, `deadline`) and never raises.
+        status = await self._driver.status(deadline)
         if status is not None:
             return status
-        return await observe_endpoint(self._client, self._service, timeout_s)
+        return await observe_tcp(self._service, timeout_s, self.errors)
 
-    async def _observe_ready_source(self, timeout_s: float) -> ObserveResult:
-        """The observation that readiness mode asks for (D22)."""
-        mode = self._service.readiness_mode
+    def _liveness_source(self) -> ObservationSource:
+        return "status" if self._service.status is not None else "tcp"
+
+    # --- readiness ---
+
+    async def _readiness(
+        self, timeout_s: float, deadline: float | None = None
+    ) -> ObserveResult:
+        """The look readiness mode `http`, `tcp` or `command` asks for (D22)."""
+        service = self._service
+        mode = service.readiness_mode
         if mode == "http":
-            return await observe_http(self._client, self._service, timeout_s)
+            return await observe_http(self._client, service, timeout_s, self.errors)
         if mode == "tcp":
-            return await observe_tcp(self._service, timeout_s)
-        status = await self._driver.status()
+            return await observe_tcp(service, timeout_s, self.errors)
+        status = await self._driver.status(deadline)
         if status is not None:
             return status
         return ObserveResult(Observation.UNKNOWN, "status", "no status command")
 
+    def _readiness_source(self) -> ObservationSource | None:
+        mode = self._service.readiness_mode
+        if mode == "none":
+            return None
+        return "status" if mode == "command" else mode
+
+    def _look_bound_s(self, source: ObservationSource) -> float:
+        if source == "status":
+            return self._service.command_timeout_s
+        return self._probe_timeout_s
+
+    async def assess(self) -> Assessment:
+        assumed = self._service.readiness_mode == "none"
+        # One budget for the whole look: each look's own bound, added up. It
+        # covers waiting for a command slot, so a saturated command cap can't
+        # hold the caller (a start or stop operation) for longer.
+        sources = {self._liveness_source(), self._readiness_source()} - {None}
+        deadline = time.monotonic() + sum(
+            self._look_bound_s(s) for s in sources if s is not None
+        )
+        try:
+            async with _timeout_at(deadline):
+                while True:
+                    revision = self.revision
+                    result = await self._assess_once(deadline)
+                    if self.revision == revision:
+                        return result
+        except TimeoutError:
+            return Assessment(
+                ready=False,
+                observation=ObserveResult(
+                    Observation.UNKNOWN, self._liveness_source(), "timeout"
+                ),
+                assumed=assumed,
+            )
+
+    async def _assess_once(self, deadline: float) -> Assessment:
+        def left() -> float:
+            return max(0.001, min(self._probe_timeout_s, deadline - time.monotonic()))
+
+        if self._service.readiness_mode == "none":
+            alive = await self._liveness(left(), deadline)
+            return Assessment(alive.state is Observation.RUNNING, alive, assumed=True)
+        ready = await self._readiness(left(), deadline)
+        if ready.state is Observation.RUNNING:
+            return Assessment(True, ready)
+        if ready.source == self._liveness_source():
+            return Assessment(False, ready)  # that look was the liveness look
+        return Assessment(False, await self._liveness(left(), deadline))
+
     async def wait_ready(self, deadline: float) -> ReadyResult:
         if self._service.readiness_mode == "none":
+            if time.monotonic() >= deadline:
+                # The start command ran past the budget: a timed-out start,
+                # which an assessment settles, not an assumption.
+                return ReadyResult(ok=False)
             return ReadyResult(ok=True, assumed=True)
         last: ObserveResult | None = None
         while True:
@@ -258,7 +428,9 @@ class ServiceHealth:
             attempt = min(self._probe_timeout_s, remaining)
             try:
                 async with asyncio.timeout(remaining):
-                    last = await self._observe_ready_source(attempt)
+                    last = await self._current(
+                        lambda t: self._readiness(t, deadline), attempt
+                    )
             except TimeoutError:
                 return ReadyResult(ok=False, last=last)
             if last.state is Observation.RUNNING:
@@ -274,17 +446,25 @@ class ServiceHealth:
                 return last
             try:
                 async with asyncio.timeout(max(remaining, 0.001)):
-                    last = await self._observe(
-                        min(self._probe_timeout_s, max(remaining, 0.001))
+                    last = await self._current(
+                        lambda t: self._liveness(t, deadline),
+                        min(self._probe_timeout_s, max(remaining, 0.001)),
                     )
             except TimeoutError:
                 if last is not None:
                     return last
-                source = "http" if self._service.health_path else "tcp"
-                return ObserveResult(Observation.UNKNOWN, source, "timeout")
+                return ObserveResult(
+                    Observation.UNKNOWN, self._liveness_source(), "timeout"
+                )
             if last.state is Observation.STOPPED:
                 return last
             await _sleep_until(deadline, self._poll_interval_s)
+
+
+def _timeout_at(deadline: float) -> asyncio.Timeout:
+    """`asyncio.timeout_at` for a `time.monotonic()` deadline."""
+    loop = asyncio.get_running_loop()
+    return asyncio.timeout_at(loop.time() + (deadline - time.monotonic()))
 
 
 async def _sleep_until(deadline: float, interval_s: float) -> None:

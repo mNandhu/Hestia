@@ -1,5 +1,6 @@
 import json
 import sys
+import time
 
 import pytest
 
@@ -36,12 +37,25 @@ async def test_lifecycle_error_retains_output_for_authenticated_views(
         **{purpose: [sys.executable, "-c", "print('private-output'); exit(8)"]},
     )
     assert driver.manages_lifecycle
+    args = (time.monotonic() + 10,) if purpose == "start" else ()
     with pytest.raises(OperationError) as caught:
-        await getattr(driver, purpose)()
+        await getattr(driver, purpose)(*args)
     assert caught.value.kind == "command_failed"
     assert caught.value.exit_code == 8
     assert caught.value.output_tail == "private-output\n"
     assert str(caught.value) == f"{purpose} command failed"
+    assert caught.value.spawned is True  # it ran: it may have changed things
+
+
+async def test_a_start_killed_by_a_signal_reports_the_signal(tmp_path):
+    # A launcher killed from outside may have launched the service already;
+    # the lifecycle tells that apart from a launcher that said no.
+    driver = _driver(tmp_path, start=["sh", "-c", "kill -9 $$"])
+    with pytest.raises(OperationError) as caught:
+        await driver.start(time.monotonic() + 10)
+    assert caught.value.kind == "command_failed"
+    assert caught.value.exit_code == -9
+    assert caught.value.spawned is True
 
 
 @pytest.mark.parametrize(
@@ -119,7 +133,7 @@ async def test_only_allowlisted_environment_reaches_child(tmp_path, ssh_agent):
     environ["APP_TOKEN"] = "changed after construction"
     driver.env["HESTIA_API_KEY"] = "attempt to change snapshot"
     with pytest.raises(OperationError) as caught:
-        await driver.start()
+        await driver.start(time.monotonic() + 10)
     assert json.loads(caught.value.output_tail) == expected
 
 
@@ -174,3 +188,23 @@ def test_check_reports_missing_commands_and_uses_config_directory(
     config.write_text("services: [")
     assert cli.main(["check"]) == 2
     assert "invalid YAML" in capsys.readouterr().err
+
+
+def test_check_reports_unusable_explicit_command(tmp_path, monkeypatch, capsys):
+    config = tmp_path / "hestia.yml"
+    monkeypatch.setenv("HESTIA_CONFIG_FILE", str(config))
+    command = tmp_path / "no-execute"
+    command.write_text("#!/bin/sh\nexit 0\n")
+    command.chmod(0o644)
+    config.write_text(
+        "services:\n"
+        "  broken:\n"
+        "    upstream: http://example.test\n"
+        "    driver: command\n"
+        "    start: [./no-execute]\n"
+        "    stop: [/bin/true]\n"
+    )
+    assert cli.main(["check"]) == 1
+    error = capsys.readouterr().err
+    assert "service 'broken': start: cannot execute './no-execute'" in error
+    assert "hint: None" not in error

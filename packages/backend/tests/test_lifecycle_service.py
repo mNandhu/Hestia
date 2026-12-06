@@ -1,14 +1,14 @@
 """ServiceLifecycle: state machine, leases, single-flight operations, races.
 
-Races are sequenced with events (`fake_lifecycle`), never with sleeps; the
-only sleeps wait out a deliberately tiny cooldown.
+Races are sequenced with gates (`fake_lifecycle`) and by yielding to the loop
+(`until`), never with sleeps; the only sleeps wait out a deliberately tiny
+cooldown or start timeout.
 """
 
 import asyncio
 import time
 
 import pytest
-from fake_lifecycle import FakeDriver, FakeHealth
 
 from hestia.services.driver_base import Observation, OperationError
 from hestia.services.lifecycle_service import (
@@ -18,6 +18,8 @@ from hestia.services.lifecycle_service import (
     ServiceLifecycle,
 )
 from hestia.services.registry import Service
+
+from fake_lifecycle import FakeDriver, FakeHealth
 
 S = LifecycleState
 FAR = 10_000.0  # `now` offset that makes any service look idle
@@ -170,13 +172,18 @@ async def test_backoff_doubles_caps_and_resets_on_success():
         with pytest.raises(OperationError):
             await bounded(lc.start())
         assert cap - 1 < lc.cooldown_remaining_s() <= cap
-    assert lc.consecutive_failures == 4
 
     driver.start_error = None
     await bounded(lc.start())
     assert lc.state is S.READY
     assert lc.cooldown_remaining_s() == 0
-    assert lc.consecutive_failures == 0
+
+    # The success reset the count: the next failure backs off from the base.
+    await bounded(lc.stop())
+    driver.start_error = OperationError("command_failed", "exit 1", exit_code=1)
+    with pytest.raises(OperationError):
+        await bounded(lc.start())
+    assert 9 < lc.cooldown_remaining_s() <= 10
 
 
 async def test_readiness_not_passing_fails_the_start():
@@ -245,6 +252,369 @@ async def test_timed_out_start_with_undecided_observation_goes_unknown(error):
         await bounded(lc.acquire())
     assert e.value.kind == "start_cooldown"
     assert health.observe_calls == 2  # reconcile + the post-timeout look
+
+
+@pytest.mark.parametrize(
+    "error", [None, OperationError("command_timeout", "start timed out")]
+)
+async def test_timed_out_start_that_passes_readiness_late_is_adopted(error):
+    # Slow, not broken: readiness (or the start command) ran out of time, but
+    # one more look in the readiness mode passes. The start reached its goal:
+    # it succeeds, and the idle monitor can stop the service later.
+    records = []
+    lc, driver, health = await cold(on_operation=records.append)
+    driver.start_error = error
+    if error is not None:
+        driver.health = None  # the command timed out after launching it
+        health.observation = Observation.RUNNING
+    health.ready = False
+
+    lease = await bounded(lc.acquire())  # a waiter with time left is served
+
+    assert health.observe_calls == 2  # reconcile + the late look
+    assert lc.state is S.READY and not lc.ready_assumed
+    assert lc.last_error.kind == (error.kind if error else "start_timeout")
+    assert lc.last_observation.state is Observation.RUNNING
+    assert lc.cooldown_remaining_s() == 0
+    await settle()
+    assert [(r.kind, r.outcome, r.final_state, r.error) for r in records] == [
+        ("start", "ok", S.READY, None)
+    ]
+    lease.release()
+    driver.health = health  # so the stop is observed
+    assert await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+    await until(lambda: lc.state is S.COLD)
+
+
+@pytest.mark.parametrize(
+    "error", [None, OperationError("command_timeout", "start timed out")]
+)
+async def test_timed_out_start_running_but_not_ready_fails(error):
+    # The process is up (status, say) but readiness still says no: no lease,
+    # a failed wake with cooldown, and the idle monitor may stop it.
+    records = []
+    lc, driver, health = await cold(on_operation=records.append, idle_timeout_s=60)
+    driver.start_error = error
+    if error is not None:
+        driver.health = None  # the command timed out after launching it
+        health.observation = Observation.RUNNING
+    health.ready = False
+    health.ready_observation = Observation.UNKNOWN  # e.g. HTTP 503
+
+    with pytest.raises(AdmissionError) as e:
+        await bounded(lc.acquire())
+
+    assert e.value.kind == "start_failed"
+    assert lc.state is S.FAILED and lc.in_flight == 0
+    assert lc.last_observation.state is Observation.RUNNING
+    assert lc.cooldown_remaining_s() > 0
+    await settle()
+    assert [(r.outcome, r.final_state) for r in records] == [("error", S.FAILED)]
+    # The idle clock starts at the failure, not at the last request.
+    assert lc.idle_for() < 1
+    assert not await lc.stop_if_idle(60)
+    driver.health = health  # so the stop is observed
+    assert await lc.stop_if_idle(60, now=time.monotonic() + FAR)
+    await until(lambda: lc.state is S.COLD)
+    assert driver.stop_calls == 1
+
+
+async def test_failed_start_not_seen_running_is_not_idle_stopped():
+    lc, driver, _ = await cold()
+    driver.start_error = OperationError("command_failed", "exit 1", exit_code=1)
+    with pytest.raises(AdmissionError):
+        await bounded(lc.acquire())
+    assert lc.state is S.FAILED
+    assert not await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+
+
+async def test_failed_stop_of_a_failed_running_service_stays_failed():
+    # A stop that fails while the service is still up must not turn
+    # "running, never seen ready" into `ready`.
+    lc, driver, health = await cold()
+    health.ready = False
+    health.ready_observation = Observation.UNKNOWN
+    with pytest.raises(OperationError):
+        await bounded(lc.start())
+    assert lc.state is S.FAILED
+
+    driver.stop_error = OperationError("command_failed", "exit 1", exit_code=1)
+    assert await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+    await until(lambda: lc.current_operation is None)
+    assert lc.state is S.FAILED
+    assert lc.last_observation.state is Observation.RUNNING
+    # Still the idle monitor's to retry.
+    driver.stop_error = None
+    assert await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+    await until(lambda: lc.state is S.COLD)
+
+
+@pytest.mark.parametrize(
+    "retry_error",
+    [
+        OperationError("command_failed", "exit 1", exit_code=1),
+        # Never ran: no command slot before the deadline.
+        OperationError("command_timeout", "no slot", spawned=False),
+    ],
+)
+async def test_a_failed_retry_keeps_the_cleanup_of_a_service_seen_up(retry_error):
+    # Up but never ready, then a retry fails without a look (its command
+    # exits nonzero, or never runs): the first process may still be up, so
+    # the idle monitor must still stop it.
+    lc, driver, health = await cold(backoff=(0.01, 0.01), idle_timeout_s=60)
+    health.ready = False
+    health.ready_observation = Observation.UNKNOWN
+    with pytest.raises(OperationError):
+        await bounded(lc.start())
+    assert lc.state is S.FAILED
+    looks = health.observe_calls
+
+    driver.start_error = retry_error
+    with pytest.raises(OperationError):
+        await bounded(lc.start())
+    assert lc.state is S.FAILED
+    assert health.observe_calls == looks  # no look after this failure
+    # The idle clock restarts at the failed retry.
+    assert not await lc.stop_if_idle(60)
+    assert await lc.stop_if_idle(60, now=time.monotonic() + FAR)
+    await until(lambda: lc.state is S.COLD)
+    assert driver.stop_calls == 1
+
+
+async def test_a_failed_start_seen_down_is_not_idle_stopped():
+    # Up but not ready, then a retry times out and a look sees it down: no
+    # cleanup is owed any more.
+    lc, driver, health = await cold(backoff=(0.01, 0.01))
+    health.ready = False
+    health.ready_observation = Observation.UNKNOWN
+    with pytest.raises(OperationError):
+        await bounded(lc.start())
+    driver.health = None
+    health.observation = Observation.STOPPED
+    with pytest.raises(OperationError):
+        await bounded(lc.start())
+    assert lc.state is S.FAILED
+    assert not await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+
+
+async def test_failed_stop_of_a_ready_service_that_no_longer_passes_readiness():
+    # The stop command fails and the service is still up, but readiness no
+    # longer passes: `failed` but up, never `ready` on liveness alone.
+    lc, driver, health = await ready()
+    driver.stop_error = OperationError("command_failed", "exit 1", exit_code=1)
+    health.ready_observation = Observation.UNKNOWN
+    with pytest.raises(OperationError):
+        await bounded(lc.stop())
+    assert lc.state is S.FAILED and lc.cooldown_remaining_s() == 0
+    health.ready = False
+    with pytest.raises(AdmissionError) as e:
+        await bounded(lc.acquire())  # runs the start again; readiness fails
+    assert e.value.kind == "start_failed"
+    assert lc.in_flight == 0
+
+
+async def test_boot_adopts_up_but_not_ready_as_failed_without_cooldown():
+    # D24, tightened: a service found up at boot is `ready` only if readiness
+    # passes. Otherwise it is `failed` but up: the idle monitor stops it, and
+    # (Hestia made no start) there is no cooldown: a request starts it.
+    lc, driver, health = make(idle_timeout_s=60)
+    health.observation = Observation.RUNNING
+    health.ready_observation = Observation.UNKNOWN
+    obs = await bounded(lc.reconcile())
+    assert obs.state is Observation.RUNNING
+    assert lc.state is S.FAILED and lc.cooldown_remaining_s() == 0
+    assert lc.last_error is None
+    assert not await lc.stop_if_idle(60)  # idle clock from the adoption
+    assert await lc.stop_if_idle(60, now=time.monotonic() + FAR)
+    await until(lambda: lc.state is S.COLD)
+
+    lc, driver, health = make()
+    health.observation = Observation.RUNNING
+    health.ready_observation = Observation.UNKNOWN
+    await bounded(lc.reconcile())
+    health.ready_observation = None  # it finishes loading
+    lease = await bounded(lc.acquire())  # no start_cooldown
+    assert driver.start_calls == 1 and lc.state is S.READY
+    lease.release()
+
+
+async def test_boot_adoption_in_readiness_none_is_assumed():
+    lc, _, health = make(readiness="none")
+    health.assumed = True
+    health.observation = Observation.RUNNING
+    await bounded(lc.reconcile())
+    assert lc.state is S.READY and lc.ready_assumed
+
+
+async def test_unknown_after_an_uncertain_start_is_looked_at_again():
+    # The launcher timed out after its side effect and no look could decide:
+    # `unknown`. The idle monitor looks again once per idle timeout; once the
+    # service is seen up (not ready) it owes cleanup and is stopped.
+    lc, driver, health = await cold(backoff=(0.01, 0.01))
+    driver.start_error = OperationError("command_timeout", "start timed out")
+    health.observation = Observation.UNKNOWN
+    with pytest.raises(AdmissionError):
+        await bounded(lc.acquire())
+    assert lc.state is S.UNKNOWN
+    looks = health.observe_calls
+
+    assert not await lc.recheck_if_due(60)  # not yet: one idle timeout apart
+    assert await lc.recheck_if_due(60, now=time.monotonic() + FAR)
+    await until(lambda: lc.current_operation is None)
+    assert lc.state is S.UNKNOWN and health.observe_calls == looks + 1
+    assert not await lc.recheck_if_due(60)  # the clock restarted at that look
+
+    health.observation = Observation.RUNNING
+    health.ready_observation = Observation.UNKNOWN
+    assert await lc.recheck_if_due(60, now=time.monotonic() + FAR)
+    await until(lambda: lc.current_operation is None)
+    assert lc.state is S.FAILED
+    driver.health = health
+    assert await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+    await until(lambda: lc.state is S.COLD)
+    assert not await lc.recheck_if_due(0, now=time.monotonic() + FAR)
+
+
+async def _launch_then_fail(error: OperationError, **kw):
+    """A start whose launcher fails with `error`; the immediate look sees the
+    service down (a remote start handed off, not up yet)."""
+    lc, driver, health = await cold(backoff=(0.01, 0.01), idle_timeout_s=60, **kw)
+    driver.start_error = error
+    driver.health = None  # the launch has no visible effect yet
+    looks = health.observe_calls
+    with pytest.raises(AdmissionError) as e:
+        await bounded(lc.acquire())
+    assert e.value.kind == "start_failed"
+    assert lc.state is S.FAILED
+    return lc, driver, health, health.observe_calls - looks
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OperationError("command_timeout", "timed out", spawned=True),
+        OperationError("start_timeout", "not ready"),
+        # Killed by a signal from outside: it may have launched already.
+        OperationError("command_failed", "killed", exit_code=-9, spawned=True),
+    ],
+    ids=["launcher-timeout", "readiness-timeout", "launcher-killed"],
+)
+async def test_a_possibly_effective_launch_seen_down_is_looked_at_again(error):
+    lc, driver, health, looks = await _launch_then_fail(error)
+    assert looks == 1  # the immediate look, which saw it down
+    assert not await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+    assert not await lc.recheck_if_due(60)  # not yet: one idle timeout later
+
+    # It comes up after all (not ready): the follow-up look finds it, and
+    # Hestia owes its cleanup.
+    health.observation = Observation.RUNNING
+    health.ready_observation = Observation.UNKNOWN
+    assert await lc.recheck_if_due(60, now=time.monotonic() + FAR)
+    await until(lambda: lc.current_operation is None)
+    assert lc.state is S.FAILED
+    driver.health = health
+    assert await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+    await until(lambda: lc.state is S.COLD)
+
+
+async def test_the_follow_up_look_can_find_the_start_succeeded():
+    lc, _, health, _ = await _launch_then_fail(
+        OperationError("command_timeout", "timed out", spawned=True)
+    )
+    health.observation = Observation.RUNNING
+    assert await lc.recheck_if_due(60, now=time.monotonic() + FAR)
+    await until(lambda: lc.current_operation is None)
+    assert lc.state is S.READY  # readiness passed: the idle monitor stops it
+    assert lc.cooldown_remaining_s() == 0
+
+
+async def test_the_follow_up_look_is_one_look():
+    # Still down at the follow-up: the start failed. No more looks, and the
+    # cooldown (and the failure) stand.
+    lc, _, health, _ = await _launch_then_fail(
+        OperationError("command_timeout", "timed out", spawned=True),
+    )
+    error = lc.last_error
+    assert await lc.recheck_if_due(60, now=time.monotonic() + FAR)
+    await until(lambda: lc.current_operation is None)
+    assert lc.state is S.FAILED and lc.last_error is error
+    assert not await lc.recheck_if_due(0, now=time.monotonic() + 2 * FAR)
+    assert not await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+
+
+async def test_the_follow_up_waits_at_least_a_start_timeout():
+    # An idle timeout shorter than the start timeout must not look before a
+    # slow handoff could have finished.
+    lc, _, _, _ = await _launch_then_fail(
+        OperationError("command_timeout", "timed out", spawned=True),
+        start_timeout_s=30,
+    )
+    assert not await lc.recheck_if_due(1, now=time.monotonic() + 10)
+    assert await lc.recheck_if_due(1, now=time.monotonic() + 31)
+
+
+async def test_the_follow_up_survives_a_retry_that_never_ran():
+    lc, driver, health, _ = await _launch_then_fail(
+        OperationError("command_timeout", "timed out", spawned=True)
+    )
+    await asyncio.sleep(0.02)  # past the cooldown
+    driver.start_error = OperationError("command_timeout", "no slot", spawned=False)
+    with pytest.raises(OperationError):
+        await bounded(lc.start())
+    health.observation = Observation.RUNNING
+    health.ready_observation = Observation.UNKNOWN
+    assert await lc.recheck_if_due(60, now=time.monotonic() + FAR)
+    await until(lambda: lc.current_operation is None)
+    driver.health = health
+    assert await lc.stop_if_idle(0, now=time.monotonic() + FAR)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OperationError("command_failed", "exit 1", exit_code=1, spawned=True),
+        OperationError("command_timeout", "no slot", spawned=False),
+        OperationError("executable_not_found", "missing", spawned=False),
+    ],
+    ids=["launcher-said-no", "never-ran", "missing"],
+)
+async def test_a_launch_that_changed_nothing_is_not_looked_at(error):
+    lc, _, _, looks = await _launch_then_fail(error)
+    assert looks == 0
+    assert not await lc.recheck_if_due(0, now=time.monotonic() + FAR)
+
+
+async def test_start_command_gets_the_start_deadline():
+    lc, driver, health = await cold(start_timeout_s=7)
+    before = time.monotonic()
+    await bounded(lc.start())
+    [deadline] = driver.start_deadlines
+    assert before + 7 <= deadline <= time.monotonic() + 7
+    assert health.deadlines == [deadline]  # one budget for launch and readiness
+
+
+async def test_control_start_adopts_a_late_start():
+    lc, _, health = await cold()
+    health.ready = False  # readiness ran out; one more look passes
+    await bounded(lc.start())  # no error: the service is up and ready
+    assert lc.state is S.READY
+
+
+async def test_readiness_none_past_the_deadline_is_not_assumed():
+    # The start command finished after start_timeout_s: a liveness look (the
+    # status command or TCP), not an assumption, decides.
+    lc, driver, health = await cold(start_timeout_s=0.02, readiness="none")
+    health.assumed = True
+    driver.start_gate = asyncio.Event()
+    start = asyncio.create_task(lc.start())
+    await until(lambda: driver.start_calls == 1)
+    await asyncio.sleep(0.03)  # past the start timeout
+    driver.start_gate.set()
+    await bounded(start)
+    assert health.observe_calls == 2  # reconcile + the late look
+    assert lc.state is S.READY
+    assert lc.ready_assumed  # alive, but readiness is still not checked
+    assert lc.last_error.kind == "start_timeout"
 
 
 async def test_queue_full_at_max_waiting():
@@ -534,8 +904,7 @@ async def test_release_twice_decrements_once():
     b = await lc.acquire()
     a.release()
     a.release()
-    assert lc.in_flight == 1
-    assert a.released and not b.released
+    assert lc.in_flight == 1  # b still holds its lease
     with b:
         pass
     assert lc.in_flight == 0
@@ -732,7 +1101,7 @@ async def test_no_lease_after_aclose():
     await lc.aclose()
     with pytest.raises(AdmissionError) as e:
         await lc.acquire()
-    assert e.value.kind == "start_failed"
+    assert e.value.kind == "shutting_down"
 
 
 async def test_on_change_errors_are_contained():
@@ -758,7 +1127,7 @@ async def test_aclose_cancels_the_running_operation():
     assert lc.state is S.UNKNOWN  # interrupted start: outcome unknown (D20)
     with pytest.raises(AdmissionError) as e:
         await bounded(waiter)
-    assert e.value.kind == "start_failed"
+    assert e.value.kind == "shutting_down"
 
 
 async def test_aclose_before_the_operation_ran():
@@ -915,6 +1284,6 @@ async def test_relinquished_lifecycle_records_nothing_and_never_starts():
     lc._set_state(LifecycleState.COLD)  # e.g. stopped by an operation in flight
     with pytest.raises(AdmissionError) as e:
         await bounded(lc.acquire())
-    assert e.value.kind == "start_failed"
+    assert e.value.kind == "reconfigured"
     await settle()
     assert len(records) == 1

@@ -27,6 +27,7 @@ _STATUS = {
     "invalid_config": 422,
     "service_busy": 409,
     "unknown_service": 404,
+    "shutting_down": 503,
 }
 _IF_MATCH = "The ETag from the latest config response, including its quotes."
 _CONFIG_RESPONSE = {
@@ -56,6 +57,10 @@ _WRITE_RESPONSES = {
         "description": "The request body or resulting config is invalid.",
     },
     428: {"model": ErrorBody, "description": "Send the current revision in If-Match."},
+    503: {
+        "model": ErrorBody,
+        "description": "Hestia is shutting down. Nothing was written.",
+    },
 }
 
 

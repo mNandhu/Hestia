@@ -6,6 +6,33 @@ whether a request may use the service (a lease, D17) or must wait for a start
 start/stop (D9); readiness, observation and stop confirmation come from the
 `HealthCheck` (D11, D18, D22).
 
+Readiness and liveness:
+
+- **A Service becomes `ready` only after its configured readiness check
+  passes** (D22). That holds for every path into `ready`: a start whose
+  readiness wait passes, a start that ran out of time but passes one late
+  look, a stop that failed, recovery from `unknown`, and boot reconciliation.
+  The paths after the first all go through one `HealthCheck.assess()`, which
+  checks readiness, then liveness if readiness failed, under one deadline.
+- In readiness mode `none` readiness is assumed: a start whose command exits
+  0 in time is `ready` (assumed). Every other path into `ready` must still
+  establish liveness: the status command if there is one, else a TCP
+  connect, never the default HTTP health path.
+- Liveness (`observe()`) on its own never grants leases. It only decides
+  whether Hestia is responsible for cleaning up a running process: a service
+  that is up but not ready is `failed` owing a stop (`_owed`), and the idle
+  monitor stops it once idle. Found at boot or on recovery it costs no
+  cooldown: Hestia made no start.
+- `unknown` (no look could decide) is looked at again by the idle monitor
+  once per idle timeout (`recheck_if_due`), so a launch or stop whose outcome
+  stayed uncertain is still settled, and cleaned up, without a request.
+- A failed start that may still take effect (the launcher timed out or was
+  killed by a signal, or readiness ran out) and was seen down is `failed`
+  owing one more look: a handed-off launch can come up later. The idle
+  monitor makes that look (`recheck_if_due`); it settles like any look.
+- What a `failed` service is owed (a stop, a look, nothing) survives a retry
+  that fails without a look; `ready`, `cold` or a look replace it.
+
 Concurrency rules this module keeps:
 
 - Every decision runs in a locked section that never awaits, so "saw ready" and
@@ -30,6 +57,7 @@ from typing import Any, Literal
 
 from hestia.services.activity import ServiceActivity
 from hestia.services.driver_base import (
+    Assessment,
     Driver,
     HealthCheck,
     Observation,
@@ -55,7 +83,13 @@ class LifecycleState(StrEnum):
 
 
 AdmissionKind = Literal[
-    "queue_full", "start_failed", "start_timeout", "start_cooldown", "state_unknown"
+    "queue_full",
+    "start_failed",  # the start this request waited on failed
+    "start_timeout",
+    "start_cooldown",
+    "state_unknown",
+    "shutting_down",  # Hestia is shutting down
+    "reconfigured",  # a config edit replaced or removed this instance; retry
 ]
 OperationKind = Literal["start", "stop", "observe"]
 LifecycleErrorKind = Literal["no_driver", "state_unknown", "closed", "reconfigured"]
@@ -76,7 +110,8 @@ class AdmissionError(Exception):
         self.kind = kind
         self.message = message
         self.retry_after_s = retry_after_s
-        # The failed operation's error, for `start_failed` (kind, exit code).
+        # The failed operation's error, for `start_failed` and `start_cooldown`
+        # (kind, exit code).
         self.error = error
 
 
@@ -120,10 +155,6 @@ class Lease:
         # decremented by an old lease (D19).
         self._lifecycle = lifecycle
         self._released = False
-
-    @property
-    def released(self) -> bool:
-        return self._released
 
     def release(self) -> None:
         if self._released:
@@ -170,6 +201,16 @@ class ServiceLifecycle:
         self._last_observation: ObserveResult | None = None
         self._last_error: OperationError | None = None
         self._ready_assumed = False
+        # What Hestia still owes a `failed` service; only the idle monitor
+        # acts on it. "stop": the last look saw the process up but not ready
+        # (cleanup, `stop_if_idle`). "look": a start that may still take
+        # effect failed and the look saw it down (`recheck_if_due`). Kept
+        # across a retry that fails without a look; replaced by `ready`,
+        # `cold` or a look.
+        self._owed: Literal["stop", "look"] | None = None
+        # When the state became, or was last looked at as, `unknown`, or
+        # when a look became owed (`recheck_if_due`).
+        self._recheck_from = time.monotonic()
         self._failures = 0
         self._cooldown_until = 0.0
         self._closed = False
@@ -210,10 +251,6 @@ class ServiceLifecycle:
         """True when `ready` came from readiness mode `none` (nothing checked)."""
         return self._ready_assumed
 
-    @property
-    def consecutive_failures(self) -> int:
-        return self._failures
-
     def cooldown_remaining_s(self, now: float | None = None) -> float:
         now = time.monotonic() if now is None else now
         return max(0.0, self._cooldown_until - now)
@@ -231,7 +268,7 @@ class ServiceLifecycle:
             return self._grant()
         async with self._lock:
             if self._closed:
-                raise AdmissionError("start_failed", "Hestia is shutting down")
+                raise _shutting_down()
             if self._state is LifecycleState.READY:
                 return self._grant()
             if self._waiting >= self.service.max_waiting:
@@ -260,7 +297,7 @@ class ServiceLifecycle:
         while True:
             async with self._lock:
                 if self._closed:
-                    raise AdmissionError("start_failed", "Hestia is shutting down")
+                    raise _shutting_down()
                 if time.monotonic() >= deadline:
                     # A loop stall can resume us past the deadline before the
                     # timeout fires; the bound is from arrival (D21).
@@ -274,7 +311,8 @@ class ServiceLifecycle:
             await op.done.wait()
             # Judge by the operation we waited on, never by newer state.
             if op.cancelled:
-                raise AdmissionError("start_failed", "Hestia is shutting down")
+                # Only `aclose` cancels an operation.
+                raise _shutting_down()
             if op.kind == "start" and op.error is not None:
                 raise AdmissionError(
                     "start_failed",
@@ -294,13 +332,13 @@ class ServiceLifecycle:
         """Under the lock, with no operation running and the state not ready:
         begin the operation that moves toward `ready`."""
         if self._closed:
-            raise AdmissionError("start_failed", "Hestia is shutting down")
+            raise _shutting_down()
         if self._relinquished:
             # A config edit replaced or removed this instance. It still serves
             # leases while ready, but must never start the service with a stale
             # definition (D19). The caller retries against the new instance.
             raise AdmissionError(
-                "start_failed",
+                "reconfigured",
                 f"{self.service.id!r} was reconfigured or removed; retry",
             )
         if respect_cooldown:
@@ -355,7 +393,10 @@ class ServiceLifecycle:
                         respect_cooldown=False, trigger="manual"
                     )
                 except AdmissionError as e:
-                    raise LifecycleError("closed", e.message) from None
+                    # Shutdown or a relinquished instance (the cooldown isn't
+                    # respected here).
+                    kind = "reconfigured" if e.kind == "reconfigured" else "closed"
+                    raise LifecycleError(kind, e.message) from None
             await op.done.wait()
             if op.kind == "start" and not op.cancelled:
                 if op.error is not None:
@@ -410,14 +451,17 @@ class ServiceLifecycle:
         self, idle_timeout_s: float, now: float | None = None
     ) -> bool:
         """For the idle monitor: atomically claim a stop if the service is
-        `ready`, holds no leases, has no waiters and has been idle long enough
-        (D8, D17)."""
+        `ready` (or `failed` owing a stop), holds no leases, has
+        no waiters and has been idle long enough (D8, D17)."""
         if not self._managed:
             return False
         async with self._lock:
             if (
                 self._closed
-                or self._state is not LifecycleState.READY
+                or not (
+                    self._state is LifecycleState.READY
+                    or (self._state is LifecycleState.FAILED and self._owed == "stop")
+                )
                 or self._op is not None
                 or self._activity.in_flight
                 # Woken waiters not yet holding their lease: not idle, and
@@ -427,6 +471,37 @@ class ServiceLifecycle:
             ):
                 return False
             self._claim_stop(force=False, trigger="idle")
+            return True
+
+    async def recheck_if_due(
+        self, idle_timeout_s: float, now: float | None = None
+    ) -> bool:
+        """For the idle monitor: claim a fresh look at an `unknown` service,
+        or a `failed` one owing a look, once per idle timeout (and never
+        sooner than a start timeout, so a slow handed-off launch has had its
+        time). Hestia may have left it running (a launch or a stop no look
+        could settle, a launch that came up after its look) or found it so at
+        boot; if it turns out up it is then `ready` or `failed` owing a stop,
+        and cleaned up once idle, without waiting for a request. Only a look
+        leaves `unknown` (D18). Each look is bounded (`assess`). A `failed`
+        service gets one: if it is still down, nothing more is owed."""
+        if not self._managed:
+            return False
+        now = time.monotonic() if now is None else now
+        wait = max(idle_timeout_s, self.service.start_timeout_s)
+        async with self._lock:
+            if (
+                self._closed
+                or self._relinquished
+                or not (
+                    self._state is LifecycleState.UNKNOWN
+                    or (self._state is LifecycleState.FAILED and self._owed == "look")
+                )
+                or self._op is not None
+                or now - self._recheck_from < wait
+            ):
+                return False
+            self._begin("observe", self._run_observe)
             return True
 
     def _claim_stop(self, force: bool, *, trigger: OperationTrigger) -> _Operation:
@@ -440,10 +515,12 @@ class ServiceLifecycle:
         )
 
     async def reconcile(self) -> ObserveResult | None:
-        """Observe and adopt the result (boot, D24): running → `ready` (the idle
-        clock starts now), stopped → `cold`, undecided → `unknown`. Joins an
-        observation in progress; returns None without observing while a
-        start/stop runs (that operation decides the state)."""
+        """Assess and adopt the result (boot, D24): ready → `ready` (the idle
+        clock starts now); up but not ready → `failed` but up (the idle
+        monitor stops it; no cooldown, Hestia made no start); stopped →
+        `cold`; undecided → `unknown`. Joins an observation in progress;
+        returns None without observing while a start/stop runs (that
+        operation decides the state)."""
         async with self._lock:
             op = self._op
             if op is None:
@@ -566,7 +643,7 @@ class ServiceLifecycle:
             started_at=op.started_at,
             duration_s=time.monotonic() - op.started_mono,
             outcome=outcome,
-            final_state=self._state.value,
+            final_state=self._state,
             error=op.error,
             force=op.force,
         )
@@ -593,9 +670,12 @@ class ServiceLifecycle:
         self._end(op)
 
     async def _run_start(self, op: _Operation) -> None:
+        # One budget for the whole start (D21): the start command (and its wait
+        # for a command slot) and then readiness. Cleanup of a start command
+        # killed at the deadline and the follow-up look have their own bounds.
         deadline = time.monotonic() + self.service.start_timeout_s
         try:
-            await self._driver.start()
+            await self._driver.start(deadline)
             ready = await self._health.wait_ready(deadline)
         except OperationError as e:
             await self._start_failed(op, e)
@@ -618,17 +698,67 @@ class ServiceLifecycle:
             self._enter_ready()
 
     async def _start_failed(self, op: _Operation, error: OperationError) -> None:
-        state = LifecycleState.FAILED
-        if error.kind in ("command_timeout", "start_timeout"):
-            # A timed-out start may have half-happened: look once (D20).
-            obs = await self._health.observe()
-            self._last_observation = obs
-            if obs.state is Observation.UNKNOWN:
-                state = LifecycleState.UNKNOWN
+        look: Assessment | None = None
+        if _may_have_launched(error):
+            # A timed-out or killed start may have half-happened, or just been
+            # slow: look once (D20). Only readiness may let requests in (D22).
+            look = await self._health.assess()
+            if look.ready:
+                # Ready, only late: the start reached its goal and succeeds.
+                # Waiters with time left get a lease, the record says `ok`,
+                # no cooldown; `last_error` keeps what went wrong.
+                async with self._lock:
+                    self._last_observation = look.observation
+                    self._last_error = error
+                    self._ready_assumed = look.assumed
+                    self._enter_ready()
+                return
         async with self._lock:
             op.error = self._last_error = error
             self._back_off()
-            self._set_state(state)
+            if look is not None:
+                self._settle(look, failed_start=True)
+                if (
+                    self._state is LifecycleState.FAILED
+                    and look.observation.state is Observation.STOPPED
+                ):
+                    # Seen down, but the launch may still take effect (a
+                    # handed-off start, a launcher killed after it acted).
+                    self._owed = "look"
+                    self._recheck_from = time.monotonic()
+                return
+            # No look: the command failed outright, or never ran (no slot or
+            # no time before the deadline). What was known before the start
+            # still holds, including a stop or a look owed: a failed retry
+            # must not drop that.
+            self._set_state(LifecycleState.FAILED)
+            if self._owed == "stop":
+                # Its idle clock starts at the failure, not the last request.
+                self._activity.last_activity = time.monotonic()
+
+    def _settle(self, look: Assessment, *, failed_start: bool = False) -> None:
+        """Under the lock: adopt an assessment. Ready → `ready`. Up but not
+        ready → `failed` owing a stop (no lease; the idle monitor stops it
+        once idle for idle_timeout_s from now, a request after any cooldown
+        runs the start again instead). Down → `cold`, or `failed` (nothing
+        owed) after a failed start. Undecided → `unknown`."""
+        self._last_observation = look.observation
+        seen = look.observation.state
+        if look.ready:
+            if self._state is not LifecycleState.READY:
+                self._ready_assumed = look.assumed
+                self._enter_ready()
+        elif seen is Observation.RUNNING:
+            self._set_state(LifecycleState.FAILED)
+            self._owed = "stop"
+            self._activity.last_activity = time.monotonic()
+        elif seen is Observation.STOPPED:
+            self._owed = None
+            self._set_state(
+                LifecycleState.FAILED if failed_start else LifecycleState.COLD
+            )
+        else:
+            self._set_state(LifecycleState.UNKNOWN)
 
     def _back_off(self) -> None:
         self._failures += 1
@@ -651,19 +781,15 @@ class ServiceLifecycle:
         try:
             await self._driver.stop()
         except OperationError as e:
-            # Did it stop anyway? Only an observation can say.
-            obs = await self._health.observe()
-            self._last_observation = obs
+            # Did it stop anyway? Is it still ready? Only a look can say: a
+            # service still up is `ready` only if readiness passes, else
+            # `failed` but up, for the idle monitor to try again later.
+            look = await self._health.assess()
             async with self._lock:
                 self._last_error = e
-                if obs.state is Observation.STOPPED:
-                    self._set_state(LifecycleState.COLD)
-                elif obs.state is Observation.RUNNING:
+                if look.observation.state is not Observation.STOPPED:
                     op.error = e
-                    self._enter_ready()
-                else:
-                    op.error = e
-                    self._set_state(LifecycleState.UNKNOWN)
+                self._settle(look)
             return
         obs = await self._health.confirm_stopped(self.service.stop_confirm_s)
         self._last_observation = obs
@@ -677,23 +803,23 @@ class ServiceLifecycle:
                 f"stop exited 0 but {self.service.id!r} was not observed stopped "
                 f"within {self.service.stop_confirm_s:g}s (last: {obs.state})",
             )
+            # Not `ready` on a running observation: the next look (a request,
+            # a control action or `recheck_if_due`) assesses readiness.
             self._set_state(LifecycleState.UNKNOWN)
 
     async def _run_observe(self, op: _Operation) -> None:
         generation = self._generation
-        obs = await self._health.observe()
+        # The owed look after a failed start (`recheck_if_due`): seen down,
+        # the start failed after all; it stays `failed`.
+        failed = self._state is LifecycleState.FAILED
+        look = await self._health.assess()
         async with self._lock:
-            op.observation = self._last_observation = obs
+            op.observation = self._last_observation = look.observation
             if self._generation != generation:
                 return  # something else moved the state meanwhile; it wins
-            if obs.state is Observation.RUNNING:
-                if self._state is not LifecycleState.READY:
-                    self._ready_assumed = False
-                    self._enter_ready()
-            elif obs.state is Observation.STOPPED:
-                self._set_state(LifecycleState.COLD)
-            else:
-                self._set_state(LifecycleState.UNKNOWN)
+            self._settle(look, failed_start=failed)
+            if self._state is LifecycleState.UNKNOWN:
+                self._recheck_from = time.monotonic()
 
     # --- change notification ---
 
@@ -702,6 +828,11 @@ class ServiceLifecycle:
             return
         log.info("%s: %s -> %s", self.service.id, self._state, state)
         self._state = state
+        if state in (LifecycleState.READY, LifecycleState.COLD):
+            self._owed = None  # ready, or seen down: nothing owed
+        elif state is LifecycleState.UNKNOWN:
+            self._owed = None  # the `unknown` recheck takes over
+            self._recheck_from = time.monotonic()
         self._generation += 1
         self._changed()
 
@@ -730,6 +861,25 @@ class ServiceLifecycle:
 def _loop_time_at(deadline: float) -> float:
     """Convert a time.monotonic() deadline to the running loop's clock."""
     return asyncio.get_running_loop().time() + (deadline - time.monotonic())
+
+
+def _shutting_down() -> AdmissionError:
+    return AdmissionError("shutting_down", "Hestia is shutting down")
+
+
+def _may_have_launched(error: OperationError) -> bool:
+    """A failed start whose command may have done its work: it timed out, or
+    was killed by a signal (a negative exit code), or the launch succeeded
+    and readiness ran out. Not one that never ran or exited with an error."""
+    if error.spawned is False:
+        return False
+    if error.kind in ("command_timeout", "start_timeout"):
+        return True
+    return (
+        error.kind == "command_failed"
+        and error.exit_code is not None
+        and error.exit_code < 0
+    )
 
 
 def _undecided(op: _Operation) -> bool:

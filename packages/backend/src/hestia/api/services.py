@@ -124,9 +124,10 @@ async def get_service(service_id: str, rt: Runtime = Depends(get_runtime)):
 async def service_health(service_id: str, rt: Runtime = Depends(get_runtime)):
     """Uses HTTP GET if a health path is configured, or TCP otherwise. The probe
     leaves sleeping services asleep. A failed probe returns 200 with `ok: false`."""
-    s = _instance(rt, service_id).service
+    inst = _instance(rt, service_id)
+    s = inst.service
     assert rt.client is not None
-    r = await probe(rt.client, s)
+    r = await probe(rt.client, s, inst.health.errors)
     return HealthView(
         id=s.id,
         ok=r.ok,

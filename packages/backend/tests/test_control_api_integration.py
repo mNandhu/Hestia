@@ -4,6 +4,13 @@ management app, with real `command` services (Marker)."""
 import asyncio
 
 import pytest
+
+from hestia.services.driver_base import Assessment, Observation, ObserveResult
+from hestia.services.lifecycle_service import LifecycleState
+from hestia.services.registry import Registry
+from hestia.services.runtime import ServiceBusyError
+
+from command_service import Marker, wait_for
 from config_app import (
     file_client,
     gated_upstream,
@@ -13,13 +20,6 @@ from config_app import (
     services_yaml,
     settle_boot,
 )
-
-from hestia.services.driver_base import Observation, ObserveResult
-from hestia.services.lifecycle_service import LifecycleState
-from hestia.services.registry import Registry
-from hestia.services.runtime import ServiceBusyError
-
-from command_service import Marker, wait_for
 
 PLAIN = {"upstream": "http://plain.test", "health_path": None, "readiness": "tcp"}
 
@@ -332,11 +332,11 @@ async def test_a_pending_action_that_ends_without_an_operation_is_recorded(
         lc._set_state(LifecycleState.UNKNOWN)
         gate = asyncio.Event()
 
-        async def observe():
+        async def assess():
             await gate.wait()
-            return ObserveResult(Observation.UNKNOWN, "status")
+            return Assessment(False, ObserveResult(Observation.UNKNOWN, "status"))
 
-        monkeypatch.setattr(lc._health, "observe", observe)
+        monkeypatch.setattr(lc._health, "assess", assess)
         rt.control_margin_s = 0
         with rt.events.subscribe() as sub:
             assert (await jpost(c, "/api/v1/services/cmd/start")).status_code == 202

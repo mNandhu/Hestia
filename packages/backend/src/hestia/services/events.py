@@ -15,7 +15,9 @@ A subscriber that falls `max_queue` events behind is closed (reason
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
+
+from hestia.services.history import ConfigChangeRecord, OperationRecord
 
 # Version of the event payload schema; bump on incompatible wire changes.
 EVENTS_VERSION = 1
@@ -31,6 +33,10 @@ EventType = Literal[
     "operation.finished",
 ]
 
+# `config.changed` carries a ConfigChangeRecord, `operation.finished` an
+# OperationRecord, the others nothing.
+EventData = OperationRecord | ConfigChangeRecord | None
+
 CloseReason = Literal["overflow", "closed"]
 
 
@@ -39,7 +45,7 @@ class Event:
     seq: int
     type: EventType
     service_id: str | None = None
-    data: Any = None
+    data: EventData = None
 
 
 class Subscription:
@@ -101,7 +107,7 @@ class EventBus:
         return self._seq
 
     def publish(
-        self, type: EventType, service_id: str | None = None, data: Any = None
+        self, type: EventType, service_id: str | None = None, data: EventData = None
     ) -> Event:
         """Synchronous; never blocks, never raises because of a subscriber."""
         self._seq += 1

@@ -1,8 +1,8 @@
 """Service instance: one Service's driver, health check and lifecycle (D19).
 
 Everything per-service that lives for the life of a definition hangs off the
-instance, never off the service id, so a reload (phase 3) can swap an instance
-without an old lease or operation touching the new one.
+instance, never off the service id, so a config edit can swap an instance
+(`Runtime.apply_swap`) without an old lease or operation touching the new one.
 """
 
 import os

@@ -202,7 +202,10 @@ def _receive_that_disconnects_on(go: asyncio.Event):
     return receive
 
 
-async def test_disconnect_in_the_same_turn_as_readiness_is_not_forwarded(make_client):
+@pytest.mark.parametrize("content_length", [None, b"000"])
+async def test_disconnect_in_the_same_turn_as_readiness_is_not_forwarded(
+    make_client, content_length
+):
     """Both the start and the disconnect are released by one event, so by the time
     `admit` looks, the lease was granted *and* the client is gone. The client
     wins: nothing is forwarded and the lease goes back."""
@@ -214,6 +217,8 @@ async def test_disconnect_in_the_same_turn_as_readiness_is_not_forwarded(make_cl
         rt = app.state.runtime
         inst = rt.instance("ollama")
         scope = _scope("2.3")
+        if content_length is not None:
+            scope["headers"].append((b"content-length", content_length))
         request = Request(scope, receive)
 
         # `admit` alone.
@@ -281,6 +286,9 @@ async def test_lease_is_held_while_a_disconnect_closes_the_upstream(make_client)
             "x",
             Request(scope, receive),
             error_response,
+            record_request=lambda status, error, duration: rt.metrics.record_request(
+                "ollama", status, error, duration
+            ),
         )
         done = asyncio.create_task(response(scope, receive, send))
         await asyncio.wait_for(sent.wait(), 5)
@@ -291,3 +299,49 @@ async def test_lease_is_held_while_a_disconnect_closes_the_upstream(make_client)
         stream.close_gate.set()
         await asyncio.wait_for(done, 5)
         assert stream.closed and inst.lifecycle.in_flight == 0
+        counters = rt.metrics.snapshot()["services"]["ollama"]
+        assert counters["status_classes"]["2xx"] == 1
+        assert counters["errors"] == {"client_closed": 1}
+
+
+async def test_cancelled_request_is_recorded_as_client_closed(make_client):
+    """Cancelled mid-stream (e.g. shutdown): metrics still name an error kind."""
+
+    async def body():
+        yield b"a"
+        await asyncio.Event().wait()
+
+    up = FakeUpstream(lambda r: httpx.Response(200, stream=Stream(body())))
+    sent = asyncio.Event()
+
+    async def receive() -> dict:
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict) -> None:
+        if message["type"] == "http.response.body":
+            sent.set()
+
+    async with make_client(up) as (_, app):
+        rt = app.state.runtime
+        inst = rt.instance("ollama")
+        scope = _scope("2.3")
+        response = ProxyResponse(
+            inst.lifecycle,
+            rt.client,
+            inst.service,
+            "x",
+            Request(scope, receive),
+            error_response,
+            record_request=lambda status, error, duration: rt.metrics.record_request(
+                "ollama", status, error, duration
+            ),
+        )
+        task = asyncio.create_task(response(scope, receive, send))
+        await asyncio.wait_for(sent.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert inst.lifecycle.in_flight == 0
+        counters = rt.metrics.snapshot()["services"]["ollama"]
+        assert counters["errors"] == {"client_closed": 1}

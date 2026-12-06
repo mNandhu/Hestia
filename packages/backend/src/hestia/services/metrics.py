@@ -44,8 +44,8 @@ class Metrics:
         self, service_id: str, status: int, error_kind: str | None, duration_s: float
     ) -> None:
         """One proxied request finished. Unknown service IDs are skipped by the
-        route. `status` 0 = nothing was sent (`error_kind` says why, e.g.
-        `client_closed`)."""
+        route. `status` is the status sent to the client, or 0 before headers.
+        `error_kind` also records failures that happen after headers."""
         counters = self._service(service_id)
         counters.requests_total += 1
         if 200 <= status < 600:

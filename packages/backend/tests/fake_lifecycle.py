@@ -1,15 +1,16 @@
 """In-memory fakes of `Driver` and `HealthCheck` for lifecycle tests.
 
-Gate any call on an `asyncio.Event` to hold it mid-flight; every call is
-counted and announces itself on an `*_entered` event, so tests sequence races
-with events instead of sleeps.
+Gate a call on an `asyncio.Event` to hold it mid-flight; tests then wait for
+a call counter (or other state) by yielding to the loop, never by sleeping.
 """
 
 import asyncio
+import time
 from collections import deque
 from collections.abc import Callable
 
 from hestia.services.driver_base import (
+    Assessment,
     Observation,
     ObserveResult,
     OperationError,
@@ -19,53 +20,59 @@ from hestia.services.driver_base import (
 
 class FakeHealth:
     def __init__(self, observation: Observation = Observation.STOPPED):
-        # What observe() returns; `observations` (if any) are used first, in order.
+        # Liveness: what assess() sees as up or not; `observations` (if any)
+        # are used first, in order. `observe_gate` holds assess() mid-flight.
         self.observation = observation
         self.observations: deque[Observation] = deque()
+        # What assess() sees in the readiness mode; None: the liveness look,
+        # i.e. readiness agrees with liveness. Ignored when `assumed`.
+        self.ready_observation: Observation | None = None
         self.observe_gate: asyncio.Event | None = None
-        self.observe_calls = 0
-        self.observe_entered = asyncio.Event()
+        self.observe_calls = 0  # assess() calls
 
         # wait_ready: `ready` decides the result right away; `ready_gate`
-        # holds it first. `ready_never` blocks until cancelled.
+        # holds it first. `ready_never` blocks until cancelled. `assumed` is
+        # readiness mode `none`: ready unless the deadline already passed;
+        # assess() then checks liveness only.
         self.ready = True
         self.assumed = False
         self.ready_gate: asyncio.Event | None = None
         self.ready_never = False
-        self.wait_ready_calls = 0
-        self.wait_ready_entered = asyncio.Event()
         self.deadlines: list[float] = []
 
         # confirm_stopped returns this (default: the current observation).
         self.confirm: Observation | None = None
-        self.confirm_calls = 0
 
     def _result(self, state: Observation) -> ObserveResult:
         return ObserveResult(state, "http", detail="fake")
 
-    async def observe(self) -> ObserveResult:
+    async def assess(self) -> Assessment:
         self.observe_calls += 1
-        self.observe_entered.set()
         if self.observe_gate is not None:
             await self.observe_gate.wait()
-        state = self.observations.popleft() if self.observations else self.observation
-        return self._result(state)
+        alive = self.observations.popleft() if self.observations else self.observation
+        if self.assumed:
+            ok = alive is Observation.RUNNING
+            return Assessment(ok, self._result(alive), assumed=True)
+        ready = self.ready_observation or alive
+        if ready is Observation.RUNNING:
+            return Assessment(True, self._result(ready))
+        return Assessment(False, self._result(alive))
 
     async def wait_ready(self, deadline: float) -> ReadyResult:
-        self.wait_ready_calls += 1
         self.deadlines.append(deadline)
-        self.wait_ready_entered.set()
         if self.ready_never:
             await asyncio.Event().wait()
         if self.ready_gate is not None:
             await self.ready_gate.wait()
         if self.assumed:
+            if time.monotonic() >= deadline:
+                return ReadyResult(ok=False)
             return ReadyResult(ok=True, assumed=True)
         last = self._result(Observation.RUNNING if self.ready else Observation.UNKNOWN)
         return ReadyResult(ok=self.ready, last=last)
 
     async def confirm_stopped(self, timeout_s: float) -> ObserveResult:
-        self.confirm_calls += 1
         return self._result(self.confirm or self.observation)
 
 
@@ -77,21 +84,21 @@ class FakeDriver:
         self.manages_lifecycle = manages
 
         self.start_calls = 0
+        self.start_deadlines: list[float] = []
         self.start_gate: asyncio.Event | None = None
         self.start_error: OperationError | None = None
-        self.start_entered = asyncio.Event()
         self.start_cancelled = False
 
         self.stop_calls = 0
         self.stop_gate: asyncio.Event | None = None
         self.stop_error: OperationError | None = None
-        self.stop_entered = asyncio.Event()
         # Called as stop begins, e.g. to assert no request holds a lease.
         self.on_stop: Callable[[], None] | None = None
 
-    async def start(self) -> None:
+    async def start(self, deadline: float | None = None) -> None:
         self.start_calls += 1
-        self.start_entered.set()
+        if deadline is not None:
+            self.start_deadlines.append(deadline)
         try:
             if self.start_gate is not None:
                 await self.start_gate.wait()
@@ -105,7 +112,6 @@ class FakeDriver:
 
     async def stop(self) -> None:
         self.stop_calls += 1
-        self.stop_entered.set()
         if self.on_stop is not None:
             self.on_stop()
         if self.stop_gate is not None:
@@ -115,5 +121,5 @@ class FakeDriver:
         if self.health is not None:
             self.health.observation = Observation.STOPPED
 
-    async def status(self) -> ObserveResult | None:
+    async def status(self, deadline: float | None = None) -> ObserveResult | None:
         return None

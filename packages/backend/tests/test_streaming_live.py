@@ -130,6 +130,8 @@ async def _echo_app(scope, receive, send):
     payload = json.dumps(
         {
             "method": scope["method"],
+            "raw_path": scope["raw_path"].decode("ascii"),
+            "query": scope["query_string"].decode("ascii"),
             "content_length": headers.get("content-length"),
             "transfer_encoding": headers.get("transfer-encoding"),
             "body": body.decode(),
@@ -178,10 +180,23 @@ async def test_two_hops_fixed_length_body(two_hops):
     e = r.json()
     assert e == {
         "method": "POST",
+        "raw_path": "/base/api/chat",
+        "query": "",
         "content_length": "13",
         "transfer_encoding": None,
         "body": '{"model":"m"}',
     }
+
+
+async def test_two_hops_preserves_the_raw_request_target(two_hops):
+    async with httpx.AsyncClient(base_url=two_hops, timeout=5) as c:
+        r = await c.get(
+            "/services/echo",
+            extensions={"target": b"/services/echo/a/../b%2Fc//d?search=a%2Fb&flag"},
+        )
+    assert r.status_code == 200
+    assert r.json()["raw_path"] == "/base/a/../b%2Fc//d"
+    assert r.json()["query"] == "search=a%2Fb&flag"
 
 
 async def test_two_hops_chunked_body(two_hops):

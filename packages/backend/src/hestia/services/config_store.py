@@ -1,36 +1,50 @@
 """Config edits through the API (D4, D5, D19, D27): `hestia.yml` stays the
 source of truth, edited in place.
 
-One write (`apply_edit`), all under `Runtime.config_lock` and, past the lock,
-fully synchronous, so no request can take a lease between the busy check and
-the swap:
+One write (`apply_edit`), all under `Runtime.config_lock`:
 
 1. Read the file as it is now and check `If-Match` against the revision of its
    bytes (428 missing, 412 stale). Hand edits since startup are therefore never
    overwritten: a write applies on top of the file as it is now, and since the
    running registry is replaced by the result, a write also reloads them.
-2. Build the new services (`edit(current)`), validate each one (422), check
-   every touched field against `HESTIA_CONFIG_EDITS` (403), and check D19
-   against the running instances (409 for a lifecycle change on a busy one).
+2. Build the new services (`edit(current)`, on the loop: it may look at the
+   running instances), then in a worker thread validate each one (422), check
+   every touched field against `HESTIA_CONFIG_EDITS` (403), render, and stage
+   the result: a synced temp file in the same directory.
 3. Render with round-trip YAML: only the edited services' nodes change, key by
    key, so comments and formatting elsewhere survive (`~` is written `null`).
    The rendered text is re-read with PyYAML (the parser the registry uses) and
-   must give exactly the intended services; only then is it written: a temp
-   file in the same directory, fsync, `os.replace`, keeping permission bits.
-4. Swap instances (`Runtime.apply_swap`), record the change, publish events.
+   must give exactly the intended services. Nodes shared through anchors,
+   aliases and merge keys are never edited in place: a changed field that a
+   service inherits through `<<:` is written next to it as a local override,
+   and a shared node reached through an alias is detached (as `<<: *anchor`
+   plus overrides where it has one, else as a plain copy).
+4. Commit, back on the loop and fully synchronous, so no request can take a
+   lease between the busy check and the swap, and no other write or hand edit
+   can slip in unnoticed: refuse if the runtime is shutting down (503), check
+   the config path still resolves to the file read in step 1 (a symlink
+   repointed meanwhile), that this path is still that same file (device and
+   inode: not replaced since, nor turned into a symlink) and that its revision
+   is still the one read then (412), check D19 against the running instances (409 for a lifecycle change
+   on a busy one), `os.replace` the temp file over the original (keeping
+   permission bits), swap instances (`Runtime.apply_swap`), record the change
+   and publish events. The directory is fsynced afterwards, in a thread again.
 
 Every rejection leaves the file untouched. No secret can reach the file: `env:`
 holds variable names only (D5).
 """
 
+import asyncio
+import errno
 import io
 import logging
 import os
 import re
 import stat
 import tempfile
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -38,8 +52,9 @@ from typing import Any, Literal
 import yaml
 from pydantic import ValidationError
 from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.comments import CommentedMap, CommentedSeq, merge_attrib
 from ruamel.yaml.error import YAMLError as RuamelError
+from ruamel.yaml.mergevalue import MergeValue
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 from ruamel.yaml.util import load_yaml_guess_indent
 
@@ -65,6 +80,7 @@ ConfigErrorKind = Literal[
     "invalid_config",  # 422: the result doesn't validate (`errors`: id -> msg)
     "service_busy",  # 409: lifecycle change on a busy service (`services`)
     "unknown_service",  # 404
+    "shutting_down",  # 503: Hestia is stopping; nothing was written
 ]
 
 Services = dict[str, dict[str, Any]]
@@ -107,25 +123,57 @@ class ConfigDiff:
 
 def read_config(path: Path) -> ConfigFile:
     """The file now. A missing file reads as empty. Raises `invalid_config` if
-    it isn't YAML with a `services` mapping (fix it by hand)."""
-    raw = path.read_bytes() if path.exists() else b""
+    it isn't YAML with a `services` mapping (fix it by hand). The shape rules
+    are the registry's (`hestia check` agrees): `services` missing, null or
+    `[]` is empty, otherwise it maps string ids to mappings."""
+    return _parse(path.read_bytes() if path.exists() else b"")
+
+
+def _parse(raw: bytes) -> ConfigFile:
     data = _load_plain(raw)
-    services = data.get("services") or {}
-    if not isinstance(services, dict) or not all(
-        b is None or isinstance(b, dict) for b in services.values()
-    ):
-        raise _invalid("the file's `services` must map ids to mappings")
+    services = data.get("services")
+    if services is None or services == []:
+        services = {}
+    if not isinstance(services, dict):
+        raise _invalid("the file's `services` must be a mapping of id -> service")
+    for sid, body in services.items():
+        if not isinstance(sid, str):
+            raise _invalid(f"the file's service id {sid!r} must be a string")
+        if not isinstance(body, dict):
+            raise _invalid(f"the file's service {sid!r} must be a mapping of fields")
     return ConfigFile(
-        raw,
-        config_revision(raw),
-        {str(k): dict(v or {}) for k, v in services.items()},
+        raw, config_revision(raw), {k: dict(v) for k, v in services.items()}
     )
 
 
 def disk_view(services: Services) -> Services:
-    """`services` safe to show: a hand-edited `env` that isn't a list of names
-    (e.g. a mapping with values, or `NAME=value` items) shows names only."""
-    return {sid: _safe_env(body) for sid, body in services.items()}
+    """`services` safe to show, for a file edited by hand: a hand-edited `env`
+    that isn't a list of names (e.g. a mapping with values, or `NAME=value`
+    items) shows names only, and credentials in an `upstream` URL (which the
+    registry rejects) are masked. The mask keeps the URL invalid, so sending
+    the view back can't quietly change the upstream."""
+    return {sid: _safe_upstream(_safe_env(body)) for sid, body in services.items()}
+
+
+# Everything up to the last `@` of a URL's authority (scheme optional).
+_USERINFO = re.compile(
+    r"^(\s*(?:https?:[/\\]*|[a-z][a-z0-9+.-]*:[/\\]+)?)([^/\\?#]*@)", re.I
+)
+
+
+# Shown in place of an `upstream` that isn't a string (a hand-edited list or
+# mapping may hold a URL with credentials). Not a URL: sent back, it's refused.
+REDACTED_UPSTREAM = "<redacted: upstream must be a URL string>"
+
+
+def _safe_upstream(body: dict) -> dict:
+    upstream = body.get("upstream")
+    if upstream is None:
+        return body
+    if not isinstance(upstream, str):
+        return {**body, "upstream": REDACTED_UPSTREAM}
+    masked = _USERINFO.sub(r"\1***@", upstream, count=1)
+    return body if masked == upstream else {**body, "upstream": masked}
 
 
 def _safe_env(body: dict) -> dict:
@@ -147,12 +195,46 @@ def _load_plain(raw: bytes) -> dict:
     try:
         data = yaml.safe_load(raw)
     except yaml.YAMLError as e:
-        raise _invalid(f"the config file is not valid YAML: {e}") from e
+        raise _invalid(_yaml_error(e)) from e
     if data is None:
         return {}
     if not isinstance(data, dict):
         raise _invalid("the config file's top level must be a mapping")
     return data
+
+
+# Parser messages quote the file (a duplicate key's quotes both values), so
+# an error is described by its class alone, in fixed words.
+_YAML_PROBLEMS = {
+    "DuplicateKeyError": "a mapping has the same key twice",
+    "ScannerError": "a token is malformed",
+    "ParserError": "the document structure is malformed",
+    "ComposerError": "an alias or anchor is malformed",
+    "ConstructorError": "a value can't be constructed",
+    "ReaderError": "the file has characters YAML doesn't allow",
+}
+
+
+def _yaml_error(e: Exception) -> str:
+    """What's wrong and where, in fixed words plus the line and column: never
+    the parser's own text, which quotes the file (a hand-edited line may hold
+    a secret, such as an upstream's `user:pass@`)."""
+    problem = next(
+        (
+            _YAML_PROBLEMS[c.__name__]
+            for c in type(e).__mro__
+            if c.__name__ in _YAML_PROBLEMS
+        ),
+        "parse error",
+    )
+    mark = getattr(e, "problem_mark", None) or getattr(e, "context_mark", None)
+    line, column = getattr(mark, "line", None), getattr(mark, "column", None)
+    where = (
+        f" at line {line + 1}, column {column + 1}"
+        if isinstance(line, int) and isinstance(column, int)
+        else ""
+    )
+    return f"the config file is not valid YAML: {problem}{where}"
 
 
 def _invalid(message: str, errors: dict[str, str] | None = None) -> ConfigEditError:
@@ -248,43 +330,206 @@ def check_tiers(diff: ConfigDiff, new: Services, level: EditLevel) -> None:
 def render(current: ConfigFile, new: Services) -> bytes:
     """`current`'s text with its services replaced by `new`, touching only
     what changed. Raises `invalid_config` if the result wouldn't read back
-    as exactly `new` (e.g. a YAML 1.1/1.2 ambiguity)."""
+    as exactly `new` (e.g. a YAML 1.1/1.2 ambiguity).
+
+    Editing in place keeps an edited service's comments, anchors, aliases
+    and merge keys. A node also reached another way (an anchor with aliases,
+    a merge source) is never changed in place, since that would change the
+    others too: a field inherited through `<<:` gets a local override next to
+    it, and a shared node is detached where it's written (see `_writable`).
+    Should that still not read back right, the edited services are written
+    again as plain copies of their own; the nodes they shared stay as they
+    are."""
+    out = _render(current, new, detach=False)
+    if _faithful(current, new, out):
+        return out
+    out = _render(current, new, detach=True)
+    if _faithful(current, new, out):
+        return out
+    raise _invalid("the edit can't be written faithfully as YAML")
+
+
+def _render(current: ConfigFile, new: Services, detach: bool) -> bytes:
     text = current.raw.decode("utf-8")
     rt = _round_trip(text)
     try:
         doc = rt.load(text) if text.strip() else None
     except RuamelError as e:
-        raise _invalid(f"the config file is not valid YAML: {e}") from e
+        raise _invalid(_yaml_error(e)) from e
     header = None
     if doc is None:
         doc = CommentedMap()
         header = text if text.strip() else None
-    node = doc.get("services")
-    if not isinstance(node, CommentedMap):
-        node = doc["services"] = CommentedMap()
-    for sid in list(node):
-        if sid not in new:
-            del node[sid]
-    for sid, body in new.items():
-        if isinstance(node.get(sid), CommentedMap):
-            _sync(node[sid], current.services.get(sid, {}), body)
-        else:
-            node[_key(sid)] = _node(body)
+    old = _load_plain(current.raw).get("services")
+    _Edit(doc, detach).put(
+        doc, "services", old if isinstance(old, dict) else {}, new, depth=1
+    )
     buf = io.StringIO()
     if header is not None:
         # A file of only comments loads as nothing: keep them on top.
         buf.write(header if header.endswith("\n") else header + "\n")
     rt.dump(doc, buf)
-    out = buf.getvalue().encode("utf-8")
+    return buf.getvalue().encode("utf-8")
 
+
+def _faithful(current: ConfigFile, new: Services, out: bytes) -> bool:
+    """`out` reads back as exactly `new`, and everything outside `services`
+    as it was."""
     reread = _load_plain(out)
     before = _load_plain(current.raw)
-    others_kept = all(
-        _same(reread.get(k), v) for k, v in before.items() if k != "services"
+    # Whole mappings: a key gone and a key now null are different files.
+    others_kept = _same(
+        {k: v for k, v in reread.items() if k != "services"},
+        {k: v for k, v in before.items() if k != "services"},
     )
-    if not (_same(reread.get("services") or {}, new) and others_kept):
-        raise _invalid("the edit can't be written faithfully as YAML")
-    return out
+    return _same(reread.get("services") or {}, new) and others_kept
+
+
+class _Inexpressible(Exception):
+    """The node can't be edited in place to read as wanted."""
+
+
+_MERGE = object()  # the "key" of a merge edge
+
+
+def _edges(n: Any) -> list[tuple[Any, Any]]:
+    """A collection's (key, child) edges in document order: own items, and
+    each merge source at the merge key's position. A merged map's inherited
+    items are reached through the merge, not as its own."""
+    if isinstance(n, CommentedSeq):
+        return list(enumerate(n))
+    own = list(n.non_merged_items())
+    merges = getattr(n, merge_attrib, None)
+    if not merges:
+        return own
+    pos = merges.merge_pos or 0
+    return own[:pos] + [(_MERGE, m) for m in merges] + own[pos:]
+
+
+def _own(n: CommentedMap, key: Any) -> bool:
+    """`key` is written in `n` itself, not inherited through `<<:`."""
+    return any(k == key for k, _ in n.non_merged_items())
+
+
+def _inherits(n: CommentedMap, key: Any) -> bool:
+    return any(key in m for m in getattr(n, merge_attrib, None) or ())
+
+
+def _flatten(node: CommentedMap, old: dict) -> None:
+    """Replace `node`'s merge keys with plain copies of what it inherits
+    (`old`, as PyYAML read it); its own keys keep their text and comments."""
+    for key in list(node):
+        if not _own(node, key):
+            if key not in old:
+                raise _Inexpressible(key)
+            node[key] = _node(old[key])
+    if hasattr(node, merge_attrib):
+        delattr(node, merge_attrib)
+
+
+class _Edit:
+    """One render: brings the round-trip document to the new services
+    without changing what any other path through it reads as."""
+
+    def __init__(self, doc: Any, detach: bool):
+        self.detach = detach
+        # Where each collection is written (its first edge in document order:
+        # an anchor comes before its aliases), and which ones are shared:
+        # reached by more than one edge, or inside one that is.
+        self.site: dict[int, tuple[int, Any]] = {}
+        reached: set[int] = set()
+        multi: set[int] = set()
+
+        def walk(n: Any, parent: Any, key: Any) -> None:
+            if not isinstance(n, CommentedMap | CommentedSeq):
+                return
+            if id(n) in reached:
+                multi.add(id(n))
+                return
+            reached.add(id(n))
+            self.site[id(n)] = (id(parent), key)
+            for k, child in _edges(n):
+                walk(child, n, k)
+
+        walk(doc, None, None)
+        self.shared: set[int] = set()
+
+        def spread(n: Any, inside: bool) -> None:
+            if not isinstance(n, CommentedMap | CommentedSeq):
+                return
+            inside = inside or id(n) in multi
+            if inside:
+                if id(n) in self.shared:
+                    return
+                self.shared.add(id(n))
+            for _, child in _edges(n):
+                spread(child, inside)
+
+        spread(doc, False)
+
+    def put(
+        self, parent: CommentedMap, key: Any, old: Any, value: Any, depth: int
+    ) -> None:
+        """Make `parent[key]` read as `value` (PyYAML read it as `old`).
+        `depth` of `parent[key]`: 1 is the services map, 2 a service."""
+        current = parent.get(key)
+        if (
+            isinstance(value, dict)
+            and isinstance(old, dict)
+            and isinstance(current, CommentedMap)
+            and (target := self._writable(parent, key, current)) is not None
+        ):
+            try:
+                self.sync(target, old, value, depth)
+                return
+            except _Inexpressible:
+                pass
+        parent[_key(key)] = _node(value, like=current)
+
+    def _writable(
+        self, parent: CommentedMap, key: Any, node: CommentedMap
+    ) -> CommentedMap | None:
+        """A node to edit in place for `parent[key]`: `node` itself if only
+        this path reaches it; a new `<<: *anchor` map put in its place if it
+        is an alias of an anchor written elsewhere (it keeps inheriting what
+        it doesn't change); else None (write a plain copy)."""
+        if id(node) not in self.shared and _own(parent, key):
+            return node
+        anchor = node.yaml_anchor()
+        if anchor is None or not anchor.value:
+            return None
+        if self.site.get(id(node)) == (id(parent), key):
+            return None  # where the anchor is written: the others need it
+        merge = MergeValue()
+        merge.append(node)
+        merge.merge_pos = 0
+        alias = CommentedMap()
+        alias.add_yaml_merge(merge)
+        parent[key] = alias
+        return alias
+
+    def sync(self, node: CommentedMap, old: dict, new: dict, depth: int) -> None:
+        """Edit `node`, which only this path reaches, so it reads as `new`.
+        Keys whose value didn't change keep their text, comments and
+        inheritance; a changed inherited one becomes a local override. A
+        merge can't drop an inherited key, so then the merge is spelled out
+        (`_flatten`)."""
+        if any(
+            key not in new and (not _own(node, key) or _inherits(node, key))
+            for key in node
+        ):
+            _flatten(node, old)
+        for key in list(node):
+            if key not in new:
+                del node[key]
+        for key, value in new.items():
+            if key in node and key in old and _same(old[key], value):
+                continue
+            if self.detach and depth == 1:
+                # Fallback: edited services as plain copies of their own.
+                node[_key(key)] = _node(value)
+            else:
+                self.put(node, key, old.get(key), value, depth + 1)
 
 
 def _round_trip(text: str) -> YAML:
@@ -326,23 +571,6 @@ def _mapping_indent(text: str) -> int:
         if step > 0:
             return step
     return 2
-
-
-def _sync(node: CommentedMap, old: dict, new: dict) -> None:
-    """Edit `node` in place so it reads as `new`; keys whose value didn't
-    change keep their text and comments."""
-    for key in list(node):
-        if key not in new:
-            del node[key]
-    for key, value in new.items():
-        if key in node and key in old and _same(old[key], value):
-            continue
-        current = node.get(key)
-        if isinstance(value, dict) and isinstance(current, CommentedMap):
-            prev = old.get(key)
-            _sync(current, prev if isinstance(prev, dict) else {}, value)
-        else:
-            node[key] = _node(value, like=current)
 
 
 def _node(value: Any, like: Any = None) -> Any:
@@ -393,35 +621,49 @@ def _same(a: Any, b: Any) -> bool:
 # --- writing -------------------------------------------------------------------
 
 
-def write_atomic(path: Path, data: bytes, expect_revision: str | None = None) -> None:
-    """Temp file in the same directory, fsync, rename over the original (which
-    keeps its permission bits). A symlinked config is written through.
+@dataclass(frozen=True)
+class StagedWrite:
+    """New file contents in a synced temp file next to the config, ready to be
+    renamed over it. A symlinked config is written through: `target` is the
+    file the link pointed to when it was read."""
 
-    `expect_revision`: the file must still have this revision right before
-    the rename, else `stale_revision` and nothing is written. This narrows,
-    but can't close, the window for an editor saving at the same moment
-    (there is no lock other writers would honour).
+    target: Path
+    tmp: Path
 
-    Once the rename is done the new file is what everyone sees, so a failing
-    directory fsync afterwards is only logged."""
-    target = path.resolve()
-    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
+    def commit(self) -> None:
+        """Rename over the original (which keeps its permission bits)."""
+        os.replace(self.tmp, self.target)
+
+    def discard(self) -> None:
+        self.tmp.unlink(missing_ok=True)
+
+
+def stage_write(target: Path, data: bytes, mode: int | None = None) -> StagedWrite:
+    """Temp file in `target`'s directory with `data` and permission bits `mode`
+    (default: `target`'s own), fsynced. `target` is used as given, never
+    resolved again: the caller resolved it once, when it read the file, and
+    checks at commit that it is still that file."""
+    if mode is None:
+        mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
     fd, tmp = tempfile.mkstemp(
         dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
     )
     try:
         with os.fdopen(fd, "wb") as f:
+            # Before anything is synced, so it is never durable as mkstemp's 0600.
+            os.fchmod(f.fileno(), mode)
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, mode)
-        if expect_revision is not None:
-            now = target.read_bytes() if target.exists() else b""
-            check_revision(f'"{expect_revision}"', config_revision(now))
-        os.replace(tmp, target)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+    return StagedWrite(target, Path(tmp))
+
+
+def sync_dir(target: Path) -> None:
+    """Make a rename into `target`'s directory durable. Once the rename is
+    done the new file is what everyone sees, so a failure is only logged."""
     try:
         dir_fd = os.open(target.parent, os.O_RDONLY)
         try:
@@ -432,7 +674,163 @@ def write_atomic(path: Path, data: bytes, expect_revision: str | None = None) ->
         log.warning("%s written, but syncing its directory failed: %s", target, e)
 
 
+def _disk_revision(target: Path) -> str:
+    return config_revision(target.read_bytes() if target.exists() else b"")
+
+
+@dataclass(frozen=True)
+class _Target:
+    """The file a write reads and then replaces: the config path resolved
+    once, and which file was there (None: none was)."""
+
+    path: Path
+    identity: tuple[int, int] | None  # (st_dev, st_ino)
+    mode: int  # permission bits for the new file
+
+    def still_there(self) -> bool:
+        """`path` is still the file read: not replaced, nor now a symlink."""
+        try:
+            st = os.lstat(self.path)
+        except FileNotFoundError:
+            return self.identity is None
+        if stat.S_ISLNK(st.st_mode):
+            return False
+        return (st.st_dev, st.st_ino) == self.identity
+
+
+async def _off_loop[T](
+    fn: Callable[[], T], discard: Callable[[T], None] | None = None
+) -> T:
+    """`fn()` in a thread of its own. If the caller is cancelled meanwhile,
+    the thread still runs its course (a thread can't be stopped) and
+    `discard` gets what it made: called by the thread itself, so it happens
+    even if the event loop is gone by then. The thread is a daemon: a stuck
+    fsync never holds up the process exiting (a temp file may then be left
+    behind)."""
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[T] = loop.create_future()
+    lock = threading.Lock()
+    abandoned = handed_over = False
+
+    def drop(value: T) -> None:
+        if discard is not None:
+            try:
+                discard(value)
+            except Exception:
+                log.exception("discarding an abandoned config write failed")
+
+    def settle(ok: bool, value: Any) -> None:  # on the loop
+        if fut.cancelled():
+            if ok:
+                drop(value)
+        elif ok:
+            fut.set_result(value)
+        else:
+            fut.set_exception(value)
+
+    def work() -> None:
+        nonlocal handed_over
+        try:
+            ok, value = True, fn()
+        except BaseException as e:
+            ok, value = False, e
+        with lock:
+            if not abandoned:
+                handed_over = True
+        if not handed_over:
+            if ok:
+                drop(value)
+            return
+        try:
+            loop.call_soon_threadsafe(settle, ok, value)
+        except RuntimeError:  # the loop is closed
+            if ok:
+                drop(value)
+
+    threading.Thread(target=work, name="hestia-config-io", daemon=True).start()
+    try:
+        return await fut
+    except asyncio.CancelledError:
+        with lock:
+            abandoned = not handed_over
+        # Handed over: `settle` drops the result if it hasn't run yet; if it
+        # has, the result is in `fut`, which the cancellation beat to us.
+        if fut.done() and not fut.cancelled() and fut.exception() is None:
+            drop(fut.result())
+        raise
+
+
 # --- the write -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    """A write ready to commit: everything that doesn't depend on the running
+    instances, done off the loop."""
+
+    out: bytes
+    registry: Registry
+    staged: StagedWrite | None  # None: the bytes don't change
+
+    def discard(self) -> None:
+        if self.staged is not None:
+            self.staged.discard()
+
+
+def _repointed(path: Path) -> ConfigEditError:
+    return ConfigEditError(
+        "stale_revision",
+        "the config path points to another file now; reload and retry",
+        revision=_disk_revision(path),
+    )
+
+
+def _read(path: Path) -> tuple[_Target, ConfigFile]:
+    """The file the config path points to now, and its contents, read through
+    one descriptor: the identity recorded is that of the bytes read."""
+    resolved = path.resolve()
+    try:
+        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return _Target(resolved, None, 0o644), _parse(b"")
+    except OSError as e:
+        if e.errno == errno.ELOOP:  # a symlink since it was resolved
+            raise _repointed(path) from e
+        raise
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        raw = f.read()
+    target = _Target(resolved, (st.st_dev, st.st_ino), stat.S_IMODE(st.st_mode))
+    return target, _parse(raw)
+
+
+def _prepare(
+    target: _Target,
+    current: ConfigFile,
+    new: Services,
+    environ: Mapping[str, str],
+    level: EditLevel,
+) -> _Prepared:
+    """Worker thread: validate, check tiers, render, stage. Pure apart from
+    the temp file."""
+    validate(new, environ)
+    check_tiers(diff_services(current.services, new), new, level)
+    out = render(current, new)
+    try:
+        registry = Registry.from_dict(yaml.safe_load(out), environ)
+    except RegistryError as e:
+        raise _invalid(str(e)) from e
+    registry.revision = config_revision(out)
+    staged = None
+    if out != current.raw:
+        staged = stage_write(target.path, out, target.mode)
+    return _Prepared(out, registry, staged)
+
+
+def _shutting_down() -> ConfigEditError:
+    return ConfigEditError(
+        "shutting_down", "Hestia is shutting down; the config was not changed"
+    )
 
 
 async def apply_edit(
@@ -440,27 +838,48 @@ async def apply_edit(
 ) -> ConfigFile:
     """Apply `edit(current services) -> new services` to the config file and
     the running instances. Returns the file as written. Raises ConfigEditError."""
-    async with rt.config_lock:
-        # From here on: no awaits until the swap is done.
-        return _apply_locked(rt, if_match, edit)
-
-
-def _apply_locked(
-    rt: Runtime, if_match: str | None, edit: Callable[[Services], Services]
-) -> ConfigFile:
     path = rt.settings.config_path
-    current = read_config(path)
-    check_revision(if_match, current.revision)
-    new = edit(current.services)
-    validate(new, rt.environ)
-    diff = diff_services(current.services, new)
-    check_tiers(diff, new, rt.settings.config_edits)
-    out = render(current, new)
-    try:
-        registry = Registry.from_dict(yaml.safe_load(out), rt.environ)
-    except RegistryError as e:
-        raise _invalid(str(e)) from e
-    registry.revision = config_revision(out)
+    async with rt.config_lock:
+        if rt.closing:
+            raise _shutting_down()
+        target, current = await _off_loop(lambda: _read(path))
+        check_revision(if_match, current.revision)
+        new = edit(current.services)
+        environ, level = rt.environ, rt.settings.config_edits
+        prepared = await _off_loop(
+            lambda: _prepare(target, current, new, environ, level),
+            discard=_Prepared.discard,
+        )
+        try:
+            # From here until the swap is done: no awaits.
+            _commit(rt, target, current, prepared)
+        except BaseException:
+            prepared.discard()  # (a no-op once renamed)
+            raise
+        if (staged := prepared.staged) is not None:
+            await _off_loop(lambda: sync_dir(staged.target))
+    return ConfigFile(prepared.out, prepared.registry.revision, new)
+
+
+def _commit(
+    rt: Runtime, target: _Target, current: ConfigFile, prepared: _Prepared
+) -> None:
+    """The reads that decide the outcome, then the rename and the swap, in one
+    synchronous step: no other write (they hold the lock) and no lease (no
+    await) can come between them. A hand edit that landed while the worker
+    thread ran is caught here (412), and so is a symlinked config path that
+    now points elsewhere. The check reads the file again just before the
+    rename; that narrows, but can't close, the window for an editor saving at
+    the same moment (there is no lock other writers would honour). The rename
+    goes to the path that was read, once that path is checked to still be the
+    file read: a symlink put there meanwhile can't redirect it."""
+    if rt.closing:
+        # Shutdown has begun: the instances a swap would build can't run.
+        raise _shutting_down()
+    if rt.settings.config_path.resolve() != target.path or not target.still_there():
+        raise _repointed(rt.settings.config_path)
+    check_revision(f'"{current.revision}"', _disk_revision(target.path))
+    registry = prepared.registry
     try:
         plan = rt.plan_swap(registry)
     except ServiceBusyError as e:
@@ -472,8 +891,9 @@ def _apply_locked(
     # What actually changes in the running config: also picks up hand edits
     # the file had and the running services didn't.
     running = {sid: inst.service for sid, inst in rt.instances.items()}
-    if out != current.raw:
-        write_atomic(path, out, current.revision)
+    running_revision = rt.registry.revision
+    if prepared.staged is not None:
+        prepared.staged.commit()
     # From the rename on, the running services must match the file.
     swap = rt.apply_swap(plan)
 
@@ -483,10 +903,24 @@ def _apply_locked(
         for s in registry.all()
         if s.id in running and (fields := tuple(s.changed_fields(running[s.id])))
     }
-    if out != current.raw or added or swap.removed or changed:
+    # A write that leaves the bytes alone still loads the file: after a hand
+    # edit that changed no service (a comment, say), only the running
+    # revision moves, and clients showing it need to hear so.
+    if (
+        prepared.staged is not None
+        or registry.revision != running_revision
+        or added
+        or swap.removed
+        or changed
+    ):
         rec = ConfigChangeRecord(
             at=time.time(),
-            revision_before=current.revision,
+            # The transition of the running config, which `added` and
+            # `changed` describe too (after a hand edit it differs from the
+            # file's revision before the write).
+            revision_before=running_revision
+            if running_revision is not None
+            else current.revision,
             revision_after=registry.revision,
             added=added,
             removed=swap.removed,
@@ -498,4 +932,3 @@ def _apply_locked(
             rt.events.publish("service.removed", sid)
         for sid in swap.updated:
             rt.events.publish("service.updated", sid)
-    return ConfigFile(out, registry.revision, new)

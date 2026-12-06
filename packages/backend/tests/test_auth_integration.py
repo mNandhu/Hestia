@@ -3,8 +3,9 @@ from http.cookies import SimpleCookie
 import pytest
 from fastapi import Depends, Response
 
-from hestia.api.auth import AuthRateLimiter, require_auth
+from hestia.api.auth import require_auth
 from hestia.api.csrf import ManagementGuard
+from hestia.services.auth import AuthRateLimiter
 
 from conftest import API_KEY, admin_client
 
@@ -113,11 +114,18 @@ async def test_login_rate_limit_and_retry(make_client, upstream):
                 SESSION, json={"key": "wrong"}, headers=headers
             )
             assert response.status_code == 401
-            assert response.json()["kind"] == "invalid_key"
+            assert response.json() == {
+                "kind": "unauthorized",
+                "detail": "invalid API key",
+            }
+            assert "WWW-Authenticate" not in response.headers
 
         response = await client.post(SESSION, json={"key": API_KEY}, headers=headers)
         assert response.status_code == 429
-        assert response.json()["kind"] == "rate_limited"
+        assert response.json() == {
+            "kind": "rate_limited",
+            "detail": "too many login attempts",
+        }
         assert response.headers["Retry-After"] == "12"
 
         now += 12

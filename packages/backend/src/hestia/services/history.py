@@ -4,9 +4,13 @@ service and recent config changes. Lost on restart by design.
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from hestia.services.driver_base import OperationError
+
+if TYPE_CHECKING:
+    # Type-only: lifecycle_service imports this module.
+    from hestia.services.lifecycle_service import LifecycleState
 
 HISTORY_LIMIT = 50
 
@@ -25,7 +29,7 @@ class OperationRecord:
     duration_s: float
     outcome: OperationOutcome
     # Lifecycle state right after the operation ended.
-    final_state: str
+    final_state: "LifecycleState"
     error: OperationError | None = None
     force: bool = False  # stop only: skipped the drain
 

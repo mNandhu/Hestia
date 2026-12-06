@@ -1,12 +1,13 @@
 import asyncio
 
 import httpx
+import pytest
 
 from hestia.services.history import OperationRecord
 
 from command_service import Marker, wait_for
 from conftest import admin_client
-from fake_upstream import FakeUpstream
+from fake_upstream import FakeUpstream, Stream
 
 
 async def test_counts_proxy_results(make_client, tmp_path):
@@ -75,6 +76,38 @@ async def test_counts_operations_and_forgets_removed_service(make_client, upstre
 
         runtime.metrics.forget("ollama")
         assert (await client.get("/api/v1/metrics")).json()["services"] == {}
+
+
+async def test_counts_midstream_error_alongside_sent_status(make_client):
+    async def body():
+        yield b"partial"
+        raise httpx.RemoteProtocolError("upstream broke")
+
+    stream = Stream(body())
+    up = FakeUpstream(lambda r: httpx.Response(200, stream=stream))
+    async with make_client(up) as (c, app):
+        with pytest.raises(httpx.RemoteProtocolError):
+            await c.get("/services/ollama/x")
+        counters = (await c.get("/api/v1/metrics")).json()["services"]["ollama"]
+        assert app.state.runtime.instance("ollama").lifecycle.in_flight == 0
+    assert stream.closed
+    assert counters["requests_total"] == 1
+    assert counters["status_classes"] == {"2xx": 1, "3xx": 0, "4xx": 0, "5xx": 0}
+    assert counters["errors"] == {"upstream_stream_error": 1}
+
+
+async def test_counts_unexpected_preheader_exception_as_internal_error(make_client):
+    def boom(request):
+        raise RuntimeError("unexpected failure")
+
+    async with make_client(FakeUpstream(boom)) as (c, app):
+        with pytest.raises(RuntimeError, match="unexpected failure"):
+            await c.get("/services/ollama/x")
+        counters = (await c.get("/api/v1/metrics")).json()["services"]["ollama"]
+        assert app.state.runtime.instance("ollama").lifecycle.in_flight == 0
+    assert counters["requests_total"] == 1
+    assert counters["status_classes"] == {"2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0}
+    assert counters["errors"] == {"internal_error": 1}
 
 
 async def test_client_that_leaves_during_a_wake_counts_as_client_closed(

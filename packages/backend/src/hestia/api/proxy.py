@@ -4,8 +4,9 @@ this maps its errors to HTTP."""
 import math
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 
+from hestia.api.errors import error_response as api_error_response
 from hestia.core.config import PROXY_PREFIX
 from hestia.services.lifecycle_service import AdmissionError
 from hestia.services.proxy_stream import ProxyResponse, UpstreamError
@@ -27,9 +28,8 @@ async def proxy(
     inst = rt.instance(service_id)
     if inst is None:
         # Unknown IDs have no metric bucket.
-        return JSONResponse(
-            {"detail": f"unknown service {service_id!r}", "kind": "unknown_service"},
-            404,
+        return api_error_response(
+            404, "unknown_service", f"unknown service {service_id!r}"
         )
     assert rt.client is not None, "proxy used outside app lifespan"
 
@@ -52,12 +52,12 @@ async def proxy(
 
 def error_response(e: AdmissionError | UpstreamError) -> Response:
     if isinstance(e, UpstreamError):
-        return JSONResponse({"detail": str(e), "kind": e.kind}, e.status_code)
-    body: dict = {"detail": e.message, "kind": e.kind}
+        return api_error_response(e.status_code, e.kind, str(e))
+    extra = {}
     if e.error is not None:
         # Kind and exit code only: command output is never shown here (D16).
-        body["error"] = {"kind": e.error.kind, "exit_code": e.error.exit_code}
+        extra["error"] = {"kind": e.error.kind, "exit_code": e.error.exit_code}
     headers = None
     if e.retry_after_s is not None:
         headers = {"Retry-After": str(max(1, math.ceil(e.retry_after_s)))}
-    return JSONResponse(body, 503, headers=headers)
+    return api_error_response(503, e.kind, e.message, headers, **extra)

@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "AGPL-3.0-or-later"
 dependencies = [
+    "anyio>=4.16.0",
     "fastapi>=0.162.2",
     "httpx>=0.28.1",
     "pydantic-settings>=2.16.2",
@@ -42,9 +43,4 @@ dev = [
 
 [tool.ruff.lint.isort]
 known-first-party = ["hestia"]
-known-local-folder = ["command_service", "conftest", "fake_upstream"]
-
-[tool.pyright]
-venvPath = "."
-venv = ".venv"
-extraPaths = ["tests"]
+known-local-folder = ["command_service", "config_app", "conftest", "fake_lifecycle", "fake_upstream"]

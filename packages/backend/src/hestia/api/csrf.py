@@ -17,6 +17,7 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from hestia.api.errors import error_response
+from hestia.core.http import has_request_body
 
 
 class ManagementGuard:
@@ -36,12 +37,8 @@ class ManagementGuard:
             return
 
         headers = Headers(scope=scope)
-        content_length = headers.get("content-length", "").strip()
-        has_body = "transfer-encoding" in headers or (
-            content_length.isdecimal() and bool(content_length.strip("0"))
-        )
         media_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
-        if has_body and media_type != "application/json":
+        if has_request_body(headers) and media_type != "application/json":
             response = error_response(
                 415, "unsupported_media_type", "request body must be application/json"
             )

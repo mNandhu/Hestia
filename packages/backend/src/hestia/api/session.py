@@ -1,23 +1,23 @@
 """Exchange the API key for a dashboard session, inspect it, and log out (D26)."""
 
-import hmac
 import math
-import secrets
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field, SecretStr
 
 from hestia.api.auth import (
-    SECURE_SESSION_COOKIE,
-    SESSION_COOKIE,
+    client_ip,
     configured_api_key,
+    rate_limited,
     require_auth,
     session_cookie_name,
+    unauthorized,
 )
-from hestia.api.errors import ApiError, errors
+from hestia.api.errors import errors
+from hestia.services import auth
 from hestia.services.runtime import get_runtime
-from hestia.services.session_tokens import NONCE_SIZE, issue_session_token
+from hestia.services.session_tokens import SECURE_SESSION_COOKIE, SESSION_COOKIE
 
 router = APIRouter(prefix="/session", tags=["session"])
 
@@ -47,24 +47,19 @@ async def create_session(login: SessionLogin, request: Request) -> Response:
     management origin. On 429, wait the number of seconds in `Retry-After`."""
     key = configured_api_key(request)
     ttl_s = get_runtime(request).settings.session_ttl_s
-    client_ip = request.client.host if request.client else None
-    retry_after = request.app.state.auth_rate_limiter.consume(client_ip)
-    if retry_after is not None:
-        raise ApiError(
-            429,
-            "rate_limited",
-            "too many login attempts",
-            headers={"Retry-After": str(retry_after)},
+    try:
+        token = auth.sign_in(
+            login.key,
+            key,
+            request.app.state.auth_rate_limiter,
+            client_ip(request),
+            ttl_s=ttl_s,
+            clock=request.app.state.session_clock,
         )
-    if not hmac.compare_digest(login.key.get_secret_value().encode(), key):
-        raise ApiError(401, "invalid_key", "invalid API key")
-
-    token = issue_session_token(
-        key,
-        now=request.app.state.session_clock(),
-        ttl_s=ttl_s,
-        nonce=secrets.token_bytes(NONCE_SIZE),
-    )
+    except auth.AuthRateLimited as exc:
+        raise rate_limited(exc.retry_after, "too many login attempts") from exc
+    except auth.InvalidKey as exc:
+        raise unauthorized("invalid API key", challenge=False) from exc
     name = session_cookie_name(request)
     response = Response(status_code=204)
     response.set_cookie(

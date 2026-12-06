@@ -6,9 +6,9 @@ guard (JSON, same origin) and the revision check, and the event stream
 import asyncio
 
 import httpx
-from config_app import file_client, services_yaml
 from test_events_live import STEP, frames, nxt, serve_admin
 
+from config_app import file_client, services_yaml
 from conftest import API_KEY
 
 PLAIN = {"upstream": "http://plain.test", "health_path": None, "readiness": "tcp"}

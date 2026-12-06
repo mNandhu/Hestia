@@ -15,7 +15,8 @@ log = logging.getLogger(__name__)
 async def idle_monitor(
     instances: Callable[[], Iterable[ServiceInstance]], interval_s: float
 ) -> None:
-    """Every `interval_s`, claim a stop for each idle service with a driver.
+    """Every `interval_s`, claim a stop for each idle service with a driver,
+    or a fresh look at one whose state is `unknown` (once per idle timeout).
 
     `stop_if_idle` only claims the stop under the lifecycle lock and returns; the
     stop runs as the lifecycle's own task. So a slow or hung stop never delays
@@ -23,7 +24,7 @@ async def idle_monitor(
     """
     while True:
         await asyncio.sleep(interval_s)
-        # Called every tick: the set of instances may change (reload, phase 3).
+        # Called every tick: a config edit may change the set of instances.
         for inst in list(instances()):
             timeout = inst.service.idle_timeout_s
             if not inst.service.has_driver or timeout is None:
@@ -31,6 +32,8 @@ async def idle_monitor(
             try:
                 if await inst.lifecycle.stop_if_idle(timeout):
                     log.info("%s: idle for %.0fs, stopping", inst.service.id, timeout)
+                elif await inst.lifecycle.recheck_if_due(timeout):
+                    log.info("%s: state unknown, looking again", inst.service.id)
             except Exception:
                 # One broken service must not stop idle checks for the others.
                 log.exception("%s: idle check failed", inst.service.id)

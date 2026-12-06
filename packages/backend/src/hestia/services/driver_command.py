@@ -44,13 +44,17 @@ class CommandDriver:
     def env(self) -> dict[str, str]:
         return self._env.copy()
 
-    async def start(self) -> None:
-        await self._change("start")
+    async def start(self, deadline: float) -> None:
+        # The start command shares the start budget (D21): past `deadline` it
+        # is ended like a timed-out command, even if command_timeout_s is longer.
+        await self._change("start", deadline)
 
     async def stop(self) -> None:
-        await self._change("stop")
+        await self._change("stop", None)
 
-    async def _change(self, purpose: Literal["start", "stop"]) -> None:
+    async def _change(
+        self, purpose: Literal["start", "stop"], deadline: float | None
+    ) -> None:
         argv = self._service.start if purpose == "start" else self._service.stop
         assert argv is not None  # Required by the registry for command drivers.
         result = await self._runner.run(
@@ -59,6 +63,7 @@ class CommandDriver:
             cwd=self._cwd,
             timeout_s=self._service.command_timeout_s,
             purpose=purpose,
+            deadline=deadline,
         )
         if result.exit_code != 0:
             raise OperationError(
@@ -66,9 +71,12 @@ class CommandDriver:
                 f"{purpose} command failed",
                 exit_code=result.exit_code,
                 output_tail=result.output_tail,
+                # It ran: a start killed by a signal (negative exit code) may
+                # have launched the service before it died.
+                spawned=True,
             )
 
-    async def status(self) -> ObserveResult | None:
+    async def status(self, deadline: float | None = None) -> ObserveResult | None:
         argv = self._service.status
         if argv is None:
             return None
@@ -80,6 +88,7 @@ class CommandDriver:
                 cwd=self._cwd,
                 timeout_s=self._service.command_timeout_s,
                 purpose="status",
+                deadline=deadline,
             )
         except OperationError as exc:
             return ObserveResult(

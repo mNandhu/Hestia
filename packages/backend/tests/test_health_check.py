@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import logging
 import socket
 import time
 
@@ -14,7 +15,7 @@ from hestia.services.driver_base import (
     ObserveResult,
     ReadyResult,
 )
-from hestia.services.health_check import ServiceHealth
+from hestia.services.health_check import ProbeErrorLog, ServiceHealth, observe_http
 from hestia.services.health_probe import probe
 from hestia.services.registry import Service
 
@@ -46,10 +47,10 @@ class FakeDriver:
         self.result = result
         self.calls = 0
 
-    async def start(self) -> None: ...
+    async def start(self, deadline: float | None = None) -> None: ...
     async def stop(self) -> None: ...
 
-    async def status(self) -> ObserveResult | None:
+    async def status(self, deadline: float | None = None) -> ObserveResult | None:
         self.calls += 1
         return self.result
 
@@ -64,6 +65,11 @@ def health(service, client, driver=None, **kw) -> ServiceHealth:
     kw.setdefault("poll_interval_s", 0.02)
     kw.setdefault("probe_timeout_s", 0.5)
     return ServiceHealth(service, client, driver or NoneDriver(), **kw)
+
+
+def http_look(service, client, timeout_s=0.5, errors=None):
+    """One HTTP probe of the health path (readiness mode `http`)."""
+    return observe_http(client, service, timeout_s, errors)
 
 
 @contextlib.asynccontextmanager
@@ -107,48 +113,48 @@ async def tcp_listener(port: int = 0):
 
 async def test_http_200_is_running(client):
     async with http_server(200) as port:
-        o = await health(svc(port), client).observe()
+        o = await http_look(svc(port), client)
     assert o.state is RUNNING and o.source == "http"
     assert o.status_code == 200 and o.latency_ms is not None
 
 
 async def test_http_503_is_unknown(client):
     async with http_server(503) as port:
-        o = await health(svc(port), client).observe()
+        o = await http_look(svc(port), client)
     assert o.state is UNKNOWN and o.detail == "HTTP 503" and o.status_code == 503
 
 
 async def test_http_404_ok_when_listed(client):
     async with http_server(404) as port:
         s = svc(port, health_ok_status=[200, 404])
-        assert (await health(s, client).observe()).state is RUNNING
+        assert (await http_look(s, client)).state is RUNNING
         # …and a plain 2xx is *not* healthy once an explicit list excludes it.
     async with http_server(200) as port:
         s = svc(port, health_ok_status=[404])
-        assert (await health(s, client).observe()).state is UNKNOWN
+        assert (await http_look(s, client)).state is UNKNOWN
 
 
 async def test_http_refused_is_stopped(client):
-    o = await health(svc(free_port()), client).observe()
+    o = await http_look(svc(free_port()), client)
     assert o.state is STOPPED and o.source == "http"
     assert o.detail == "connection refused"
 
 
 async def test_http_refused_on_localhost_both_families(client):
     # `localhost` resolves to ::1 and 127.0.0.1; both refused must still be STOPPED.
-    o = await health(svc(free_port(), host="localhost"), client).observe()
+    o = await http_look(svc(free_port(), host="localhost"), client)
     assert o.state is STOPPED
 
 
 async def test_dns_failure_is_unknown(client):
-    o = await health(svc(host="nonexistent.invalid"), client).observe()
+    o = await http_look(svc(host="nonexistent.invalid"), client)
     assert o.state is UNKNOWN and o.source == "http"
 
 
 async def test_http_timeout_is_unknown(client):
     async with http_server(hang=True) as port:
         t0 = time.monotonic()
-        o = await health(svc(port), client, probe_timeout_s=0.15).observe()
+        o = await http_look(svc(port), client, 0.15)
     assert o.state is UNKNOWN and o.detail == "timeout"
     assert time.monotonic() - t0 < 1
 
@@ -187,11 +193,87 @@ async def test_tcp_default_port_from_scheme(client):
     assert (await health(s, client).observe()).state in (RUNNING, STOPPED)
 
 
-async def test_observe_never_raises_on_closed_client():
+async def test_observe_never_raises_on_closed_client(caplog):
     c = httpx.AsyncClient(trust_env=False)
     await c.aclose()
-    o = await health(svc(free_port()), c).observe()
+    o = await http_look(svc(free_port()), c)
     assert o.state is UNKNOWN and o.source == "http"
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]  # expected
+
+
+class _BuggyTransport(httpx.AsyncBaseTransport):
+    async def handle_async_request(self, request):
+        raise ValueError("a bug, not the upstream")
+
+
+async def test_unexpected_http_error_is_unknown_but_logged(caplog):
+    async with httpx.AsyncClient(transport=_BuggyTransport()) as c:
+        o = await http_look(svc(free_port()), c)
+    assert o.state is UNKNOWN and "ValueError" in o.detail
+    [rec] = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert rec.exc_info is not None and "HTTP observation failed" in rec.message
+
+
+async def test_unexpected_tcp_error_is_unknown_but_logged(client, caplog, monkeypatch):
+    async def buggy(host, port):
+        raise ValueError("a bug, not the upstream")
+
+    monkeypatch.setattr("hestia.services.health_check._connect_any", buggy)
+    o = await health(svc(free_port(), health_path=None), client).observe()
+    assert o.state is UNKNOWN and "ValueError" in o.detail
+    [rec] = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert rec.exc_info is not None and "TCP observation failed" in rec.message
+
+
+async def test_unexpected_errors_are_logged_rate_limited(caplog):
+    # The first traceback, then at most one per interval per service: a
+    # readiness poll every 0.5 s must not flood the log.
+    now = [1000.0]
+    errors = ProbeErrorLog(interval_s=600, clock=lambda: now[0])
+    async with httpx.AsyncClient(transport=_BuggyTransport()) as c:
+        s = svc(free_port())
+        for _ in range(3):
+            assert (await http_look(s, c, errors=errors)).state is UNKNOWN
+        assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1
+        now[0] += 601
+        assert (await http_look(s, c, errors=errors)).state is UNKNOWN
+    recs = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(recs) == 2 and recs[1].exc_info is not None
+    assert "2 more since" in recs[1].getMessage()
+
+
+class _Explode(logging.Filter):
+    def filter(self, record):
+        raise RuntimeError("a broken log filter")
+
+
+@pytest.mark.parametrize("health_path", ["/", None])
+async def test_a_logging_failure_never_escapes_the_probe(
+    client, monkeypatch, health_path
+):
+    async def buggy(host, port):
+        raise ValueError("a bug, not the upstream")
+
+    monkeypatch.setattr("hestia.services.health_check._connect_any", buggy)
+    logger = logging.getLogger("hestia.services.health_check")
+    logger.addFilter(_Explode())
+    try:
+        async with httpx.AsyncClient(transport=_BuggyTransport()) as c:
+            s = svc(free_port(), health_path=health_path)
+            if health_path:
+                o = await http_look(s, c)
+            else:
+                o = await health(s, client).observe()
+    finally:
+        logger.filters.clear()
+    assert o.state is UNKNOWN and "ValueError" in o.detail
+
+
+def test_rebind_bumps_the_revision(client):
+    h = health(svc(free_port()), client)
+    before = h.revision
+    h.rebind(svc(free_port(), health_path="/other"))
+    assert h.revision == before + 1
 
 
 # --- status precedence ---
@@ -205,10 +287,12 @@ async def test_status_overrides_endpoint(client):
     assert o is fake and d.calls == 1
 
 
-async def test_status_none_falls_back_to_endpoint(client):
-    async with http_server(200) as port:
+async def test_liveness_without_status_is_tcp_never_http(client):
+    # A service that is up may answer its health path with 503 (or 404):
+    # liveness is a TCP connect, not the readiness probe.
+    async with http_server(503) as port:
         o = await health(svc(port), client, FakeDriver(None)).observe()
-    assert o.state is RUNNING and o.source == "http"
+    assert o.state is RUNNING and o.source == "tcp"
 
 
 # --- wait_ready ---
@@ -262,8 +346,87 @@ async def test_wait_ready_not_ok_on_bad_status(client):
 
 async def test_wait_ready_none_mode_is_assumed(client):
     s = svc(free_port(), readiness="none")
-    r = await health(s, client).wait_ready(time.monotonic() - 1)
+    r = await health(s, client).wait_ready(time.monotonic() + 1)
     assert r == ReadyResult(ok=True, assumed=True)
+
+
+async def test_wait_ready_none_mode_past_the_deadline_is_not_ready(client):
+    # The start command ran past start_timeout_s: nothing is assumed then.
+    s = svc(free_port(), readiness="none")
+    r = await health(s, client).wait_ready(time.monotonic() - 1)
+    assert r == ReadyResult(ok=False)
+
+
+async def test_assess_none_mode_is_liveness_never_http(client):
+    # A `none` service may not answer 2xx at its (default) health path: an
+    # assessment asks `status`, else TCP, and readiness is assumed.
+    async with http_server(404) as port:
+        a = await health(svc(port, readiness="none"), client).assess()
+    assert a.ready and a.assumed
+    assert (a.observation.state, a.observation.source) == (RUNNING, "tcp")
+    driver = FakeDriver(ObserveResult(STOPPED, "status", exit_code=3))
+    a = await health(svc(free_port(), readiness="none"), client, driver).assess()
+    assert not a.ready and a.assumed
+    assert (a.observation.state, a.observation.source, driver.calls) == (
+        STOPPED,
+        "status",
+        1,
+    )
+
+
+async def test_assess_http_ready_takes_one_look(client):
+    driver = FakeDriver(ObserveResult(STOPPED, "status", exit_code=3))
+    async with http_server(200) as port:
+        a = await health(svc(port), client, driver).assess()
+    assert a.ready and not a.assumed and a.observation.source == "http"
+    assert driver.calls == 0  # readiness passed: no liveness look
+
+
+async def test_assess_http_not_ready_but_up(client):
+    # HTTP 503, no status command: liveness is a TCP connect, which succeeds.
+    async with http_server(503) as port:
+        a = await health(svc(port), client).assess()
+    assert not a.ready
+    assert (a.observation.state, a.observation.source) == (RUNNING, "tcp")
+    a = await health(svc(free_port()), client).assess()
+    assert not a.ready and a.observation.state is STOPPED
+
+
+async def test_assess_command_mode_looks_once(client):
+    s = Service.model_validate(
+        {
+            "id": "t",
+            "upstream": f"http://127.0.0.1:{free_port()}",
+            "driver": "command",
+            "start": ["x"],
+            "stop": ["x"],
+            "status": ["x"],
+            "readiness": "command",
+        }
+    )
+    d = FakeDriver(ObserveResult(UNKNOWN, "status", "exit 255", exit_code=255))
+    a = await health(s, client, d).assess()
+    assert not a.ready and a.observation.state is UNKNOWN and d.calls == 1
+
+
+async def test_assess_is_bounded_and_never_raises(client):
+    # A status command stuck (e.g. behind a full command cap): the whole
+    # assessment ends at its own deadline, undecided.
+    s = Service.model_validate(
+        {
+            "id": "t",
+            "upstream": f"http://127.0.0.1:{free_port()}",
+            "driver": "command",
+            "start": ["x"],
+            "stop": ["x"],
+            "status": ["x"],
+            "command_timeout_s": 0.1,
+        }
+    )
+    t0 = time.monotonic()
+    a = await health(s, client, _HangingStatus(), probe_timeout_s=0.1).assess()
+    assert not a.ready and a.observation.state is UNKNOWN
+    assert time.monotonic() - t0 < 0.5
 
 
 async def test_wait_ready_command_mode_uses_status(client):
@@ -333,12 +496,34 @@ async def test_confirm_stopped_waits_for_the_listener_to_go(client):
 
 
 async def test_confirm_stopped_timeout_returns_last_observation(client):
+    # Still answering (503 on its health path): liveness says running.
     async with http_server(503) as port:
         t0 = time.monotonic()
         o = await health(svc(port), client).confirm_stopped(0.2)
         elapsed = time.monotonic() - t0
-    assert o.state is UNKNOWN and o.status_code == 503
+    assert o.state is RUNNING and o.source == "tcp"
     assert 0.15 <= elapsed < 0.5
+
+
+class _HangingStatus(FakeDriver):
+    async def status(self, deadline: float | None = None) -> ObserveResult | None:
+        await asyncio.Event().wait()
+        return None
+
+
+async def test_confirm_stopped_timeout_is_labelled_by_the_status_command(client):
+    s = Service.model_validate(
+        {
+            "id": "t",
+            "upstream": f"http://127.0.0.1:{free_port()}",
+            "driver": "command",
+            "start": ["x"],
+            "stop": ["x"],
+            "status": ["x"],
+        }
+    )
+    o = await health(s, client, _HangingStatus()).confirm_stopped(0.05)
+    assert o == ObserveResult(UNKNOWN, "status", "timeout", at=o.at)
 
 
 async def test_confirm_stopped_running_service_times_out(client):

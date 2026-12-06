@@ -14,19 +14,20 @@ from contextlib import asynccontextmanager
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI
 from fastapi.routing import APIRoute
+from fastapi.staticfiles import StaticFiles
 
 from hestia import __version__
-from hestia.api import config, events, metrics, proxy, services, session
+from hestia.api import config, docs, events, metrics, proxy, services, session
 from hestia.api import errors as api_errors
-from hestia.api.auth import AuthRateLimiter, require_auth
+from hestia.api.auth import require_auth
 from hestia.api.csrf import ManagementGuard
-from hestia.api.docs import API_DESCRIPTION, API_TAGS, swagger_page
 from hestia.api.web import DashboardMount
 from hestia.core.access_log import AccessLog
 from hestia.core.config import API_PREFIX, Settings
 from hestia.core.logging_setup import setup_logging
+from hestia.services.auth import AuthRateLimiter
 from hestia.services.registry import Registry
 from hestia.services.runtime import Runtime
 
@@ -43,9 +44,10 @@ def create_admin_app(runtime: Runtime) -> FastAPI:
     app = FastAPI(
         title="Hestia management API",
         version=__version__,
-        description=API_DESCRIPTION,
-        openapi_tags=API_TAGS,
+        description=docs.API_DESCRIPTION,
+        openapi_tags=docs.API_TAGS,
         docs_url=None,
+        redoc_url=None,
         generate_unique_id_function=_operation_id,
     )
     app.state.runtime = runtime
@@ -53,10 +55,8 @@ def create_admin_app(runtime: Runtime) -> FastAPI:
     app.state.auth_rate_limiter = AuthRateLimiter()
     api_errors.install(app)
 
-    @app.get("/docs", include_in_schema=False)
-    async def swagger(request: Request):
-        root = request.scope.get("root_path", "").rstrip("/")
-        return swagger_page(f"{root}/openapi.json")
+    app.include_router(docs.router)
+    app.mount(docs.ASSETS_URL, StaticFiles(directory=docs.ASSETS_DIR))
 
     @app.get("/health", include_in_schema=False)
     async def health():

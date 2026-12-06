@@ -1,6 +1,8 @@
 import asyncio
 
 import httpx
+import pytest
+from pydantic import HttpUrl
 
 from fake_upstream import FakeUpstream, Stream, read_timeout, refuse
 
@@ -25,10 +27,29 @@ async def test_upstream_base_path_is_kept(make_client):
     async with make_client(up) as (c, _):
         await c.get("/services/sub/x/y")
         await c.get("/services/sub")
+        await c.get("/services/sub/")
     assert [str(r.url) for r in up.requests] == [
         "http://sub.test/base/x/y",
         "http://sub.test/base/",
+        "http://sub.test/base/",
     ]
+
+
+@pytest.mark.parametrize("prefix", ["/services/sub/", "/services/%73ub%2F"])
+async def test_forwards_raw_path_suffix_under_upstream_base(make_client, prefix):
+    up = FakeUpstream()
+    async with make_client(up) as (c, _):
+        r = await c.get(prefix + "%2Ffirst//a%2fb%3Fc%23d?key=a%2Fb")
+        assert r.status_code == 200
+    assert up.requests[0].url.raw_path == b"/base/%2Ffirst//a%2fb%3Fc%23d?key=a%2Fb"
+
+
+async def test_double_slash_under_an_upstream_without_base_path(make_client):
+    up = FakeUpstream()
+    async with make_client(up) as (c, _):
+        await c.get("/services/ollama//x?q=1")
+        await c.get("/services/ollama//")
+    assert [r.url.raw_path for r in up.requests] == [b"//x?q=1", b"//"]
 
 
 async def test_bodyless_get_sends_no_body_headers(make_client):
@@ -49,6 +70,11 @@ async def test_request_headers(make_client):
                 "connection": "keep-alive, x-secret-hop",
                 "x-secret-hop": "drop me",
                 "x-forwarded-for": "1.2.3.4",
+                "x-forwarded-proto": "https",
+                "x-forwarded-host": "spoof.test",
+                "x-forwarded-prefix": "/spoof",
+                "x-forwarded-port": "443",
+                "forwarded": "host=evil.test;proto=https",
             },
         )
     h = up.requests[0].headers
@@ -59,8 +85,10 @@ async def test_request_headers(make_client):
     # Connection value (naming x-secret-hop) must not be forwarded.
     assert "x-secret-hop" not in h.get("connection", "")
     assert h["x-forwarded-for"] == "1.2.3.4, 10.0.0.7"
-    assert h["x-forwarded-host"] == "hestia.test"
-    assert h["x-forwarded-prefix"] == "/services/ollama"
+    assert h.get_list("x-forwarded-proto") == ["http"]
+    assert h.get_list("x-forwarded-host") == ["hestia.test"]
+    assert h.get_list("x-forwarded-prefix") == ["/services/ollama"]
+    assert "x-forwarded-port" not in h and "forwarded" not in h
 
 
 async def test_response_keeps_repeated_headers_and_drops_hop_by_hop(make_client):
@@ -89,6 +117,24 @@ async def test_unreachable_502_and_not_left_in_flight(make_client):
         r = await c.get("/services/ollama/x")
         assert r.status_code == 502 and r.json()["kind"] == "upstream_unreachable"
         assert activity(app, "ollama").in_flight == 0
+
+
+async def test_legacy_upstream_credentials_do_not_appear_in_view_or_error(make_client):
+    up = FakeUpstream(refuse)
+    async with make_client(up) as (c, app):
+        service = app.state.runtime.instance("ollama").service
+        service.upstream = HttpUrl(
+            "http://private-user:private-password@legacy.test/base"
+        )
+        view = await c.get("/api/v1/services/ollama")
+        assert view.status_code == 200
+        assert view.json()["upstream"] == "http://legacy.test/base"
+        r = await c.get("/services/ollama/x")
+        assert r.status_code == 502
+        assert "http://legacy.test/base" in r.json()["detail"]
+        assert "private-user" not in r.text
+        assert "private-password" not in r.text
+        assert "authorization" not in up.requests[0].headers
 
 
 async def test_timeout_504(make_client):

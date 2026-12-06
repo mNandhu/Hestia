@@ -24,10 +24,14 @@ def test_empty_file_is_empty_registry(tmp_path):
     "data, match",
     [
         ({"services": {"Bad_ID": {"upstream": "http://h"}}}, "invalid service id"),
+        ({"services": {"a\n": {"upstream": "http://h"}}}, "invalid service id"),
         ({"services": {"a": {"upstream": "http://h", "typo_field": 1}}}, "service 'a'"),
         ({"services": {"a": {"upstream": "not a url"}}}, "service 'a'"),
         ({"services": {"a": {}}}, "service 'a'"),
         ({"services": ["a"]}, "must be a mapping"),
+        ({"services": False}, "must be a mapping"),
+        ({"services": {"a": ["upstream"]}}, "service 'a': must be a mapping"),
+        ({"services": {"a": None}}, "service 'a': must be a mapping"),
     ],
 )
 def test_rejects_invalid(data, match):
@@ -40,6 +44,11 @@ def test_missing_file(tmp_path):
         Registry.load(tmp_path / "nope.yml")
 
 
+@pytest.mark.parametrize("services", [{}, [], None])
+def test_accepts_empty_services(services):
+    assert Registry.from_dict({"services": services}).all() == []
+
+
 def test_non_mapping_top_level(tmp_path):
     f = tmp_path / "hestia.yml"
     f.write_text("- a\n")
@@ -49,6 +58,26 @@ def test_non_mapping_top_level(tmp_path):
 
 def _svc(body: dict, environ: dict | None = None):
     return Registry.from_dict({"services": {"a": body}}, environ or {}).get("a")
+
+
+@pytest.mark.parametrize(
+    "url, match",
+    [
+        ("http://private-user:private-password@h/base", "credentials"),
+        ("http://private-user@h", "credentials"),
+        ("http://:private-password@h", "credentials"),
+        ("http://@h", "credentials"),
+        ("http://h/base?key=value", "query"),
+        ("http://h/base?", "query"),
+        ("http://h/base#ref", "fragment"),
+        ("http://h/base#", "fragment"),
+    ],
+)
+def test_upstream_rejects_credentials_query_and_fragment(url, match):
+    with pytest.raises(RegistryError, match=rf"upstream: .*{match}") as exc:
+        _svc({"upstream": url})
+    assert "private-user" not in str(exc.value)
+    assert "private-password" not in str(exc.value)
 
 
 CMD = {"upstream": "http://h", "driver": "command", "start": ["s"], "stop": ["t"]}
@@ -91,8 +120,12 @@ def test_env_names_must_be_set():
         ({**CMD, "env": ["HESTIA_API_KEY"]}, "never passed"),
         ({**CMD, "env": ["SSH_AUTH_SOCK"]}, "ssh_agent"),
         ({**CMD, "env": ["1BAD"]}, "env item 0 is not a variable name"),
+        ({**CMD, "env": ["TOKEN\n"]}, "env item 0 is not a variable name"),
         ({**CMD, "driver": "semaphore"}, "driver"),
         ({**CMD, "health_ok_status": [99]}, "status codes"),
+        ({**CMD, "health_path": "/health\nx"}, "control characters"),
+        ({**CMD, "health_path": "/a\tb"}, "control characters"),
+        ({**CMD, "health_path": "/x\x7f"}, "control characters"),
     ],
 )
 def test_rejects_invalid_lifecycle(body, match):

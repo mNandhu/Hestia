@@ -17,16 +17,20 @@ the first chunk), so cleanup can't live only in the body generator.
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
+from itertools import islice
 from time import perf_counter
+from urllib.parse import quote, unquote_to_bytes, urlsplit, urlunsplit
 
 import anyio
 import httpx
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
 from hestia.core.config import PROXY_PREFIX
+from hestia.core.http import has_request_body
 from hestia.services.lifecycle_service import (
     AdmissionError,
     Lease,
@@ -38,7 +42,7 @@ from hestia.services.session_tokens import SESSION_COOKIE_NAMES
 
 log = logging.getLogger(__name__)
 
-# RFC 9110 §7.6.1 connection-specific headers, plus ones the proxy must recompute.
+# RFC 9110 §7.6.1 connection-specific headers.
 HOP_BY_HOP = frozenset(
     {
         b"connection",
@@ -52,6 +56,19 @@ HOP_BY_HOP = frozenset(
         b"upgrade",
     }
 )
+# Hestia sets these itself; a client's values must never reach the upstream.
+# `Forwarded` (RFC 7239) and `X-Forwarded-Port` are dropped, not rewritten.
+_REPLACED_REQUEST_HEADERS = frozenset(
+    {
+        b"host",
+        b"forwarded",
+        b"x-forwarded-proto",
+        b"x-forwarded-host",
+        b"x-forwarded-port",
+        b"x-forwarded-prefix",
+    }
+)
+_RAW_PATH_BYTE = re.compile(rb"%[0-9a-fA-F]{2}|.", re.DOTALL)
 
 
 class UpstreamError(Exception):
@@ -122,7 +139,7 @@ def _request_headers(request: Request, service: Service) -> list[tuple[bytes, by
         for k, v in strip_session_cookies(
             strip_hop_by_hop(request.headers.raw), b"cookie"
         )
-        if k.lower() != b"host"
+        if k.lower() not in _REPLACED_REQUEST_HEADERS
     ]
     client_ip = request.client.host if request.client else None
     prior = request.headers.get("x-forwarded-for")
@@ -138,18 +155,34 @@ def _request_headers(request: Request, service: Service) -> list[tuple[bytes, by
     return headers
 
 
-def _has_body(request: Request) -> bool:
-    h = request.headers
-    return "transfer-encoding" in h or h.get("content-length", "0") not in ("", "0")
+def _raw_path_suffix(request: Request, path: str) -> str:
+    if not path:
+        return ""
+    raw_path = request.scope.get("raw_path")
+    if raw_path:
+        # The router captured the decoded suffix. Locate its start in the raw
+        # path by counting bytes in the prefix, where an escape takes one byte.
+        decoded_path = request.scope["path"]
+        prefix = decoded_path[: len(decoded_path) - len(path)].encode()
+        last = next(
+            islice(_RAW_PATH_BYTE.finditer(raw_path), len(prefix) - 1, None), None
+        )
+        if last is not None and unquote_to_bytes(raw_path[: last.end()]) == prefix:
+            return raw_path[last.end() :].decode("ascii")
+    # ASGI servers may omit raw_path. Escape the decoded path in that case.
+    return quote(path, safe="/:@!$&'()*+,;=")
 
 
-def upstream_url(service: Service, path: str, query: str) -> str:
-    url = (
-        f"{service.upstream_base}/{path.lstrip('/')}"
-        if path
-        else service.upstream_base + "/"
-    )
-    return f"{url}?{query}" if query else url
+def _upstream_target(
+    service: Service, path: str, request: Request
+) -> tuple[str, bytes]:
+    base = urlsplit(service.upstream_base)
+    origin = urlunsplit((base.scheme, base.netloc, "", "", ""))
+    upstream_path = f"{base.path}/{_raw_path_suffix(request, path)}"
+    query = request.scope["query_string"].decode("ascii")
+    # Not urlunsplit: with no netloc it turns a leading "//x" into "////x".
+    target = f"{upstream_path}?{query}" if query else upstream_path
+    return origin + target, target.encode("ascii")
 
 
 class ProxyResponse(Response):
@@ -180,13 +213,19 @@ class ProxyResponse(Response):
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         started = perf_counter()
         status = 0
+        completed = False
         error_kind = None
 
         async def observe_send(message: Message) -> None:
-            nonlocal status
-            await send(message)
+            nonlocal status, completed
+            try:
+                await send(message)
+            except OSError as e:
+                raise ClientDisconnect() from e
             if message["type"] == "http.response.start":
                 status = message["status"]
+            elif message["type"] == "http.response.body":
+                completed = not message.get("more_body", False)
 
         def render_error(error: AdmissionError | UpstreamError) -> Response:
             nonlocal error_kind
@@ -195,10 +234,24 @@ class ProxyResponse(Response):
 
         try:
             await self._forward(scope, receive, observe_send, render_error)
-        finally:
-            if status == 0 and error_kind is None:
-                # Nothing was sent: the client left before an answer.
+        except ClientDisconnect:
+            error_kind = "client_closed"
+            raise
+        except httpx.TransportError:
+            error_kind = "upstream_stream_error" if status else "internal_error"
+            raise
+        except Exception:
+            error_kind = "internal_error"
+            raise
+        except BaseException:
+            # Cancelled (e.g. shutdown mid-request): the client got no clean end.
+            error_kind = error_kind or "client_closed"
+            raise
+        else:
+            if not completed:
+                # Admission or Starlette's disconnect watcher returned early.
                 error_kind = "client_closed"
+        finally:
             if self._record_request is not None:
                 try:
                     self._record_request(status, error_kind, perf_counter() - started)
@@ -259,7 +312,7 @@ async def admit(
     if (
         not lifecycle.manages_lifecycle
         or lifecycle.state is LifecycleState.READY
-        or _has_body(request)
+        or has_request_body(request.headers)
     ):
         # Fast path: granted (or refused) without waiting in the common case.
         return await lifecycle.acquire()
@@ -311,11 +364,15 @@ async def open_upstream(
     """Send the request upstream and return the response with its body unread.
     Raises UpstreamUnreachable / UpstreamTimeout."""
     t = service.timeouts
+    url, target = _upstream_target(service, path, request)
     upstream_req = client.build_request(
         request.method,
-        upstream_url(service, path, request.url.query),
+        url,
         headers=_request_headers(request, service),
-        content=request.stream() if _has_body(request) else None,
+        content=request.stream() if has_request_body(request.headers) else None,
+        # HTTPX normalizes dot segments in the URL. HTTP Core's target
+        # extension sends the original path and query on the upstream hop.
+        extensions={"target": target},
         timeout=httpx.Timeout(
             connect=t.connect_s, read=t.read_s, write=t.read_s, pool=t.connect_s
         ),

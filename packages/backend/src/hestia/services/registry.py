@@ -10,6 +10,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal, Self
+from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 from pydantic import (
@@ -18,12 +19,15 @@ from pydantic import (
     Field,
     HttpUrl,
     ValidationError,
+    ValidatorFunctionWrapHandler,
     field_validator,
     model_validator,
 )
 
 SERVICE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_UPSTREAM_USERINFO = re.compile(r"https?:[/\\]*[^/\\?#]*@", re.IGNORECASE)
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
 DriverKind = Literal["none", "command"]
 ReadinessMode = Literal["http", "tcp", "command", "none"]
@@ -112,7 +116,7 @@ def _argv(v: Argv | None) -> Argv | None:
 
 
 class Service(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     id: str
     # Base URL requests are forwarded to; the path after /services/<id> is appended.
@@ -129,13 +133,15 @@ class Service(BaseModel):
 
     # --- lifecycle (D7, D10–D13, D20–D22) ---
     driver: DriverKind = "none"
-    # argv lists, run without a shell. start must return once launched.
+    # argv lists, run without a shell. start must return once launched, and
+    # within start_timeout_s: past it, it is ended like a timed-out command.
     start: Argv | None = None
     stop: Argv | None = None
     # Optional: exit 0 = running, exit in stopped_exit_codes = stopped, else unknown.
     status: Argv | None = None
     stopped_exit_codes: list[int] = Field(default_factory=lambda: [3])
-    # Per command run; then SIGTERM the process group, 5 s grace, SIGKILL.
+    # Per command run (a start also ends at start_timeout_s); then SIGTERM
+    # the process group, 5 s grace, SIGKILL.
     command_timeout_s: float = Field(default=60.0, gt=0)
     # Names of env vars passed through to commands (values from Hestia's env).
     env: list[str] = Field(default_factory=list)
@@ -150,11 +156,29 @@ class Service(BaseModel):
     # Max requests waiting for this service to become ready → else 503 queue_full.
     max_waiting: int = Field(default=100, ge=1)
 
+    @field_validator("upstream", mode="wrap")
+    @classmethod
+    def _base_url(cls, value: object, handler: ValidatorFunctionWrapHandler) -> HttpUrl:
+        url = handler(value)
+        # HttpUrl normalizes an empty userinfo marker away.
+        if (
+            url.username is not None
+            or url.password is not None
+            or (isinstance(value, str) and _UPSTREAM_USERINFO.match(value.strip()))
+        ):
+            raise ValueError("must not include credentials (URL userinfo)")
+        if url.query is not None or url.fragment is not None:
+            raise ValueError("must not include a query or fragment")
+        return url
+
     @field_validator("health_path")
     @classmethod
-    def _leading_slash(cls, v: str | None) -> str | None:
+    def _health_path(cls, v: str | None) -> str | None:
         if v is None:
             return None
+        if _CONTROL_CHARS.search(v):
+            # httpx rejects the URL, and every readiness poll would fail.
+            raise ValueError("must not contain control characters")
         return v if v.startswith("/") else "/" + v
 
     @field_validator("start", "stop", "status")
@@ -173,7 +197,7 @@ class Service(BaseModel):
     @classmethod
     def _env_names(cls, v: list[str]) -> list[str]:
         for i, name in enumerate(v):
-            if not ENV_NAME.match(name):
+            if not ENV_NAME.fullmatch(name):
                 # Never echo the item: it may be a value (`NAME=value`, a
                 # pasted token) and this message reaches API responses.
                 raise ValueError(
@@ -240,7 +264,10 @@ class Service(BaseModel):
 
     @property
     def upstream_base(self) -> str:
-        return str(self.upstream).rstrip("/")
+        parts = urlsplit(str(self.upstream))
+        # Keep legacy definitions that bypass validation safe to route and display.
+        host = parts.netloc.rsplit("@", 1)[-1]
+        return urlunsplit((parts.scheme, host, parts.path.rstrip("/"), "", ""))
 
 
 class Registry:
@@ -257,29 +284,36 @@ class Registry:
 
     @classmethod
     def from_dict(
-        cls, data: dict | None, environ: Mapping[str, str] | None = None
+        cls, data: Mapping | None, environ: Mapping[str, str] | None = None
     ) -> "Registry":
         """`environ`: where `env:` names must exist; defaults to os.environ (D20)."""
         environ = os.environ if environ is None else environ
-        raw = (data or {}).get("services") or {}
-        if not isinstance(raw, dict):
+        if data is not None and not isinstance(data, Mapping):
+            raise RegistryError("top level must be a mapping")
+        raw = data.get("services") if data is not None else None
+        if raw is None or raw == []:
+            return cls([])
+        if not isinstance(raw, Mapping):
             raise RegistryError("`services` must be a mapping of id -> service")
         services = []
         for sid, body in raw.items():
-            if not isinstance(sid, str) or not SERVICE_ID.match(sid):
+            if not isinstance(sid, str) or not SERVICE_ID.fullmatch(sid):
                 raise RegistryError(
                     f"invalid service id {sid!r}: use lowercase letters, digits, '-'"
                 )
+            if not isinstance(body, Mapping):
+                raise RegistryError(f"service {sid!r}: must be a mapping of fields")
             try:
-                services.append(Service.model_validate({**(body or {}), "id": sid}))
+                service = Service.model_validate({**body, "id": sid})
             except ValidationError as e:
                 raise RegistryError(f"service {sid!r}: {_errors(e)}") from e
-            unset = [n for n in services[-1].env if n not in environ]
+            unset = [n for n in service.env if n not in environ]
             if unset:
                 raise RegistryError(
                     f"service {sid!r}: env names not set in Hestia's environment: "
                     + ", ".join(unset)
                 )
+            services.append(service)
         return cls(services)
 
     @classmethod

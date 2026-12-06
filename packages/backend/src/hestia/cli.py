@@ -17,16 +17,17 @@ def _check(settings: Settings, registry: Registry) -> int:
     ok = []
     failed = False
     for service in registry.all():
-        missing = (
+        problems = (
             CommandDriver(service, runner, cwd=cwd).missing_executables()
             if service.has_driver
             else []
         )
-        if missing:
+        if problems:
             failed = True
-            for purpose, error in missing:
+            for purpose, error in problems:
+                hint = f" — hint: {error.hint}" if error.hint else ""
                 print(
-                    f"service {service.id!r}: {purpose}: {error} — hint: {error.hint}",
+                    f"service {service.id!r}: {purpose}: {error}{hint}",
                     file=sys.stderr,
                 )
         else:
@@ -112,12 +113,13 @@ def main(argv: list[str] | None = None) -> int:
     app = create_app(settings, registry)
     if warning := settings.api_key_warning():
         print(f"hestia: warning: {warning}", file=sys.stderr)
+    port = getattr(args, "port", None)
     asyncio.run(
         serve_listeners(
             app,
             proxy=(
                 getattr(args, "host", None) or settings.host,
-                getattr(args, "port", None) or settings.port,
+                settings.port if port is None else port,
             ),
             admin=(settings.admin_bind_host, settings.admin_port),
         )
@@ -129,13 +131,46 @@ async def serve_listeners(
     app, *, proxy: tuple[str, int], admin: tuple[str, int]
 ) -> None:
     """Both listeners in one event loop (D3). The proxy app owns the lifespan,
-    so it starts first and stops last; SIGINT/SIGTERM stop both (a second
-    SIGINT forces). Either server exiting (e.g. its port is taken) stops both."""
+    so it starts first and stops last. The first SIGINT/SIGTERM closes both
+    listening sockets (no new connections), stops the management server and
+    lets its requests (a config write in progress) finish against a live
+    runtime for up to its graceful timeout; proxied requests already running
+    continue meanwhile. Then the proxy stops, waiting for those requests.
+
+    The second signal forces it, once (later signals do nothing more): config
+    writes are refused, every client connection on both listeners is aborted
+    (nothing waits on a client that stopped reading) and every request is
+    cancelled through its own AnyIO cancel scope. Unlike `Task.cancel()`, a
+    scope cancellation never reaches into a shielded scope, so an upstream
+    close in progress finishes before its lease is released. uvicorn still
+    waits for the request tasks to end before the lifespan shutdown closes
+    the runtime (no `force_exit`, which would skip it). Either server exiting
+    (e.g. its port is taken) stops both."""
     import asyncio
     import contextlib
     import signal
 
+    import anyio
     import uvicorn
+
+    signals = 0
+    requests: set[anyio.CancelScope] = set()
+
+    def cancellable(asgi):
+        async def app_(scope, receive, send) -> None:
+            if scope["type"] == "lifespan":
+                await asgi(scope, receive, send)
+                return
+            with anyio.CancelScope() as request:
+                if signals >= 2:  # its task first ran after the force
+                    request.cancel()
+                requests.add(request)
+                try:
+                    await asgi(scope, receive, send)
+                finally:
+                    requests.discard(request)
+
+        return app_
 
     class _Server(uvicorn.Server):
         @contextlib.contextmanager
@@ -146,7 +181,7 @@ async def serve_listeners(
         host, port = bind
         return _Server(
             uvicorn.Config(
-                asgi,
+                cancellable(asgi),
                 host=host,
                 port=port,
                 lifespan=lifespan,
@@ -161,15 +196,45 @@ async def serve_listeners(
     admin_srv = server(app.state.admin, admin, "off", timeout_graceful_shutdown=10)
     events = app.state.runtime.events
 
+    def stop_listening() -> None:
+        for s in (admin_srv, proxy_srv):
+            for listener in getattr(s, "servers", ()):
+                listener.close()
+            for connection in list(s.server_state.connections):
+                connection.shutdown()
+
+    def force() -> None:
+        app.state.runtime.closing = True
+        # The proxy keeps running until the admin server is done (below), so
+        # the lifespan shutdown never starts under a management request.
+        admin_srv.should_exit = True
+        # Aborted first, so the cancelled requests see a disconnected client
+        # (uvicorn logs nothing for them) and no close waits on its buffer.
+        for s in (admin_srv, proxy_srv):
+            for connection in list(s.server_state.connections):
+                connection.transport.abort()
+        for request in list(requests):
+            request.cancel()
+
     def on_signal() -> None:
+        nonlocal signals
+        signals += 1
         # SSE streams never end on their own: end them so the admin server's
         # graceful shutdown doesn't wait on them.
         events.close()
-        for s in (admin_srv, proxy_srv):
-            if s.should_exit:
-                s.force_exit = True
-            s.should_exit = True
+        if signals == 2:
+            force()
+        elif signals > 2:
+            pass  # already forced: cancelling again could break a shield
+        elif admin_task is None:  # still starting: nothing to drain
+            admin_srv.should_exit = proxy_srv.should_exit = True
+        else:
+            # The proxy stops once the admin server is done (below), but
+            # takes no new connections from now on.
+            admin_srv.should_exit = True
+            stop_listening()
 
+    admin_task: asyncio.Task | None = None
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, on_signal)
@@ -177,7 +242,9 @@ async def serve_listeners(
     proxy_task = asyncio.create_task(proxy_srv.serve())
     while not proxy_srv.started and not proxy_task.done():
         await asyncio.sleep(0.05)
-    if proxy_task.done():
+    if proxy_task.done() or proxy_srv.should_exit:
+        # Failed to start, or stopped by a signal during startup: its
+        # listener is already closed.
         await proxy_task
         return
     bound_socket = proxy_srv.servers[0].sockets[0]

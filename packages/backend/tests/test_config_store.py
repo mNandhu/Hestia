@@ -1,24 +1,29 @@
 """config_store: revision checks, tiers, faithful round-trip rendering, the
 atomic write. The integration through the API is test_config_api_integration."""
 
+import asyncio
+import copy
 import os
 import stat
+import threading
 
 import pytest
 import yaml
 
+from hestia.services import config_store
 from hestia.services.config_store import (
     ConfigEditError,
     ConfigFile,
     check_revision,
     check_tiers,
     diff_services,
+    disk_view,
     read_config,
     render,
+    stage_write,
     validate,
-    write_atomic,
 )
-from hestia.services.registry import config_revision
+from hestia.services.registry import Registry, RegistryError, config_revision
 
 TEXT = """\
 # Top comment: kept.
@@ -145,6 +150,299 @@ def test_empty_or_missing_file_renders():
     assert yaml.safe_load(out) == {"services": {"a": {"upstream": "http://a:1"}}}
 
 
+# --- anchors, aliases, merge keys (BUG-8) ----------------------------------------
+
+SHARED_NESTED = """\
+# shared
+x-timeouts: &t
+  connect_s: 3
+services:
+  a:
+    upstream: http://a:1
+    timeouts: *t
+  b:
+    upstream: http://b:1
+    timeouts: *t
+"""
+
+ALIASED_SERVICE = """\
+services:
+  a: &a
+    upstream: http://a:1   # a's upstream
+  b: *a
+"""
+
+MERGED = """\
+x-base: &base
+  upstream: http://shared:1
+  health_path: null
+  timeouts:
+    connect_s: 3
+services:
+  a:
+    <<: *base
+  b:
+    # b's comment
+    <<: *base
+"""
+
+
+def render_edit(text: str, sid: str, **fields) -> tuple[dict, dict, str]:
+    """Edit `sid` (a field set to None is removed); (before, wanted, written)."""
+    f = loaded(text)
+    # Each service its own copy (PyYAML shares aliased nodes), as from JSON.
+    before = {k: copy.deepcopy(v) for k, v in f.services.items()}
+    new = {k: copy.deepcopy(v) for k, v in f.services.items()}
+    for k, v in fields.items():
+        if v is None:
+            new[sid].pop(k)
+        else:
+            new[sid][k] = v
+    out = render(f, new).decode()
+    assert yaml.safe_load(out)["services"] == new
+    return before, new, out
+
+
+def test_edit_of_a_shared_nested_anchor_leaves_the_other_service():
+    before, _, out = render_edit(SHARED_NESTED, "a", timeouts={"connect_s": 9})
+    after = yaml.safe_load(out)
+    assert after["services"]["b"] == before["b"]
+    assert after["x-timeouts"] == {"connect_s": 3}
+    assert out.startswith("# shared\nx-timeouts: &t\n  connect_s: 3\n")
+    assert out.endswith("  b:\n    upstream: http://b:1\n    timeouts: *t\n")
+
+
+@pytest.mark.parametrize("sid", ["a", "b"])
+def test_edit_of_an_aliased_service_leaves_the_other(sid):
+    before, _, out = render_edit(ALIASED_SERVICE, sid, upstream="http://new:2")
+    other = "b" if sid == "a" else "a"
+    assert yaml.safe_load(out)["services"][other] == before[other]
+
+
+def test_removing_the_service_that_holds_the_anchor():
+    f = loaded(ALIASED_SERVICE)
+    new = {"b": copy.deepcopy(f.services["b"])}
+    out = render(f, new)
+    assert yaml.safe_load(out)["services"] == {"b": {"upstream": "http://a:1"}}
+
+
+def test_override_next_to_a_merge_key_stays_in_place():
+    _, _, out = render_edit(MERGED, "a", upstream="http://new:2")
+    assert out == MERGED.replace(
+        "  a:\n    <<: *base\n",
+        "  a:\n    <<: *base\n    upstream: http://new:2\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "fields, override",
+    [
+        # A merged nested mapping: merges are shallow, so the whole of it.
+        ({"timeouts": {"connect_s": 9}}, "    timeouts:\n      connect_s: 9\n"),
+        ({"health_path": "/up"}, "    health_path: /up\n"),
+    ],
+)
+def test_a_changed_inherited_field_is_a_local_override(fields, override):
+    _, _, out = render_edit(MERGED, "a", **fields)
+    # The merge stays; only the override is new.
+    assert out == MERGED.replace(
+        "  a:\n    <<: *base\n", "  a:\n    <<: *base\n" + override
+    )
+
+
+def test_removing_an_inherited_field_spells_out_the_merge():
+    text = MERGED.replace(
+        "  a:\n    <<: *base\n", "  a:  # a\n    <<: *base\n    max_waiting: 4  # own\n"
+    )
+    before, _, out = render_edit(text, "a", health_path=None)
+    after = yaml.safe_load(out)
+    assert after["services"]["b"] == before["b"]
+    assert after["x-base"] == yaml.safe_load(MERGED)["x-base"]
+    a = out[out.index("  a:") : out.index("  b:")]
+    # A merge can't drop a key: `a` gets its own copy, and keeps its comments.
+    assert "<<" not in a and "  a:  # a\n" in a and "max_waiting: 4  # own\n" in a
+    assert out.endswith("  b:\n    # b's comment\n    <<: *base\n")
+
+
+# --- audit 2026-12-06, second pass: merge edges, aliased parents -----------------
+
+MERGE_SOURCE = """\
+services:
+  a: &base
+    upstream: http://a:1   # a's upstream
+  b:   # b
+    <<: *base
+    health_path: null   # b has no health path
+"""
+
+
+def test_editing_a_service_other_services_merge():
+    # `a` is the merge source of `b`: editing it in place would change `b`.
+    before, _, out = render_edit(MERGE_SOURCE, "a", upstream="http://new:2")
+    assert yaml.safe_load(out)["services"]["b"] == before["b"]
+
+
+def test_editing_a_service_that_merges_keeps_the_merge_and_comments():
+    _, _, out = render_edit(MERGE_SOURCE, "b", upstream="http://new:2")
+    assert out == MERGE_SOURCE + "    upstream: http://new:2\n"
+
+
+ALIASED_SERVICES = """\
+x-services: &svc
+  a:
+    upstream: http://a:1   # a
+  b:
+    upstream: http://b:1
+services: *svc
+"""
+
+
+def test_editing_under_an_aliased_services_map():
+    before, _, out = render_edit(ALIASED_SERVICES, "a", upstream="http://new:2")
+    after = yaml.safe_load(out)
+    assert after["x-services"] == yaml.safe_load(ALIASED_SERVICES)["x-services"]
+    assert after["services"]["b"] == before["b"]
+    # The rest is still inherited from the anchor.
+    assert out.startswith(ALIASED_SERVICES.removesuffix("services: *svc\n"))
+    assert out.endswith("services:\n  <<: *svc\n  a:\n    upstream: http://new:2\n")
+
+
+def test_removing_a_service_under_an_aliased_services_map():
+    f = loaded(ALIASED_SERVICES)
+    new = {"a": copy.deepcopy(f.services["a"])}
+    after = yaml.safe_load(render(f, new))
+    assert after["services"] == new
+    assert after["x-services"] == yaml.safe_load(ALIASED_SERVICES)["x-services"]
+
+
+def test_inherited_override_keeps_the_merge_and_inline_comments():
+    text = MERGED.replace(
+        "  a:\n    <<: *base\n",
+        "  a:   # service a\n    <<: *base\n    max_waiting: 4   # own\n",
+    )
+    _, _, out = render_edit(text, "a", timeouts={"connect_s": 9})
+    assert out == text.replace(
+        "    max_waiting: 4   # own\n",
+        "    max_waiting: 4   # own\n    timeouts:\n      connect_s: 9\n",
+    )
+
+
+def test_an_aliased_nested_mapping_is_edited_through_its_anchor():
+    _, _, out = render_edit(SHARED_NESTED, "a", timeouts={"connect_s": 9})
+    assert (
+        "  a:\n    upstream: http://a:1\n    timeouts:\n      <<: *t\n      connect_s: 9\n"
+        in out
+    )
+
+
+# What `hestia check` (Registry) and the editor (read_config) must agree on.
+SHAPES = [
+    "services: false\n",
+    "services: 0\n",
+    "services: ''\n",
+    "services: x\n",
+    "services: [1]\n",
+    "services: []\n",
+    "services:\n",
+    "services: {}\n",
+    "other: 1\n",
+    "services: {a: null}\n",
+    "services: {a: [1]}\n",
+    "services: {1: {upstream: 'http://a:1'}}\n",
+    "services: {a: {upstream: 'http://a:1'}}\n",
+]
+
+
+@pytest.mark.parametrize("text", SHAPES)
+def test_the_editor_reads_services_as_hestia_check_does(tmp_path, text):
+    p = tmp_path / "hestia.yml"
+    p.write_text(text)
+    try:
+        expected = {s.id for s in Registry.load(p, {}).all()}
+    except RegistryError:
+        expected = None
+    try:
+        got = set(read_config(p).services)
+    except ConfigEditError as e:
+        assert e.kind == "invalid_config"
+        got = None
+    assert got == expected
+
+
+@pytest.mark.parametrize(
+    "upstream, shown",
+    [
+        ("http://user:secret@a.test:1", "http://***@a.test:1"),
+        ("https://token@a.test/x", "https://***@a.test/x"),
+        ("http://u:p@q@a.test", "http://***@a.test"),
+        ("HTTP:\\\\u:p@a.test", "HTTP:\\\\***@a.test"),
+        ("user:secret@a.test:1", "***@a.test:1"),
+        ("http://a.test:1/p@th", "http://a.test:1/p@th"),
+        ("http://a.test:1", "http://a.test:1"),
+    ],
+)
+def test_the_disk_view_masks_upstream_credentials(upstream, shown):
+    [view] = disk_view({"a": {"upstream": upstream}}).values()
+    assert view == {"upstream": shown}
+    if shown != upstream:
+        # Sent back as is, it's still refused: no upstream is changed quietly.
+        with pytest.raises(ConfigEditError):
+            validate({"a": view}, {})
+
+
+@pytest.mark.parametrize(
+    "upstream",
+    [
+        ["http://admin:hunter2@a.test"],
+        {"url": "http://admin:hunter2@a.test"},
+        [{"x": "admin:hunter2@a.test"}],
+    ],
+)
+def test_the_disk_view_redacts_a_malformed_upstream(upstream):
+    [view] = disk_view({"a": {"upstream": upstream}}).values()
+    assert "hunter2" not in repr(view)
+    with pytest.raises(ConfigEditError):
+        validate({"a": view}, {})
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("other: null\nservices: {}\n", "services: {}\n"),
+        ("services: {}\n", "other: null\nservices: {}\n"),
+    ],
+)
+def test_the_reread_gate_tells_a_missing_key_from_a_null_one(before, after):
+    current = ConfigFile(before.encode(), config_revision(before.encode()), {})
+    assert not config_store._faithful(current, {}, after.encode())
+    assert config_store._faithful(current, {}, before.encode())
+
+
+def test_a_cancelled_off_loop_call_cleans_up_after_the_loop_is_gone():
+    release, discarded = threading.Event(), threading.Event()
+    made = []
+
+    def fn():
+        assert release.wait(5), "never released"
+        made.append(object())
+        return made[0]
+
+    def discard(result):
+        assert result is made[0]
+        discarded.set()
+
+    loop = asyncio.new_event_loop()
+    try:
+        task = loop.create_task(config_store._off_loop(fn, discard))
+        loop.call_later(0.05, task.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            loop.run_until_complete(task)
+    finally:
+        loop.close()
+    release.set()  # the worker finishes only now, with no loop to call back
+    assert discarded.wait(5)
+
+
 def test_invalid_file_is_reported(tmp_path):
     p = tmp_path / "hestia.yml"
     for text in ("services: [", "- a\n- b\n", "services: [1, 2]\n"):
@@ -269,16 +567,42 @@ def test_write_keeps_mode_and_leaves_no_temp_files(tmp_path):
     p = tmp_path / "hestia.yml"
     p.write_text("old")
     os.chmod(p, 0o640)
-    write_atomic(p, b"new")
+    staged = stage_write(p, b"new")
+    assert p.read_bytes() == b"old"  # staged, not yet renamed
+    staged.commit()
     assert p.read_bytes() == b"new"
     assert stat.S_IMODE(p.stat().st_mode) == 0o640
     assert sorted(x.name for x in tmp_path.iterdir()) == ["hestia.yml"]
 
 
-def test_write_goes_through_a_symlink(tmp_path):
+def test_the_temp_file_has_its_mode_before_it_is_synced(tmp_path, monkeypatch):
+    p = tmp_path / "hestia.yml"
+    p.write_text("old")
+    os.chmod(p, 0o640)
+    modes, real = [], os.fsync
+
+    def fsync(fd):
+        modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    stage_write(p, b"new").discard()
+    assert modes == [0o640]
+
+
+def test_the_write_goes_to_the_resolved_target(tmp_path):
     real = tmp_path / "real.yml"
     real.write_text("old")
     link = tmp_path / "hestia.yml"
     link.symlink_to(real)
-    write_atomic(link, b"new")
+    # The caller resolves once (when it reads); staging never resolves again.
+    stage_write(link.resolve(), b"new").commit()
     assert link.is_symlink() and real.read_bytes() == b"new"
+
+
+def test_discarded_write_leaves_nothing(tmp_path):
+    p = tmp_path / "hestia.yml"
+    p.write_text("old")
+    stage_write(p, b"new").discard()
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["hestia.yml"]
+    assert p.read_text() == "old"

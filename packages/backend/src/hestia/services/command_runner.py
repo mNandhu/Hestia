@@ -7,7 +7,7 @@ import signal
 import stat
 import time
 from collections.abc import Callable, Sequence
-from contextlib import nullcontext, suppress
+from contextlib import AsyncExitStack, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Literal
@@ -40,7 +40,10 @@ def _missing(executable: str) -> OperationError:
         Path(executable).name, "install the executable or check its path"
     )
     return OperationError(
-        "executable_not_found", f"executable {executable!r} not found", hint=hint
+        "executable_not_found",
+        f"executable {executable!r} not found",
+        hint=hint,
+        spawned=False,
     )
 
 
@@ -51,7 +54,9 @@ def _resolve_executable(executable: str, env: dict[str, str], cwd: Path) -> str:
             path = os.path.join(cwd, executable)
             if stat.S_ISREG(os.stat(path).st_mode) and os.access(path, os.X_OK):
                 return path
-            raise OperationError("exec_failed", f"cannot execute {executable!r}")
+            raise OperationError(
+                "exec_failed", f"cannot execute {executable!r}", spawned=False
+            )
 
         # Relative PATH entries (including empty components) are relative to
         # the child's working directory.
@@ -66,19 +71,20 @@ def _resolve_executable(executable: str, env: dict[str, str], cwd: Path) -> str:
     except (FileNotFoundError, NotADirectoryError):
         pass
     except (OSError, ValueError) as exc:
-        raise OperationError("exec_failed", f"cannot execute {executable!r}") from exc
+        raise OperationError(
+            "exec_failed", f"cannot execute {executable!r}", spawned=False
+        ) from exc
     raise _missing(executable)
 
 
 def find_missing_executable(
     argv: Sequence[str], env: dict[str, str], cwd: Path
 ) -> OperationError | None:
-    """Report an executable that could not be found without running a probe."""
+    """Report a missing or unusable executable without running a probe."""
     try:
         _resolve_executable(argv[0], env, cwd)
     except OperationError as exc:
-        if exc.kind == "executable_not_found":
-            return exc
+        return exc
     return None
 
 
@@ -110,8 +116,14 @@ class _OutputTail(asyncio.Protocol):
         return self._data.decode(errors="replace")
 
 
+# A timed-out command gets SIGTERM, then this grace before SIGKILL (D20).
+KILL_GRACE_S = 5.0
+
+
 class CommandRunner:
-    def __init__(self, max_concurrent: int, *, kill_grace_s: float = 5.0) -> None:
+    def __init__(
+        self, max_concurrent: int, *, kill_grace_s: float = KILL_GRACE_S
+    ) -> None:
         if max_concurrent < 2:
             raise ValueError("max_concurrent must leave one slot for stops")
         self._all_slots = asyncio.Semaphore(max_concurrent)
@@ -135,15 +147,42 @@ class CommandRunner:
         cwd: Path,
         timeout_s: float,
         purpose: CommandPurpose,
+        deadline: float | None = None,
     ) -> CommandResult:
-        non_stop_slot = nullcontext() if purpose == "stop" else self._non_stop_slots
-        async with non_stop_slot, self._all_slots:
-            return await self._run(argv, env, cwd, timeout_s)
+        """Run `argv` once a command slot is free, for at most `timeout_s`
+        from getting the slot.
+
+        `deadline` (a `time.monotonic()` time) bounds the whole call: the wait
+        for a slot, setup, spawn and the run itself. Past it the command is
+        ended like any timed-out one (SIGTERM, grace, SIGKILL), so the call
+        returns by the deadline plus the kill grace. A start passes its start
+        deadline (D21), a status look its look's deadline.
+
+        A `command_timeout` with `spawned=False` means the command never ran
+        (no slot or no time left before it could be launched)."""
+        async with AsyncExitStack() as slots:
+            try:
+                async with _until(deadline):
+                    if purpose != "stop":
+                        await slots.enter_async_context(self._non_stop_slots)
+                    await slots.enter_async_context(self._all_slots)
+            except TimeoutError:
+                raise OperationError(
+                    "command_timeout",
+                    "no command slot free before the deadline",
+                    spawned=False,
+                ) from None
+            # One absolute end for setup, spawn and the run.
+            end = time.monotonic() + timeout_s
+            if deadline is not None:
+                end = min(end, deadline)
+            return await self._run(argv, env, cwd, end)
 
     async def _run(
-        self, argv: Sequence[str], env: dict[str, str], cwd: Path, timeout_s: float
+        self, argv: Sequence[str], env: dict[str, str], cwd: Path, end: float
     ) -> CommandResult:
         started = time.monotonic()
+        _check_time_left(end)
         executable = _resolve_executable(argv[0], env, cwd)
         # asyncio's subprocess wait can wait for its output pipes to close.
         # Own the pipe separately so descendants cannot delay command exit.
@@ -159,12 +198,15 @@ class CommandRunner:
                         lambda: output, read_pipe
                     )
                     exit_code, tail = await self._execute(
-                        argv, executable, env, cwd, timeout_s, write_pipe, output
+                        argv, executable, env, cwd, end, write_pipe, output
                     )
             finally:
                 self._release_pipe(read_pipe, transport, output)
         except (OSError, ValueError) as exc:
-            raise OperationError("exec_failed", f"cannot execute {argv[0]!r}") from exc
+            # Setup or spawn failed: nothing ran.
+            raise OperationError(
+                "exec_failed", f"cannot execute {argv[0]!r}", spawned=False
+            ) from exc
         return CommandResult(exit_code, tail, (time.monotonic() - started) * 1000)
 
     def _release_pipe(
@@ -191,24 +233,30 @@ class CommandRunner:
         executable: str,
         env: dict[str, str],
         cwd: Path,
-        timeout_s: float,
+        end: float,
         write_pipe: BinaryIO,
         output: _OutputTail,
     ) -> tuple[int, str]:
-        spawn = asyncio.create_task(_spawn(argv, executable, env, cwd, write_pipe))
+        _check_time_left(end)  # setup may have used it up: never launch then
+        # `_spawn` checks `end` again when it runs: the loop may stall before
+        # the task gets to create the process.
+        spawn = asyncio.create_task(_spawn(argv, executable, env, cwd, end, write_pipe))
         cleanup = None
         try:
-            process = await asyncio.shield(spawn)
             try:
-                async with asyncio.timeout(timeout_s):
+                async with _until(end):
+                    # Spawn is shielded: past `end` it still completes, and the
+                    # cleanup below ends whatever it launched.
+                    process = await asyncio.shield(spawn)
                     exit_code = await process.wait()
             except TimeoutError:
-                cleanup = asyncio.create_task(self._terminate_group(process))
+                cleanup = asyncio.create_task(self._terminate_after_spawn(spawn))
                 await asyncio.shield(cleanup)
                 raise OperationError(
                     "command_timeout",
                     "command timed out",
                     output_tail=await output.finish(),
+                    spawned=_spawned(spawn),
                 ) from None
             return exit_code, await output.finish()
         except asyncio.CancelledError:
@@ -230,8 +278,8 @@ class CommandRunner:
     ) -> None:
         try:
             process = await spawn
-        except (OSError, ValueError):
-            return
+        except (OSError, ValueError, OperationError):
+            return  # nothing was launched
         await self._terminate_group(process)
 
     async def _terminate_group(self, process: asyncio.subprocess.Process) -> None:
@@ -249,6 +297,26 @@ class CommandRunner:
         await process.wait()
 
 
+def _until(deadline: float | None):
+    """`asyncio.timeout_at` for a `time.monotonic()` deadline (None: no bound)."""
+    if deadline is None:
+        return nullcontext()
+    loop = asyncio.get_running_loop()
+    return asyncio.timeout_at(loop.time() + (deadline - time.monotonic()))
+
+
+def _check_time_left(end: float) -> None:
+    if time.monotonic() >= end:
+        raise OperationError(
+            "command_timeout", "no time left before the deadline", spawned=False
+        )
+
+
+def _spawned(spawn: asyncio.Task[asyncio.subprocess.Process]) -> bool:
+    """False only if the spawn certainly failed (nothing was launched)."""
+    return not (spawn.done() and (spawn.cancelled() or spawn.exception() is not None))
+
+
 def _exited(spawn: asyncio.Task[asyncio.subprocess.Process]) -> bool:
     if not spawn.done() or spawn.cancelled() or spawn.exception() is not None:
         return False
@@ -260,9 +328,13 @@ async def _spawn(
     executable: str,
     env: dict[str, str],
     cwd: Path,
+    end: float,
     write_pipe: BinaryIO,
 ) -> asyncio.subprocess.Process:
     with write_pipe:
+        # No await between this check and the fork inside
+        # `create_subprocess_exec`: past `end`, nothing is launched.
+        _check_time_left(end)
         return await asyncio.create_subprocess_exec(
             *argv,
             executable=executable,
