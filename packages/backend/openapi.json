@@ -1,6 +1,96 @@
 {
   "components": {
     "schemas": {
+      "ActionFinishedEvent": {
+        "description": "`event: action.finished` \u2014 a control action ended (after a 202, its\nend). The service's state follows in a `service.updated`.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ActionRecordView"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "v": {
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "seq",
+          "action"
+        ],
+        "title": "ActionFinishedEvent",
+        "type": "object"
+      },
+      "ActionRecordView": {
+        "description": "How a control action ended (SSE `action.finished`). Not an operation\nrecord: an action may run no start or stop, or both (restart).",
+        "properties": {
+          "action": {
+            "enum": [
+              "start",
+              "stop",
+              "restart"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "action_id": {
+            "description": "The `action_id` from the control response.",
+            "title": "Action Id",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationErrorView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The start or stop that failed, if one did."
+          },
+          "ok": {
+            "description": "True if the action finished successfully.",
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "refused": {
+            "anyOf": [
+              {
+                "enum": [
+                  "no_driver",
+                  "state_unknown",
+                  "closed",
+                  "reconfigured"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set if the lifecycle refused the action (e.g. `state_unknown`).",
+            "title": "Refused"
+          },
+          "service_id": {
+            "title": "Service Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_id",
+          "service_id",
+          "action",
+          "ok",
+          "error",
+          "refused"
+        ],
+        "title": "ActionRecordView",
+        "type": "object"
+      },
       "ConfigChangeView": {
         "description": "A config rewrite through the API (history, SSE `config.changed`).",
         "properties": {
@@ -394,10 +484,7 @@
               "command_failed",
               "command_timeout",
               "start_timeout",
-              "stop_unconfirmed",
-              "state_unknown",
-              "reconfigured",
-              "no_driver"
+              "stop_unconfirmed"
             ],
             "title": "Kind",
             "type": "string"
@@ -524,6 +611,11 @@
             "title": "Action",
             "type": "string"
           },
+          "action_id": {
+            "description": "Names this action in its SSE `action.finished`, which reports how a 202 action ended.",
+            "title": "Action Id",
+            "type": "string"
+          },
           "duration_s": {
             "description": "How many seconds this call waited.",
             "title": "Duration S",
@@ -561,6 +653,7 @@
         "required": [
           "service_id",
           "action",
+          "action_id",
           "ok",
           "pending",
           "error",
@@ -1746,6 +1839,9 @@
                       "$ref": "#/components/schemas/OperationFinishedEvent"
                     },
                     {
+                      "$ref": "#/components/schemas/ActionFinishedEvent"
+                    },
+                    {
                       "$ref": "#/components/schemas/ConfigChangedEvent"
                     },
                     {
@@ -1799,6 +1895,7 @@
           "events"
         ],
         "x-sse-events": {
+          "action.finished": "ActionFinishedEvent",
           "config.changed": "ConfigChangedEvent",
           "operation.finished": "OperationFinishedEvent",
           "reset": "ResetEvent",
@@ -2780,7 +2877,7 @@
       "name": "session"
     },
     {
-      "description": "Requires authentication.\n\nFor start, stop, and restart, **200** means the action finished.\nCheck `ok` and `error` for the outcome. With **202**, the action is still\nrunning. Follow `operation.finished` or check operation history.\n",
+      "description": "Requires authentication.\n\nFor start, stop, and restart, **200** means the action finished.\nCheck `ok` and `error` for the outcome. With **202**, the action is still\nrunning. Its end arrives on `GET /api/v1/events` as `action.finished` with\nthe response's `action_id` (subscribe before you send the action).\n",
       "name": "services"
     },
     {

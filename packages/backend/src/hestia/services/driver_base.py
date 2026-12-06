@@ -48,10 +48,6 @@ OperationErrorKind = Literal[
     # lifecycle
     "start_timeout",  # readiness didn't pass within start_timeout_s
     "stop_unconfirmed",  # stop exited 0 but `stopped` wasn't observed (D11)
-    # a control action that ended without an operation (its LifecycleError kind)
-    "state_unknown",
-    "reconfigured",
-    "no_driver",
 ]
 
 

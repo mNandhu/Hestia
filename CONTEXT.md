@@ -149,8 +149,21 @@ Owner: `services/runtime.py`.
 
 **Relinquish** — retire a removed or replaced instance and leave its upstream
 as it is. Existing leases finish on the old instance, which cannot initiate a
-new wake. Owner: `services/lifecycle_service.py`, called by
+new wake and no longer speaks for its id: its report channel is cut. Owner:
+`ServiceInstance.relinquish` (`services/service_instance.py`), called by
 `InstanceSet.reconfigure`.
+
+**Report channel** — an instance's one path into history, metrics and the event
+bus: its lifecycle's state changes, its finished operations and its proxied
+requests. The instance set opens it when it builds the instance and cuts it at
+relinquish, so only the id's current instance reports. Owner: `ReportChannel`
+(`services/service_instance.py`), wired by `InstanceSet`.
+
+**Operation record** — one per start or stop the lifecycle ran (ok, error or
+cancelled), the only source of history, wake and stop metrics, and
+`operation.finished`. A control action that runs no operation adds none: its
+outcome is the response, or after a 202 the SSE `action.finished` with the
+response's `action_id` (D23). Owner: `services/lifecycle_service.py`.
 
 **Edit tier** — the permission needed to change a service field through the
 API. `HESTIA_CONFIG_EDITS` selects the highest allowed tier (`tuning`, `routing`,

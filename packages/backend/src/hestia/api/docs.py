@@ -35,7 +35,8 @@ credential is a **401**, so a 200 always means signed in.
 
 For start, stop, and restart, **200** means the action finished.
 Check `ok` and `error` for the outcome. With **202**, the action is still
-running. Follow `operation.finished` or check operation history.
+running. Its end arrives on `GET /api/v1/events` as `action.finished` with
+the response's `action_id` (subscribe before you send the action).
 """,
     },
     {

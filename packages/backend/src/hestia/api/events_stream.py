@@ -24,12 +24,14 @@ from starlette.responses import StreamingResponse
 from starlette.types import Send
 
 from hestia.api.views import (
+    ActionFinishedEvent,
     ConfigChangedEvent,
     OperationFinishedEvent,
     ResetEvent,
     ServiceRemovedEvent,
     ServiceUpdatedEvent,
     SnapshotEvent,
+    action_record_view,
     config_change_view,
     operation_record_view,
     service_view,
@@ -127,6 +129,10 @@ def delta_frame(rt: Runtime, event: Event) -> bytes | None:
         case "operation.finished":
             payload = OperationFinishedEvent(
                 v=v, seq=seq, operation=operation_record_view(event.data)
+            )
+        case "action.finished":
+            payload = ActionFinishedEvent(
+                v=v, seq=seq, action=action_record_view(event.data)
             )
         case "config.changed":
             payload = ConfigChangedEvent(

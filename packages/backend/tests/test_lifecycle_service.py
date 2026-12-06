@@ -1077,10 +1077,11 @@ async def test_on_change_raising_cancelled_cannot_corrupt_counters():
 
 async def test_backoff_survives_many_failures():
     lc, driver, _ = await cold(backoff=(5.0, 300.0))
-    lc._failures = 5000  # as after a very long outage
     driver.start_error = OperationError("command_failed", "nope", exit_code=1)
-    with pytest.raises(OperationError):
-        await bounded(lc.start())
+    # As after a very long outage: more failures than 2**n can count in a float.
+    for _ in range(1100):
+        with pytest.raises(OperationError):
+            await lc.start()
     assert lc.state is S.FAILED
     assert 299.0 < lc.cooldown_remaining_s() <= 300.0
 
@@ -1216,9 +1217,8 @@ async def test_joining_keeps_the_original_trigger():
 
 
 async def test_escalated_stop_is_recorded_forced():
-    lc, _, _ = await ready()
     records = []
-    lc._on_operation = records.append
+    lc, _, _ = await ready(on_operation=records.append)
     lease = await lc.acquire()
     draining = asyncio.create_task(lc.stop())
     await until(lambda: lc.state is S.STOPPING)
@@ -1267,10 +1267,9 @@ async def test_record_hook_is_deferred_and_contained():
     assert lc.state is S.READY
 
 
-async def test_relinquished_lifecycle_records_nothing_and_never_starts():
-    lc, _, _, records = await recorded()
-    await bounded(lc.start())
-    await until(lambda: len(records) == 1)
+async def test_relinquished_lifecycle_never_starts():
+    # (Its reports are cut at the instance's channel: test_instance_set.)
+    lc, _, _ = await ready()
     lc.relinquish()
     assert lc.relinquished
     # Still serves while ready: in-flight and late requests finish here.
@@ -1281,9 +1280,9 @@ async def test_relinquished_lifecycle_records_nothing_and_never_starts():
         with pytest.raises(LifecycleError) as le:
             await bounded(action())
         assert le.value.kind == "reconfigured"
-    lc._set_state(LifecycleState.COLD)  # e.g. stopped by an operation in flight
+    # Not ready (e.g. stopped by an operation still in flight): no wake.
+    lc, driver, _ = await cold()
+    lc.relinquish()
     with pytest.raises(AdmissionError) as e:
         await bounded(lc.acquire())
-    assert e.value.kind == "reconfigured"
-    await settle()
-    assert len(records) == 1
+    assert e.value.kind == "reconfigured" and driver.start_calls == 0

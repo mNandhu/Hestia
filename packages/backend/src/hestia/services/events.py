@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Literal
 
+from hestia.services.driver_base import OperationError
 from hestia.services.history import ConfigChangeRecord, OperationRecord
 
 # Version of the event payload schema; bump on incompatible wire changes.
@@ -31,11 +32,32 @@ EventType = Literal[
     "config.changed",
     # A start or stop finished; `data` is an `OperationRecord`.
     "operation.finished",
+    # A control action finished; `data` is an `ActionRecord`.
+    "action.finished",
 ]
 
+ControlAction = Literal["start", "stop", "restart"]
+
+
+@dataclass(frozen=True)
+class ActionRecord:
+    """How a control action (one start/stop/restart call) ended, keyed by the
+    `action_id` its response carried. Not history and not metrics: those count
+    operations, and an action may run none (D23)."""
+
+    action_id: str
+    service_id: str
+    action: ControlAction
+    ok: bool
+    error: OperationError | None = None
+    # A LifecycleErrorKind when the lifecycle refused the action (e.g. a
+    # restart's start finding the service `unknown`).
+    refused: str | None = None
+
+
 # `config.changed` carries a ConfigChangeRecord, `operation.finished` an
-# OperationRecord, the others nothing.
-EventData = OperationRecord | ConfigChangeRecord | None
+# OperationRecord, `action.finished` an ActionRecord, the others nothing.
+EventData = OperationRecord | ConfigChangeRecord | ActionRecord | None
 
 CloseReason = Literal["overflow", "closed"]
 

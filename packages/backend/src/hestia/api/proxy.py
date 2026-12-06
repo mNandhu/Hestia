@@ -32,13 +32,9 @@ async def proxy(
             404, "unknown_service", f"unknown service {service_id!r}"
         )
     assert rt.client is not None, "proxy used outside app lifespan"
-
-    def record_request(status: int, error_kind: str | None, duration_s: float) -> None:
-        # A request can outlive its instance during a config edit.
-        if rt.instance_set.is_current(inst):
-            rt.metrics.record_request(service_id, status, error_kind, duration_s)
-
     # Lazy: admission and forwarding run when the server sends the response.
+    # Metrics go through the instance's report channel: a request that outlives
+    # its instance (a config edit) counts for nobody.
     return ProxyResponse(
         inst.lifecycle,
         rt.client,
@@ -46,7 +42,7 @@ async def proxy(
         path,
         request,
         error_response,
-        record_request=record_request,
+        record_request=inst.reports.request,
     )
 
 

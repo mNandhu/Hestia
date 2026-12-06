@@ -2,12 +2,12 @@
 management app, with real `command` services (Marker)."""
 
 import asyncio
+import json
 
 import pytest
 
-from hestia.services.driver_base import Assessment, Observation, ObserveResult
+from hestia.api.events_stream import delta_frame
 from hestia.services.instance_set import ServiceBusyError
-from hestia.services.lifecycle_service import LifecycleState
 from hestia.services.registry import Registry
 
 from command_service import Marker, wait_for
@@ -26,6 +26,33 @@ PLAIN = {"upstream": "http://plain.test", "health_path": None, "readiness": "tcp
 
 def text(m: Marker, **overrides) -> str:
     return services_yaml({"plain": PLAIN, "cmd": m.service(**overrides)})
+
+
+def rendered(app, event) -> tuple[str, dict] | None:
+    """The SSE frame a subscriber gets for `event` if it is sent now:
+    (event type, payload), or None when nothing is sent."""
+    frame = delta_frame(app.state.runtime, event)
+    if frame is None:
+        return None
+    fields = dict(line.split(": ", 1) for line in frame.decode().strip().splitlines())
+    return fields["event"], json.loads(fields["data"])
+
+
+async def until_action_finished(app, sub, action_id: str) -> list[tuple[str, dict]]:
+    """Frames a subscriber gets, rendered as it reads them, up to and
+    including the `action.finished` for `action_id`."""
+    seen = []
+    while True:
+        e = await asyncio.wait_for(anext(sub), 5)
+        frame = rendered(app, e)
+        if frame is None:
+            continue
+        seen.append(frame)
+        if (
+            frame[0] == "action.finished"
+            and frame[1]["action"]["action_id"] == action_id
+        ):
+            return seen
 
 
 async def operations(c, sid: str = "cmd") -> list[dict]:
@@ -322,38 +349,104 @@ async def test_a_reserved_instance_is_busy_before_its_operation_starts(tmp_path)
         assert commits == [1] and rt.instance("cmd") is not inst
 
 
-async def test_a_pending_action_that_ends_without_an_operation_is_recorded(
-    tmp_path, monkeypatch
+async def test_a_pending_start_that_runs_no_operation_ends_with_action_finished(
+    tmp_path,
 ):
-    # 202, then the observation it waited on stays undecided: no start ran,
-    # yet watchers must see how the action ended.
+    # `status` can't decide (exit 2) and, while `hold` exists, takes its time:
+    # the route answers 202 while the observation runs. No start runs, so
+    # nothing is recorded; watchers see the end as `action.finished` (D23).
     m = Marker(tmp_path)
-    async with file_client(
-        tmp_path, services_yaml({"cmd": m.service(start_timeout_s=0.03)})
-    ) as (c, app):
-        await settle_boot(app)
+    hold = tmp_path / "hold"
+    status = ["sh", "-c", f'while [ -e "{hold}" ]; do sleep 0.02; done; exit 2']
+    svc = m.service(status=status, start_timeout_s=0.03)
+    async with file_client(tmp_path, services_yaml({"cmd": svc})) as (c, app):
         rt = app.state.runtime
         lc = rt.instance("cmd").lifecycle
-        lc._set_state(LifecycleState.UNKNOWN)
-        gate = asyncio.Event()
-
-        async def assess():
-            await gate.wait()
-            return Assessment(False, ObserveResult(Observation.UNKNOWN, "status"))
-
-        monkeypatch.setattr(lc._health, "assess", assess)
+        # Boot's look stays undecided (settle_boot waits for a decided state).
+        await wait_for(lambda: lc.last_observation and lc.current_operation is None)
+        assert lc.state == "unknown"
         rt.control_margin_s = 0
+        hold.touch()
         with rt.events.subscribe() as sub:
-            assert (await jpost(c, "/api/v1/services/cmd/start")).status_code == 202
-            gate.set()
+            r = await jpost(c, "/api/v1/services/cmd/start")
+            assert r.status_code == 202, r.text
+            assert r.json()["pending"] and r.json()["error"] is None
+            assert r.json()["service"]["current_operation"] == "observe"
+            hold.unlink()
+            seen = await until_action_finished(app, sub, r.json()["action_id"])
+        assert "operation.finished" not in [name for name, _ in seen]
+        end = seen[-1][1]["action"]
+        # Still undecided after the observation: refused, as a 200 would be.
+        assert (end["ok"], end["error"], end["refused"]) == (
+            False,
+            None,
+            "state_unknown",
+        )
+        view = (await c.get("/api/v1/services/cmd")).json()
+        assert view["state"] == "unknown" and view["current_operation"] is None
+        assert view["last_observation"]["exit_code"] == 2
+        assert await operations(c) == [] and m.starts == 0
+        metrics = (await c.get("/api/v1/metrics")).json()["services"]
+        assert "cmd" not in metrics  # no wake counted
 
-            async def finished():
-                async for e in sub:
-                    if e.type == "operation.finished":
-                        return e
 
-            ev = await asyncio.wait_for(finished(), 2)
-        assert ev.data.outcome == "error" and ev.data.error.kind == "state_unknown"
-        [rec] = await operations(c)
-        assert rec["kind"] == "start" and rec["outcome"] == "error"
-        assert rec["error"]["kind"] == "state_unknown"
+async def test_a_pending_action_still_ends_if_its_service_is_removed_at_once(
+    tmp_path,
+):
+    # The action ends, then a config write removes the service before the
+    # stream renders anything: the instance's updates render as nothing, but
+    # `action.finished` comes from the runtime and is still sent.
+    m = Marker(tmp_path)
+    hold = tmp_path / "hold"
+    status = ["sh", "-c", f'while [ -e "{hold}" ]; do sleep 0.02; done; exit 2']
+    svc = m.service(status=status, start_timeout_s=0.03)
+    async with file_client(tmp_path, services_yaml({"cmd": svc})) as (c, app):
+        rt = app.state.runtime
+        inst = rt.instance("cmd")
+        lc = inst.lifecycle
+        await wait_for(lambda: lc.last_observation and lc.current_operation is None)
+        rt.control_margin_s = 0
+        hold.touch()
+        with rt.events.subscribe() as sub:
+            r = await jpost(c, "/api/v1/services/cmd/start")
+            assert r.status_code == 202, r.text
+            hold.unlink()
+            await wait_for(lambda: inst.reservations == 0)
+            cfg = (await c.get("/api/v1/config")).json()
+            r2 = await jdelete(c, "/api/v1/config/services/cmd", cfg["revision"])
+            assert r2.status_code == 200, r2.text
+            seen = await until_action_finished(app, sub, r.json()["action_id"])
+        assert [name for name, _ in seen] == ["action.finished"]
+        assert seen[0][1]["action"]["refused"] == "state_unknown"
+
+
+async def test_a_pending_restart_ends_after_its_start_not_between_phases(tmp_path):
+    # Between a restart's stop and its start no operation runs; the action
+    # isn't over until the start has finished.
+    m = Marker(tmp_path)
+    m.path.touch()
+    gate = tmp_path / "stop.go"
+    async with file_client(tmp_path, text(m, stop_gate=gate)) as (c, app):
+        rt = app.state.runtime
+        await settle_boot(app)
+        rt.control_bound_s = lambda *_: 0.05
+        with rt.events.subscribe() as sub:
+            r = await jpost(c, "/api/v1/services/cmd/restart")
+            assert r.status_code == 202, r.text
+            gate.touch()
+            seen = await until_action_finished(app, sub, r.json()["action_id"])
+        kinds = [p["operation"]["kind"] for n, p in seen if n == "operation.finished"]
+        assert kinds == ["stop", "start"]
+        assert seen[-1][1]["action"]["ok"] is True and m.starts == 1
+
+
+async def test_starting_a_ready_service_is_ok_and_records_nothing(tmp_path):
+    m = Marker(tmp_path)
+    m.path.touch()
+    async with file_client(tmp_path, services_yaml({"cmd": m.service()})) as (c, app):
+        await settle_boot(app)
+        assert app.state.runtime.instance("cmd").lifecycle.state == "ready"
+        r = await jpost(c, "/api/v1/services/cmd/start")
+        assert r.status_code == 200, r.text
+        assert r.json()["ok"] and r.json()["service"]["state"] == "ready"
+        assert await operations(c) == [] and m.starts == 0

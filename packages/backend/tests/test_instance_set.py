@@ -1,15 +1,19 @@
-"""InstanceSet: the busy check, build and commit order of `reconfigure`, and
-what happens to replaced and removed instances. Instances are built over the
-in-memory fakes (`none`-style driver: a lease is granted at once)."""
+"""InstanceSet: the busy check, build and commit order of `reconfigure`,
+what happens to replaced and removed instances, and their report channels.
+Instances are built over the in-memory fakes (`none`-style driver: a lease is
+granted at once)."""
+
+import asyncio
 
 import pytest
 
+from hestia.services.events import EventBus
 from hestia.services.history import History, OperationRecord
 from hestia.services.instance_set import InstanceSet, ServiceBusyError
 from hestia.services.lifecycle_service import LifecycleState, ServiceLifecycle
 from hestia.services.metrics import Metrics
 from hestia.services.registry import Registry, Service
-from hestia.services.service_instance import ServiceInstance
+from hestia.services.service_instance import ReportChannel, ServiceInstance
 
 from fake_lifecycle import FakeDriver, FakeHealth
 
@@ -31,25 +35,32 @@ class Harness:
         self.reconciled: list[str] = []
         self.commits = 0
         self.fail_build: str | None = None
-        self.history, self.metrics = History(), Metrics()
+        self.history, self.metrics, self.events = History(), Metrics(), EventBus()
         self.set = InstanceSet(
             reg,
             build=self.build,
             reconcile=lambda inst: self.reconciled.append(inst.service.id),
             history=self.history,
             metrics=self.metrics,
+            events=self.events,
         )
         self.set.load()
 
-    def build(self, service: Service) -> ServiceInstance:
+    def build(self, service: Service, reports: ReportChannel) -> ServiceInstance:
         if service.id == self.fail_build:
             raise RuntimeError("constructor failed")
         self.built.append(service.id)
         health = FakeHealth()
         driver = FakeDriver(health, manages=False)
         # The lifecycle reads the instance's definition, as `build_instance` wires it.
-        lifecycle = ServiceLifecycle(lambda: inst.service, driver, health)
-        inst = ServiceInstance(service, driver, health, lifecycle)
+        lifecycle = ServiceLifecycle(
+            lambda: inst.service,
+            driver,
+            health,
+            on_change=reports.changed,
+            on_operation=reports.operation,
+        )
+        inst = ServiceInstance(service, driver, health, lifecycle, reports)
         return inst
 
     def commit(self) -> None:
@@ -130,7 +141,7 @@ async def test_a_removed_instance_serving_requests_is_retired_and_blocks_readd()
     # Removal is fine with requests in flight: they finish on `a`.
     done = h.reconfigure(registry())
     assert done.removed == ("a",) and h.set.get("a") is None
-    assert a.lifecycle.relinquished and not h.set.is_current(a)
+    assert a.lifecycle.relinquished and not a.reports.open
     assert a in h.set.all()
     # A new `a` would see no leases and could idle-stop the target under them.
     with pytest.raises(ServiceBusyError) as e:
@@ -139,7 +150,7 @@ async def test_a_removed_instance_serving_requests_is_retired_and_blocks_readd()
     lease.release()
     h.reconfigure(registry(a={}))
     new = h.set.get("a")
-    assert new is not a and h.set.is_current(new) and not h.set.is_current(a)
+    assert new is not a and new.reports.open and not a.reports.open
     assert a not in h.set.all()
 
 
@@ -152,12 +163,44 @@ def test_a_removed_id_is_forgotten():
     assert "a" not in h.metrics.snapshot()["services"]
 
 
-def _op(service_id: str) -> OperationRecord:
+async def test_only_the_current_instance_reports_for_its_id():
+    h = Harness(registry(a={}))
+    old = h.set.get("a")
+    with h.events.subscribe() as sub:
+        old.reports.operation(_op("a"))  # still current: counts
+        lease = await old.lifecycle.acquire()  # its change is queued (deferred)
+        h.reconfigure(registry())  # removed while serving a request
+        await asyncio.sleep(0)  # the queued change arrives after the cut
+        lease.release()  # the request finishes on the old instance
+        old.reports.request(200, None, 0.1)
+        old.reports.operation(_op("a", started_at=1.0))
+        h.reconfigure(registry(a={}))
+        new = h.set.get("a")
+        new.reports.request(204, None, 0.1)
+        new.reports.operation(_op("a", started_at=2.0))
+        await asyncio.sleep(0)
+        got = [(e.type, getattr(e.data, "started_at", None)) for e in await drain(sub)]
+    assert got == [("operation.finished", 0.0), ("operation.finished", 2.0)]
+    assert [r.started_at for r in h.history.operations("a")] == [2.0]
+    counters = h.metrics.snapshot()["services"]["a"]
+    assert counters["requests_total"] == 1 and counters["status_classes"]["2xx"] == 1
+
+
+async def drain(sub) -> list:
+    events = []
+    while True:
+        try:
+            events.append(await asyncio.wait_for(anext(sub), 0.05))
+        except TimeoutError:
+            return events
+
+
+def _op(service_id: str, started_at: float = 0.0) -> OperationRecord:
     return OperationRecord(
         service_id=service_id,
         kind="start",
         trigger="manual",
-        started_at=0.0,
+        started_at=started_at,
         duration_s=0.0,
         outcome="ok",
         final_state=LifecycleState.READY,

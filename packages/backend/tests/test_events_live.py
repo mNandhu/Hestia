@@ -161,7 +161,7 @@ async def test_operation_finished_and_config_changed(stack, tmp_path):
         async with client, stream as r:
             it = frames(r)
             await nxt(it)
-            rt.record_operation(finished_op())
+            rt.instance("cmd").reports.operation(finished_op())
             rt.events.publish(
                 "config.changed",
                 None,
@@ -197,14 +197,14 @@ async def test_reconnect_gets_a_fresh_snapshot_even_with_last_event_id(stack, tm
         async with client, stream as r:
             it = frames(r)
             first = await nxt(it)
-            rt.record_operation(finished_op())
+            rt.instance("cmd").reports.operation(finished_op())
             seen = await nxt(it)
             assert seen["event"] == "operation.finished"
         await wait_for(lambda: rt.events.subscriber_count == 0)
 
         # While disconnected another event happens, then the client returns
         # with the Last-Event-ID the browser would send.
-        rt.record_operation(finished_op())
+        rt.instance("cmd").reports.operation(finished_op())
         client, stream = connect(base, headers={"Last-Event-ID": seen["id"]})
         async with client, stream as r:
             it = frames(r)
@@ -265,7 +265,7 @@ async def test_shutdown_ends_the_stream_cleanly(stack, tmp_path):
         async with client, stream as r:
             it = frames(r)
             await nxt(it)
-            rt.record_operation(finished_op())
+            rt.instance("cmd").reports.operation(finished_op())
             rt.events.close()  # what Runtime.aclose does
             assert (await nxt(it))["event"] == "operation.finished"
             with pytest.raises(StopAsyncIteration):

@@ -14,6 +14,7 @@ _EVENT_NAMES = {
     "service.updated": "ServiceUpdatedEvent",
     "service.removed": "ServiceRemovedEvent",
     "operation.finished": "OperationFinishedEvent",
+    "action.finished": "ActionFinishedEvent",
     "config.changed": "ConfigChangedEvent",
     "reset": "ResetEvent",
 }

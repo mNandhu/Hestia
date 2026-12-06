@@ -231,12 +231,8 @@ async def test_lifecycle_changes_publish_service_updated(make_client, tmp_path):
             ev = await asyncio.wait_for(anext(sub), 1)
         assert ev.type == "service.updated" and ev.service_id == "cmd"
         assert ev.seq > sub.after_seq
-
-        # A relinquished instance stays silent.
-        old = rt.instances.pop("cmd")
-        before = rt.events.seq
-        rt._instance_changed(old)
-        assert rt.events.seq == before
+        # A relinquished instance stays silent: see
+        # test_removed_service_in_flight_request_finishes.
 
 
 # --- event bus ---------------------------------------------------------------------

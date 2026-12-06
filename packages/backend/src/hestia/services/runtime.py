@@ -14,9 +14,10 @@ import asyncio
 import logging
 import os
 import time
+import uuid
 from collections.abc import Coroutine, Mapping
-from dataclasses import dataclass
-from typing import Any, Literal
+from dataclasses import dataclass, replace
+from typing import Any
 
 import httpx
 from starlette.requests import HTTPConnection
@@ -24,18 +25,21 @@ from starlette.requests import HTTPConnection
 from hestia.core.config import Settings
 from hestia.services.command_runner import KILL_GRACE_S, CommandRunner
 from hestia.services.driver_base import OperationError
-from hestia.services.events import EventBus
-from hestia.services.history import History, OperationRecord
+from hestia.services.events import ActionRecord, ControlAction, EventBus
+from hestia.services.history import History
 from hestia.services.instance_set import InstanceSet
 from hestia.services.lifecycle_service import LifecycleError
 from hestia.services.lifecycle_tasks import idle_monitor, reconcile_at_boot
 from hestia.services.metrics import Metrics
 from hestia.services.registry import Registry, Service
-from hestia.services.service_instance import ServiceInstance, build_instance
+from hestia.services.service_instance import (
+    ReportChannel,
+    ServiceInstance,
+    build_instance,
+)
 
 log = logging.getLogger(__name__)
 
-ControlAction = Literal["start", "stop", "restart"]
 
 # How long a control route waits for a drained stop's leases before answering
 # 202 `pending` (the stop itself keeps draining as long as it takes: a long
@@ -56,12 +60,13 @@ class UnknownServiceError(LookupError):
 @dataclass(frozen=True)
 class ControlResult:
     ok: bool
-    # The wait bound passed; the operation goes on, its result comes as SSE
-    # `operation.finished`.
+    # The wait bound passed; the action goes on, and SSE `action.finished`
+    # with this `action_id` says how it ended.
     pending: bool
     error: OperationError | None
     duration_s: float
     instance: ServiceInstance  # the service's instance after the action
+    action_id: str
 
 
 class Runtime:
@@ -83,6 +88,7 @@ class Runtime:
             reconcile=self._reconcile,
             history=self.history,
             metrics=self.metrics,
+            events=self.events,
         )
         # Serializes config writes (read file → check revision → write → swap).
         self.config_lock = asyncio.Lock()
@@ -131,8 +137,9 @@ class Runtime:
         if exc is not None and not isinstance(exc, expected):
             log.error("%s failed", task.get_name(), exc_info=exc)
 
-    def build(self, service: Service) -> ServiceInstance:
-        """A new instance wired to this runtime (events). Only valid after
+    def build(self, service: Service, reports: ReportChannel) -> ServiceInstance:
+        """A new instance on this runtime's client and runner, reporting
+        through `reports` (the instance set's channel). Only valid after
         `open`. Nothing runs until the instance set reconciles it."""
         assert self.client is not None and self.runner is not None
         return build_instance(
@@ -141,25 +148,8 @@ class Runtime:
             self.runner,
             cwd=self.settings.config_path.parent,
             environ=self._environ,
-            on_change=self._instance_changed,
-            on_operation=self._instance_operation,
+            reports=reports,
         )
-
-    def _instance_changed(self, inst: ServiceInstance) -> None:
-        # A relinquished instance (removed or replaced by a config edit) may
-        # still finish an operation; it must not speak for the id any more.
-        if self.instance_set.is_current(inst):
-            self.events.publish("service.updated", inst.service.id)
-
-    def _instance_operation(self, inst: ServiceInstance, rec: OperationRecord) -> None:
-        if self.instance_set.is_current(inst):
-            self.record_operation(rec)
-
-    def record_operation(self, rec: OperationRecord) -> None:
-        """Every finished start/stop goes through here: history, metrics, SSE."""
-        self.history.add_operation(rec)
-        self.metrics.record_operation(rec)
-        self.events.publish("operation.finished", rec.service_id, rec)
 
     async def open(self, client: httpx.AsyncClient) -> None:
         """Build instances, then start the idle monitor and boot reconciliation
@@ -214,8 +204,9 @@ class Runtime:
         # No await between the lookup, the reservation and the spawn: from
         # now until the action ends a config edit sees `inst` as busy.
         inst.reservations += 1
+        action_id = uuid.uuid4().hex
         task = self._spawn(
-            self._run_control(inst, action, force),
+            self._run_control(inst, action, force, action_id),
             name=f"hestia:{service_id}:control-{action}",
         )
         done, _ = await asyncio.wait(
@@ -224,13 +215,13 @@ class Runtime:
         elapsed = time.monotonic() - t0
         if not done:
             current = self.instance(service_id) or inst
-            return ControlResult(False, True, None, elapsed, current)
+            return ControlResult(False, True, None, elapsed, current, action_id)
         try:
             inst = task.result()
         except OperationError as e:
             current = self.instance(service_id) or inst
-            return ControlResult(False, False, e, elapsed, current)
-        return ControlResult(True, False, None, elapsed, inst)
+            return ControlResult(False, False, e, elapsed, current, action_id)
+        return ControlResult(True, False, None, elapsed, inst, action_id)
 
     def _managed(self, service_id: str) -> ServiceInstance:
         inst = self.instance(service_id)
@@ -244,39 +235,51 @@ class Runtime:
         return inst
 
     async def _run_control(
-        self, inst: ServiceInstance, action: ControlAction, force: bool
+        self,
+        inst: ServiceInstance,
+        action: ControlAction,
+        force: bool,
+        action_id: str,
     ) -> ServiceInstance:
         """Both phases of a restart act on the same instance: the reservation
-        keeps it current (a config edit meanwhile gets 409)."""
-        phase: Literal["start", "stop"] = "start" if action == "start" else "stop"
-        started_at, t0 = time.time(), time.monotonic()
+        keeps it current (a config edit meanwhile gets 409).
+
+        Operation records come from the lifecycle alone, one per start or stop
+        it ran (D23). An action that runs neither (a start of a `ready`
+        service, a start or stop settled by its observation, or refused with
+        `state_unknown`) adds no record. Every action ends with one
+        `action.finished` carrying its `action_id`, published from the
+        runtime's bus rather than the instance's report channel, so it is sent
+        even if the instance is removed right after. Service state can't stand
+        in for it: a restart passes through "no operation" between its stop
+        and its start, and another action can start before a client reads the
+        update. It comes after the action's `operation.finished` records and
+        `service.updated`."""
+        rec = ActionRecord(action_id, inst.service.id, action, ok=False)
         try:
             if action in ("stop", "restart"):
                 await inst.lifecycle.stop(force)
             if action in ("start", "restart"):
-                phase = "start"
-                started_at, t0 = time.time(), time.monotonic()
                 await inst.lifecycle.start()
+            rec = replace(rec, ok=True)
+        except OperationError as e:
+            rec = replace(rec, error=e)
+            raise
         except LifecycleError as e:
-            # No operation record says how it ended (e.g. `state_unknown`
-            # after the route already answered 202): publish one.
-            if e.kind != "closed" and self.instance_set.is_current(inst):
-                self.record_operation(
-                    OperationRecord(
-                        service_id=inst.service.id,
-                        kind=phase,
-                        trigger="manual",
-                        started_at=started_at,
-                        duration_s=time.monotonic() - t0,
-                        outcome="error",
-                        final_state=inst.lifecycle.state,
-                        error=OperationError(e.kind, e.message),
-                        force=force and phase == "stop",
-                    )
-                )
+            rec = replace(rec, refused=e.kind)
+            raise
+        except asyncio.CancelledError:
+            # Shutdown: the stream ends with it; nothing to report.
+            rec = None
             raise
         finally:
             inst.reservations -= 1
+            if rec is not None:
+                # After the lifecycle's own deferred reports (`call_soon`), so
+                # the action's records and state come before its end.
+                asyncio.get_running_loop().call_soon(
+                    self.events.publish, "action.finished", rec.service_id, rec
+                )
         return inst
 
     async def aclose(self) -> None:

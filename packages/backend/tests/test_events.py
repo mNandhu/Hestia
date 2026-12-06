@@ -43,6 +43,12 @@ def op(service_id="ollama", **kw) -> OperationRecord:
     return OperationRecord(**(defaults | kw))
 
 
+def report(rt, rec: OperationRecord) -> None:
+    """Record a finished operation the way the lifecycle does: through the
+    current instance's report channel."""
+    rt.instance(rec.service_id).reports.operation(rec)
+
+
 def test_frame_is_one_data_line_with_id_and_event():
     frame = format_frame("reset", ResetEvent(v=1, reason="overflow"), seq=7)
     assert frame == b'id: 7\nevent: reset\ndata: {"v":1,"reason":"overflow"}\n\n'
@@ -58,7 +64,7 @@ async def test_snapshot_first_tagged_with_the_bus_seq(make_client):
         rt = app.state.runtime
         rt.events.publish("config.changed", None, None)  # seq moves past 0
         before = rt.events.seq
-        rt.record_operation(op())
+        report(rt, op())
         gen = event_stream(rt, heartbeat_s=60)
         snap = parse(await anext(gen))
         assert snap["event"] == "snapshot"
@@ -77,7 +83,7 @@ async def test_snapshot_caps_history_at_ten_per_service(make_client):
     async with make_client(FakeUpstream()) as (_, app):
         rt = app.state.runtime
         for i in range(15):
-            rt.record_operation(op(started_at=float(i)))
+            report(rt, op(started_at=float(i)))
         gen = event_stream(rt, heartbeat_s=60)
         ops = parse(await anext(gen))["data"]["operations"]["ollama"]
         assert [o["started_at"] for o in ops] == [float(i) for i in range(5, 15)]
@@ -89,13 +95,13 @@ async def test_events_before_connect_are_in_the_snapshot_not_replayed(make_clien
     again, nothing after it is missed."""
     async with make_client(FakeUpstream()) as (_, app):
         rt = app.state.runtime
-        rt.record_operation(op(started_at=1.0))
-        rt.record_operation(op(started_at=2.0))
+        report(rt, op(started_at=1.0))
+        report(rt, op(started_at=2.0))
         gen = event_stream(rt, heartbeat_s=60)
         snap = parse(await anext(gen))["data"]
         assert snap["seq"] == rt.events.seq == 2
         assert len(snap["operations"]["ollama"]) == 2
-        rt.record_operation(op(started_at=3.0))
+        report(rt, op(started_at=3.0))
         nxt = parse(await anext(gen))
         assert nxt["event"] == "operation.finished"
         assert nxt["id"] == "3" and nxt["data"]["seq"] == 3
@@ -121,7 +127,8 @@ async def test_delta_payloads(make_client):
                 changed={"ollama": ("upstream",)},
             ),
         )
-        rt.record_operation(
+        report(
+            rt,
             op(
                 kind="stop",
                 outcome="error",
@@ -129,7 +136,7 @@ async def test_delta_payloads(make_client):
                 error=OperationError(
                     "command_failed", "boom", exit_code=3, output_tail="secret-output"
                 ),
-            )
+            ),
         )
         removed, cfg, fin = [parse(await anext(gen)) for _ in range(3)]
         assert removed["event"] == "service.removed"
@@ -160,7 +167,8 @@ async def test_service_updated_is_rendered_when_sent(make_client):
 
         lc = rt.instance("ollama").lifecycle
         rt.events.publish("service.updated", "ollama")
-        lc._activity.in_flight = 3  # state changes after the event was queued
+        # State changes after the event was queued: three requests come in.
+        leases = [await lc.acquire() for _ in range(3)]
         rt.events.publish("service.updated", "vanished")
         rt.events.publish("service.removed", "vanished")
         upd = parse(await anext(gen))
@@ -169,6 +177,8 @@ async def test_service_updated_is_rendered_when_sent(make_client):
         assert upd["data"]["service"]["in_flight"] == 3
         # seq 2 (vanished instance) was skipped; seq 3 follows.
         assert parse(await anext(gen))["id"] == "3"
+        for lease in leases:
+            lease.release()
         await gen.aclose()
 
 

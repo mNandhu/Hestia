@@ -291,6 +291,49 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * ActionFinishedEvent
+         * @description `event: action.finished` — a control action ended (after a 202, its
+         *     end). The service's state follows in a `service.updated`.
+         */
+        ActionFinishedEvent: {
+            action: components["schemas"]["ActionRecordView"];
+            /** Seq */
+            seq: number;
+            /** V */
+            v: number;
+        };
+        /**
+         * ActionRecordView
+         * @description How a control action ended (SSE `action.finished`). Not an operation
+         *     record: an action may run no start or stop, or both (restart).
+         */
+        ActionRecordView: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "start" | "stop" | "restart";
+            /**
+             * Action Id
+             * @description The `action_id` from the control response.
+             */
+            action_id: string;
+            /** @description The start or stop that failed, if one did. */
+            error: components["schemas"]["OperationErrorView"] | null;
+            /**
+             * Ok
+             * @description True if the action finished successfully.
+             */
+            ok: boolean;
+            /**
+             * Refused
+             * @description Set if the lifecycle refused the action (e.g. `state_unknown`).
+             */
+            refused: ("no_driver" | "state_unknown" | "closed" | "reconfigured") | null;
+            /** Service Id */
+            service_id: string;
+        };
+        /**
          * ConfigChangeView
          * @description A config rewrite through the API (history, SSE `config.changed`).
          */
@@ -460,7 +503,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "executable_not_found" | "exec_failed" | "command_failed" | "command_timeout" | "start_timeout" | "stop_unconfirmed" | "state_unknown" | "reconfigured" | "no_driver";
+            kind: "executable_not_found" | "exec_failed" | "command_failed" | "command_timeout" | "start_timeout" | "stop_unconfirmed";
             /** Message */
             message: string;
         };
@@ -516,6 +559,11 @@ export interface components {
              * @enum {string}
              */
             action: "start" | "stop" | "restart";
+            /**
+             * Action Id
+             * @description Names this action in its SSE `action.finished`, which reports how a 202 action ended.
+             */
+            action_id: string;
             /**
              * Duration S
              * @description How many seconds this call waited.
@@ -1195,7 +1243,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "text/event-stream": components["schemas"]["SnapshotEvent"] | components["schemas"]["ServiceUpdatedEvent"] | components["schemas"]["ServiceRemovedEvent"] | components["schemas"]["OperationFinishedEvent"] | components["schemas"]["ConfigChangedEvent"] | components["schemas"]["ResetEvent"];
+                    "text/event-stream": components["schemas"]["SnapshotEvent"] | components["schemas"]["ServiceUpdatedEvent"] | components["schemas"]["ServiceRemovedEvent"] | components["schemas"]["OperationFinishedEvent"] | components["schemas"]["ActionFinishedEvent"] | components["schemas"]["ConfigChangedEvent"] | components["schemas"]["ResetEvent"];
                 };
             };
             /** @description Unauthorized */

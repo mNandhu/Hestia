@@ -6,19 +6,22 @@ only: `load` at startup and `reconfigure` for a config edit. `reconfigure` is
 synchronous end to end (busy check, build, commit, swap), so no request can
 take a lease and no operation can start between the check and the swap.
 
-Identity guards (`is_current`) ask whether an instance still speaks for its
-id: a relinquished one may finish requests and an operation, but its results
-no longer count.
+Each instance it builds gets a `ReportChannel` into the set's history,
+metrics and event bus: state changes, finished operations and proxied
+requests. Relinquishing an instance cuts its channel, so a relinquished
+instance may finish requests and an operation, but never speaks for its id
+again. That is the one place the rule lives.
 """
 
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from hestia.services.history import History
+from hestia.services.events import EventBus
+from hestia.services.history import History, OperationRecord
 from hestia.services.metrics import Metrics
 from hestia.services.registry import Registry, Service
-from hestia.services.service_instance import ServiceInstance
+from hestia.services.service_instance import ReportChannel, ServiceInstance
 
 log = logging.getLogger(__name__)
 
@@ -69,18 +72,21 @@ class InstanceSet:
         self,
         registry: Registry,
         *,
-        build: Callable[[Service], ServiceInstance],
+        build: Callable[[Service, ReportChannel], ServiceInstance],
         reconcile: Callable[[ServiceInstance], None],
         history: History,
         metrics: Metrics,
+        events: EventBus,
     ):
-        """`build(service)` makes an instance with no side effects (nothing
-        runs until `reconcile(instance)`, called once it is in the set)."""
+        """`build(service, reports)` makes an instance that reports through
+        `reports`, with no side effects (nothing runs until
+        `reconcile(instance)`, called once it is in the set)."""
         self._registry = registry
-        self._build = build
+        self._build_instance = build
         self._reconcile = reconcile
         self._history = history
         self._metrics = metrics
+        self._events = events
         self._instances: dict[str, ServiceInstance] = {}
         # Relinquished instances that were still busy (requests in flight, an
         # operation): they own their target until done, and are shut down too.
@@ -98,10 +104,6 @@ class InstanceSet:
 
     def get(self, service_id: str) -> ServiceInstance | None:
         return self._instances.get(service_id)
-
-    def is_current(self, inst: ServiceInstance) -> bool:
-        """`inst` still speaks for its id: not replaced or removed since."""
-        return self._instances.get(inst.service.id) is inst
 
     def all(self) -> list[ServiceInstance]:
         """Current and retired instances: everything shutdown must close."""
@@ -143,7 +145,7 @@ class InstanceSet:
         self._retired_busy()
         for sid, inst in old.items():
             if self._instances.get(sid) is not inst:
-                inst.lifecycle.relinquish()
+                inst.relinquish()
                 if _busy(inst):
                     self._retired.append(inst)
         for inst in built.values():
@@ -201,6 +203,29 @@ class InstanceSet:
     def _retired_busy(self) -> list[ServiceInstance]:
         self._retired = [i for i in self._retired if _busy(i)]
         return self._retired
+
+    # --- building and reporting ---
+
+    def _build(self, service: Service) -> ServiceInstance:
+        """A new instance with its own report channel into history, metrics
+        and events (cut by `ServiceInstance.relinquish`)."""
+        sid = service.id
+        return self._build_instance(
+            service,
+            ReportChannel(
+                changed=lambda: self._events.publish("service.updated", sid),
+                operation=self._operation_finished,
+                request=lambda status, kind, duration_s: self._metrics.record_request(
+                    sid, status, kind, duration_s
+                ),
+            ),
+        )
+
+    def _operation_finished(self, rec: OperationRecord) -> None:
+        """Every finished start/stop goes through here: history, metrics, SSE."""
+        self._history.add_operation(rec)
+        self._metrics.record_operation(rec)
+        self._events.publish("operation.finished", rec.service_id, rec)
 
     def _installed(self, inst: ServiceInstance) -> None:
         for p in inst.problems:

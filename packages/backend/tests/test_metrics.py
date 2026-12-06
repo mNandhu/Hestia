@@ -53,13 +53,13 @@ async def test_counts_operations_and_forgets_removed_service(make_client, upstre
     async with make_client(upstream) as (client, app):
         runtime = app.state.runtime
         for duration, outcome in [(1.5, "ok"), (2.5, "error"), (0.5, "cancelled")]:
-            runtime.record_operation(
+            runtime.instance("ollama").reports.operation(
                 OperationRecord(
                     "ollama", "start", "request", 0, duration, outcome, "stopped"
                 )
             )
         for trigger in ["request", "idle", "manual", "idle"]:
-            runtime.record_operation(
+            runtime.instance("ollama").reports.operation(
                 OperationRecord("ollama", "stop", trigger, 0, 0.5, "ok", "stopped")
             )
 

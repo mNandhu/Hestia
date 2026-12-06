@@ -9,11 +9,15 @@ The instance holds the one current `Service` definition. Its driver, health
 check and lifecycle read it (`definition()`) whenever they act, so a tuning
 edit (`rebind`) is a single assignment, and a relinquished instance keeps
 reading its own definition.
+
+What the instance reports under its id (state changes, finished operations,
+proxied requests) goes through its one `ReportChannel`, which `relinquish`
+cuts.
 """
 
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
@@ -25,6 +29,55 @@ from hestia.services.health_check import ServiceHealth
 from hestia.services.history import OperationRecord
 from hestia.services.lifecycle_service import ServiceLifecycle
 from hestia.services.registry import Service
+
+# A finished proxied request: status sent (0 before headers), error kind, duration.
+RequestReport = Callable[[int, str | None, float], None]
+
+
+class ReportChannel:
+    """The one path by which an instance speaks for its service id (D19): its
+    lifecycle's state changes (`changed`), its finished starts and stops
+    (`operation`) and its proxied requests (`request`).
+
+    The instance set opens one per instance it builds and cuts it when it
+    relinquishes the instance: from then on a request or operation still
+    finishing on the old instance reports nothing, so only the id's current
+    instance speaks for it. The cut is checked when a report is delivered, so
+    a change queued before the cut and delivered after it is dropped too.
+
+    With no sinks (the default) it reports nothing: an instance built outside
+    an instance set."""
+
+    def __init__(
+        self,
+        *,
+        changed: Callable[[], None] | None = None,
+        operation: Callable[[OperationRecord], None] | None = None,
+        request: RequestReport | None = None,
+    ):
+        self._changed = changed
+        self._operation = operation
+        self._request = request
+        self._open = True
+
+    @property
+    def open(self) -> bool:
+        return self._open
+
+    def cut(self) -> None:
+        self._open = False
+
+    def changed(self) -> None:
+        if self._open and self._changed is not None:
+            self._changed()
+
+    def operation(self, rec: OperationRecord) -> None:
+        if self._open and self._operation is not None:
+            self._operation(rec)
+
+    def request(self, status: int, error_kind: str | None, duration_s: float) -> None:
+        if self._open and self._request is not None:
+            self._request(status, error_kind, duration_s)
 
 
 @dataclass(frozen=True)
@@ -51,6 +104,7 @@ class ServiceInstance:
     driver: Driver
     health: ServiceHealth
     lifecycle: ServiceLifecycle
+    reports: ReportChannel = field(default_factory=ReportChannel)
     problems: tuple[Problem, ...] = ()
     # Control actions (start/stop/restart) accepted for this instance and not
     # yet finished. Taken synchronously when the route accepts the action, so
@@ -71,6 +125,13 @@ class ServiceInstance:
             )
         self.service = service
 
+    def relinquish(self) -> None:
+        """A config edit replaced or removed this instance (D19). Leases
+        already granted finish here, but it no longer speaks for its id (its
+        report channel is cut) and never starts the service again."""
+        self.reports.cut()
+        self.lifecycle.relinquish()
+
 
 def build_instance(
     service: Service,
@@ -79,12 +140,11 @@ def build_instance(
     *,
     cwd: Path,
     environ: Mapping[str, str] = os.environ,
-    on_change: Callable[[ServiceInstance], None] | None = None,
-    on_operation: Callable[[ServiceInstance, OperationRecord], None] | None = None,
+    reports: ReportChannel | None = None,
 ) -> ServiceInstance:
-    """`on_change(instance)` runs (deferred, coalesced) after any change of the
-    instance's lifecycle state, counters or operation. `on_operation(instance,
-    record)` runs (deferred) once per finished start or stop."""
+    """The lifecycle reports through `reports`: state, counter and operation
+    changes (deferred, coalesced) and each finished start or stop (deferred)."""
+    reports = reports or ReportChannel()
     inst: ServiceInstance | None = None
 
     def definition() -> Service:
@@ -100,22 +160,18 @@ def build_instance(
     else:
         driver = NoneDriver()
     health = ServiceHealth(definition, client, driver)
-
-    def changed() -> None:
-        if on_change is not None and inst is not None:
-            on_change(inst)
-
-    def operation(rec: OperationRecord) -> None:
-        if on_operation is not None and inst is not None:
-            on_operation(inst, rec)
-
     inst = ServiceInstance(
         service=service,
         driver=driver,
         health=health,
         lifecycle=ServiceLifecycle(
-            definition, driver, health, on_change=changed, on_operation=operation
+            definition,
+            driver,
+            health,
+            on_change=reports.changed,
+            on_operation=reports.operation,
         ),
+        reports=reports,
         problems=problems,
     )
     return inst

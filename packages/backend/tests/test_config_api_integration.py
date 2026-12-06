@@ -449,14 +449,21 @@ async def test_removed_service_in_flight_request_finishes(tmp_path):
         await wait_for(lambda: inst.lifecycle.in_flight == 1)
 
         cfg = await get_config(c)
-        r = await jdelete(c, "/api/v1/config/services/plain", cfg["revision"])
-        assert r.status_code == 200
-        assert rt.instance("plain") is None and inst.lifecycle.relinquished
+        with rt.events.subscribe() as sub:
+            r = await jdelete(c, "/api/v1/config/services/plain", cfg["revision"])
+            assert r.status_code == 200
+            assert rt.instance("plain") is None and inst.lifecycle.relinquished
 
-        gate.set()
-        r = await asyncio.wait_for(streaming, 5)
-        assert r.status_code == 200 and r.text == "first last"
-        assert inst.lifecycle.in_flight == 0
+            gate.set()
+            r = await asyncio.wait_for(streaming, 5)
+            assert r.status_code == 200 and r.text == "first last"
+            assert inst.lifecycle.in_flight == 0
+            events = [(e.type, e.service_id) for e in await drain(sub)]
+        # The relinquished instance no longer speaks for `plain`: its lease
+        # release publishes nothing, and its request counts for nobody.
+        assert ("service.removed", "plain") in events
+        assert ("service.updated", "plain") not in events
+        assert "plain" not in rt.metrics.snapshot()["services"]
 
 
 # --- events and history ----------------------------------------------------------

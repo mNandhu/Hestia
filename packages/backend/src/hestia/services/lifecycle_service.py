@@ -45,6 +45,9 @@ Concurrency rules this module keeps:
 - Every start or stop produces one `OperationRecord` when it ends (ok, error or
   cancelled), built at that moment and handed to `on_operation` deferred. The
   trigger is whoever *claimed* the operation; callers that join keep it.
+  Records are authored here only, and count operations, not calls: a call
+  that runs no start or stop (a `start()` of a `ready` service, or one whose
+  observation stays undecided) produces none.
 """
 
 import asyncio
@@ -545,10 +548,9 @@ class ServiceLifecycle:
     def relinquish(self) -> None:
         """A config edit replaced or removed this instance (D19). It is left as
         it is: leases already granted finish here, and requests that reach it
-        while `ready` are still served. It never starts the service again and
-        its operation records are no longer wanted."""
+        while `ready` are still served. It never starts the service again.
+        (Its reports stop at the instance's channel, which is cut with it.)"""
         self._relinquished = True
-        self._on_operation = None
 
     @property
     def relinquished(self) -> bool:
@@ -665,8 +667,7 @@ class ServiceLifecycle:
 
     def _emit(self, rec: OperationRecord) -> None:
         hook = self._on_operation
-        if hook is None:
-            return  # relinquished meanwhile
+        assert hook is not None
         try:
             hook(rec)
         except BaseException:

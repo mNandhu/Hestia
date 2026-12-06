@@ -5,7 +5,14 @@ Control routes wait for the operation's final result, bounded by its own
 timeouts (`Runtime.control_bound_s`): 200 when it finished, whether it
 succeeded (`ok`) or failed (`ok: false` plus `error`); 202 `pending` when the
 bound passed first. The operation keeps running either way, and also if the
-client goes away; every start/stop ends with an SSE `operation.finished`.
+client goes away.
+
+History, metrics and SSE `operation.finished` count operations, not actions
+(D23): every start or stop the lifecycle runs ends with one record. An action
+that runs none (starting a `ready` service, a start or stop settled by its
+observation from `unknown`, or refused with 409 `state_unknown`) adds no
+record. Every action's outcome is this response or, after a 202, the SSE
+`action.finished` with the response's `action_id`.
 """
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -47,6 +54,10 @@ class OperationResultView(BaseModel):
 
     service_id: str
     action: ControlAction
+    action_id: str = Field(
+        description="Names this action in its SSE `action.finished`, which "
+        "reports how a 202 action ended."
+    )
     ok: bool = Field(description="True once the action finishes successfully.")
     pending: bool = Field(
         description="True if the action is still running after the API stops waiting."
@@ -93,6 +104,7 @@ async def _control(
     return OperationResultView(
         service_id=service_id,
         action=action,
+        action_id=r.action_id,
         ok=r.ok,
         pending=r.pending,
         error=error_view(r.error),

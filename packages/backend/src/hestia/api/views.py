@@ -8,7 +8,7 @@ it. Views never carry command output (D16).
 import time
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from hestia.services.driver_base import (
     Observation,
@@ -17,13 +17,18 @@ from hestia.services.driver_base import (
     OperationError,
     OperationErrorKind,
 )
+from hestia.services.events import ActionRecord, ControlAction
 from hestia.services.history import (
     ConfigChangeRecord,
     OperationOutcome,
     OperationRecord,
     OperationTrigger,
 )
-from hestia.services.lifecycle_service import LifecycleState, OperationKind
+from hestia.services.lifecycle_service import (
+    LifecycleErrorKind,
+    LifecycleState,
+    OperationKind,
+)
 from hestia.services.registry import DriverKind, ReadinessMode
 from hestia.services.service_instance import ServiceInstance
 
@@ -227,6 +232,42 @@ class ServiceRemovedEvent(BaseModel):
     service_id: str
 
 
+class ActionRecordView(BaseModel):
+    """How a control action ended (SSE `action.finished`). Not an operation
+    record: an action may run no start or stop, or both (restart)."""
+
+    action_id: str = Field(description="The `action_id` from the control response.")
+    service_id: str
+    action: ControlAction
+    ok: bool = Field(description="True if the action finished successfully.")
+    error: OperationErrorView | None = Field(
+        description="The start or stop that failed, if one did."
+    )
+    refused: LifecycleErrorKind | None = Field(
+        description="Set if the lifecycle refused the action (e.g. `state_unknown`)."
+    )
+
+
+def action_record_view(rec: ActionRecord) -> ActionRecordView:
+    return ActionRecordView(
+        action_id=rec.action_id,
+        service_id=rec.service_id,
+        action=rec.action,
+        ok=rec.ok,
+        error=error_view(rec.error),
+        refused=rec.refused,  # type: ignore[arg-type]
+    )
+
+
+class ActionFinishedEvent(BaseModel):
+    """`event: action.finished` — a control action ended (after a 202, its
+    end). The service's state follows in a `service.updated`."""
+
+    v: int
+    seq: int
+    action: ActionRecordView
+
+
 class OperationFinishedEvent(BaseModel):
     """`event: operation.finished` — a start or stop ended."""
 
@@ -257,6 +298,7 @@ StreamEvent = (
     | ServiceUpdatedEvent
     | ServiceRemovedEvent
     | OperationFinishedEvent
+    | ActionFinishedEvent
     | ConfigChangedEvent
     | ResetEvent
 )
