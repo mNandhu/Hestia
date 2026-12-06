@@ -4,6 +4,11 @@
 (complete response), `disconnected` (ended early without an error),
 `cancelled` (the task was cancelled, e.g. client gone or shutdown) or `error`.
 Paths are logged without the query string (it may carry tokens).
+
+Websocket sessions get one line when they end, with `method=WS`: `status` is
+101 once accepted, or the refusal's status (403 for a close before accept);
+`response_bytes` counts message payloads sent to the client; a session that
+got an answer and ended without an error is `finished`.
 """
 
 import asyncio
@@ -23,7 +28,7 @@ class AccessLog:
         self.listener = listener
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
 
@@ -32,20 +37,35 @@ class AccessLog:
         response_bytes = 0
         finished = False
         outcome: str | None = None
-        method = scope["method"]
+        socket = scope["type"] == "websocket"
+        method = "WS" if socket else scope["method"]
 
         async def log_send(message: Message) -> None:
             nonlocal status, response_bytes, finished
             await send(message)
-            if message["type"] == "http.response.start":
+            kind = message["type"]
+            if kind in ("http.response.start", "websocket.http.response.start"):
                 status = message["status"]
-            elif message["type"] == "http.response.body":
+            elif kind == "http.response.body":
                 if method != "HEAD":
                     response_bytes += len(message.get("body", b""))
                 finished = not message.get("more_body", False)
+            elif kind == "websocket.accept":
+                status = 101
+            elif kind == "websocket.send":
+                data = message.get("bytes")
+                if data is None:
+                    data = (message.get("text") or "").encode()
+                response_bytes += len(data)
+            elif kind == "websocket.http.response.body":
+                response_bytes += len(message.get("body", b""))
+            elif kind == "websocket.close" and not status:
+                status = 403  # refused before accept
 
         try:
             await self.app(scope, receive, log_send)
+            # A socket that got an answer (accepted or refused) ran its course.
+            finished = finished or (socket and status != 0)
         except asyncio.CancelledError:
             outcome = "cancelled"
             raise

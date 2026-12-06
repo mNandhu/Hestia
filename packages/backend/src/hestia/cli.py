@@ -212,7 +212,11 @@ async def serve_listeners(
             for listener in getattr(s, "servers", ()):
                 listener.close()
             for connection in list(s.server_state.connections):
-                connection.shutdown()
+                # Websockets are left to uvicorn's own shutdown (1012), once
+                # the admin server is done: its websocket `shutdown()` can't
+                # be called twice on a socket still flushing to a slow reader.
+                if not _is_websocket(connection):
+                    connection.shutdown()
 
     def force() -> None:
         app.state.runtime.closing = True
@@ -267,6 +271,13 @@ async def serve_listeners(
     await asyncio.gather(admin_task, return_exceptions=True)
     proxy_srv.should_exit = True
     await proxy_task
+
+
+def _is_websocket(connection: object) -> bool:
+    # uvicorn's websocket protocols (sans-I/O, wsproto / legacy websockets).
+    return hasattr(connection, "handshake_complete") or hasattr(
+        connection, "handshake_completed_event"
+    )
 
 
 if __name__ == "__main__":

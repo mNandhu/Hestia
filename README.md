@@ -13,7 +13,8 @@ client ──► hestia:8080/services/ollama/api/chat ──► http://<ollama-h
 
 ## Status
 
-The gateway includes a streaming proxy, wake/sleep lifecycle and management API.
+The gateway includes a streaming proxy (HTTP and websockets), wake/sleep lifecycle
+and management API.
 The dashboard shows live service state and operation history, runs start/stop/restart
 actions, and edits the service registry.
 

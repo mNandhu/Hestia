@@ -37,7 +37,8 @@ appended, and its proto and host. Owner: `api/proxy.py` →
 buffered. Required for LLM tokens and SSE.
 
 **In flight** — a proxied request from admission until its response stream is
-closed (finished, failed, or client gone): it holds a **Lease**. Counted per
+closed (finished, failed, or client gone): it holds a **Lease**. A proxied
+websocket is in flight from admission until either side closes it. Counted per
 Service instance. Owner: `services/activity.py` (`ServiceActivity`), updated by
 the lifecycle.
 

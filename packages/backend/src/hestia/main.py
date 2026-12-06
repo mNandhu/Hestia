@@ -132,5 +132,6 @@ def create_app(
         return {"status": "ok"}
 
     app.include_router(proxy.router)
+    app.router.routes.extend(proxy.socket_routes)
     app.add_middleware(AccessLog, listener="proxy")
     return app

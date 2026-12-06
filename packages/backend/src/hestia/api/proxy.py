@@ -1,14 +1,18 @@
-"""/services/<id>/<path> — transparent proxy route. Logic lives in services.proxy_stream;
-this maps its errors to HTTP."""
+"""/services/<id>/<path> — transparent proxy routes for HTTP and websockets.
+Logic lives in services.proxy_stream / proxy_socket; this maps their errors to
+HTTP."""
 
 import math
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response
+from starlette.routing import WebSocketRoute
+from starlette.types import Receive, Scope, Send
 
 from hestia.api.errors import error_response as api_error_response
 from hestia.core.config import PROXY_PREFIX
 from hestia.services.lifecycle_service import AdmissionError
+from hestia.services.proxy_socket import ProxySocket
 from hestia.services.proxy_stream import ProxyResponse, UpstreamError
 from hestia.services.runtime import Runtime, get_runtime
 
@@ -45,6 +49,45 @@ async def proxy(
         record_request=inst.reports.request,
         trusted_proxies=rt.settings.trusted_proxies,
     )
+
+
+async def proxy_socket(scope: Scope, receive: Receive, send: Send) -> None:
+    """Raw ASGI websocket endpoint for the same paths (a FastAPI websocket
+    route would wrap the channel; the proxy needs it as is)."""
+    rt: Runtime = scope["app"].state.runtime
+    params = scope.get("path_params", {})
+    service_id = params["service_id"]
+    inst = rt.instance(service_id)
+    if inst is None:
+        response = api_error_response(
+            404, "unknown_service", f"unknown service {service_id!r}"
+        )
+        if "websocket.http.response" in scope.get("extensions", {}):
+            await response(scope, receive, send)
+        else:
+            await send({"type": "websocket.close", "code": 1008})
+        return
+    await ProxySocket(
+        inst.lifecycle,
+        inst.service,
+        params.get("path", ""),
+        error_response,
+        record_request=inst.reports.request,
+        trusted_proxies=rt.settings.trusted_proxies,
+    )(scope, receive, send)
+
+
+class _SocketEndpoint:
+    """Not a function, so Starlette's WebSocketRoute runs it as raw ASGI."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        await proxy_socket(scope, receive, send)
+
+
+socket_routes = [
+    WebSocketRoute(PROXY_PREFIX + "/{service_id}", _SocketEndpoint()),
+    WebSocketRoute(PROXY_PREFIX + "/{service_id}/{path:path}", _SocketEndpoint()),
+]
 
 
 def error_response(e: AdmissionError | UpstreamError) -> Response:

@@ -126,8 +126,9 @@ regression test before the squash.
 
 ## Phase 5 — Websockets
 
-- [ ] **P5.1** Websocket proxy on `/services/<id>/...`; open sockets count as in flight
-- [ ] **P5.2** Route a ComfyUI client through Hestia; verify long cold start + header passthrough
+- [x] **P5.1** Websocket proxy on `/services/<id>/...`; open sockets count as in flight. `services/proxy_socket.py` (`ProxySocket`, raw ASGI `WebSocketRoute`s): admission like a request (waits out a cold start, a client leaving frees its slot), upstream via the `websockets` client (no env proxy, HTTP's request headers minus `Sec-WebSocket-*`, subprotocols passed through), HTTP denial responses before accept (admission/upstream errors; the upstream's own refusal relayed), messages relayed both ways, close codes and reasons mapped (drop without close frame → 1014), upstream redirects relayed not followed, a client leaving during the upstream handshake frees the lease, upstream writes bounded by `read_s`. Lease held for the socket's life; shutdown closes sockets with 1012. Access log and metrics cover sockets. D29. `test_websocket_live.py`; SIGTERM with an open socket checked by hand (exit 0 in 0.4 s). Reviewed by GPT-6.2 Sol and Opus; fixes folded in ("Proxy websockets on the service routes")
+  - Consequence to watch: an open socket (a ComfyUI browser tab) blocks idle stop, makes a non-forced stop drain until it closes, and gets lifecycle config edits for that service a 409. A per-service socket idle limit is a possible follow-up if that bites
+- [ ] **P5.2** Route a ComfyUI client through Hestia; verify long cold start + header passthrough. Live check; needs the ComfyUI host (with or after X3). Check ComfyUI's origin check against the forwarded `Origin` and `Host`
 
 ## Later (unscheduled)
 

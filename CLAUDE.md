@@ -81,7 +81,8 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
 - **Every admitted proxy request holds a lifecycle `Lease` released exactly once**,
   however it ends (success, upstream error, client disconnect, a response body never
   iterated). `ProxyResponse.__call__` owns it from grant to release; idle stop trusts
-  this. Never read the request body before admission.
+  this. Never read the request body before admission. Websockets
+  (`services/proxy_socket.py`, `ProxySocket`) hold theirs until either side closes.
 - **Close upstream responses inside a shielded cancel scope** — on client
   disconnect the relay runs in a cancelled scope.
 - **Cancel request tasks through their AnyIO scopes** (`serve_listeners`). Raw
@@ -112,7 +113,10 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
 - `tests/command_service.py` (`Marker`): a `command` service run by real tiny shell
   commands around a marker file; use it for lifecycle tests through the app.
 - `httpx.ASGITransport` buffers the full response — streaming/disconnect behavior
-  is only tested for real in the `test_*_live.py` files.
+  is only tested for real in the `test_*_live.py` files. Websockets too
+  (`test_websocket_live.py`, real uvicorn on both hops). uvicorn reports a client
+  that dropped without a close frame as 1005, not 1006, and logs "returned without
+  completing handshake" after every denial response.
 - `test_serve_live.py` runs signal cases in `tests/serve_child.py`. The child patches
   `uvicorn.Server.startup` (bound ports) and `HttpToolsProtocol._start_asgi_task`
   (pending-request case), so check it on uvicorn upgrades.

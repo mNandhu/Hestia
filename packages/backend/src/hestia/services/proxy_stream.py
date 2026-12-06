@@ -26,7 +26,7 @@ from urllib.parse import quote, unquote_to_bytes, urlsplit, urlunsplit
 
 import anyio
 import httpx
-from starlette.requests import ClientDisconnect, Request
+from starlette.requests import ClientDisconnect, HTTPConnection, Request
 from starlette.responses import Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
@@ -71,6 +71,7 @@ _REPLACED_REQUEST_HEADERS = frozenset(
         b"x-forwarded-prefix",
     }
 )
+_HTTP_SCHEME = {"ws": "http", "wss": "https"}
 _RAW_PATH_BYTE = re.compile(rb"%[0-9a-fA-F]{2}|.", re.DOTALL)
 
 
@@ -148,22 +149,23 @@ def _is_trusted(host: str | None, trusted: Sequence[IPNetwork]) -> bool:
     return any(ip.version == net.version and ip in net for net in trusted)
 
 
-def _joined(request: Request, name: str) -> str:
+def _joined(request: HTTPConnection, name: str) -> str:
     return ", ".join(v for v in request.headers.getlist(name) if v.strip())
 
 
-def _last(request: Request, name: str) -> str:
+def _last(request: HTTPConnection, name: str) -> str:
     """The entry nearest the trusted hop, for single-valued headers."""
     values = [v.strip() for v in _joined(request, name).split(",")]
     return next((v for v in reversed(values) if v), "")
 
 
 def _request_headers(
-    request: Request, service: Service, trusted: Sequence[IPNetwork] = ()
+    request: HTTPConnection, service: Service, trusted: Sequence[IPNetwork] = ()
 ) -> list[tuple[bytes, bytes]]:
     """Upstream request headers. From a peer outside `trusted` (the default),
     incoming `X-Forwarded-*` values are ignored: anyone can send them. A trusted
-    peer's chain is extended with the peer, and its proto and host are kept."""
+    peer's chain is extended with the peer, and its proto and host are kept.
+    A websocket handshake reports `http`/`https`, as an HTTP request would."""
     headers = [
         (k, v)
         for k, v in strip_session_cookies(
@@ -180,7 +182,7 @@ def _request_headers(
     if xff:
         headers.append((b"x-forwarded-for", xff.encode("latin-1")))
     proto = (_last(request, "x-forwarded-proto") if believe else "") or (
-        request.url.scheme
+        _HTTP_SCHEME.get(request.url.scheme, request.url.scheme)
     )
     host = (_last(request, "x-forwarded-host") if believe else "") or (
         request.headers.get("host", "")
@@ -193,7 +195,7 @@ def _request_headers(
     return headers
 
 
-def _raw_path_suffix(request: Request, path: str) -> str:
+def _raw_path_suffix(request: HTTPConnection, path: str) -> str:
     if not path:
         return ""
     raw_path = request.scope.get("raw_path")
@@ -212,7 +214,7 @@ def _raw_path_suffix(request: Request, path: str) -> str:
 
 
 def _upstream_target(
-    service: Service, path: str, request: Request
+    service: Service, path: str, request: HTTPConnection
 ) -> tuple[str, bytes]:
     base = urlsplit(service.upstream_base)
     origin = urlunsplit((base.scheme, base.netloc, "", "", ""))
@@ -343,7 +345,7 @@ class ProxyResponse(Response):
 
 
 async def admit(
-    lifecycle: ServiceLifecycle, request: Request, receive: Receive
+    lifecycle: ServiceLifecycle, request: HTTPConnection, receive: Receive
 ) -> Lease | None:
     """Take a lease, waiting for a start if needed. Returns None if the client
     disconnected first, so its waiter slot is freed (D21). Raises AdmissionError.
@@ -391,12 +393,17 @@ def _abandon(acquiring: asyncio.Future) -> None:
     acquiring.add_done_callback(release)
 
 
+_DISCONNECT = frozenset({"http.disconnect", "websocket.disconnect"})
+
+
 async def _until_disconnect(receive: Receive) -> None:
     # For a bodyless request the first message is an empty `http.request`;
-    # the next one only comes when the client is gone. A failing receive()
-    # also means there's no client to answer.
+    # the next one only comes when the client is gone. A websocket handshake
+    # waiting to be accepted gets nothing but its disconnect (the caller has
+    # read `websocket.connect`). A failing receive() also means there's no
+    # client to answer.
     try:
-        while (await receive())["type"] != "http.disconnect":
+        while (await receive())["type"] not in _DISCONNECT:
             pass
     except Exception as e:
         log.debug("receive() failed while waiting for admission: %r", e)
