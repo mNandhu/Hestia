@@ -9,6 +9,7 @@ from hestia.core.config import Settings
 from hestia.services.command_runner import CommandRunner
 from hestia.services.driver_command import CommandDriver
 from hestia.services.registry import Registry, RegistryError
+from hestia.services.service_instance import command_problems
 
 
 def _check(settings: Settings, registry: Registry) -> int:
@@ -18,16 +19,16 @@ def _check(settings: Settings, registry: Registry) -> int:
     failed = False
     for service in registry.all():
         problems = (
-            CommandDriver(service, runner, cwd=cwd).missing_executables()
+            command_problems(CommandDriver(service, runner, cwd=cwd))
             if service.has_driver
-            else []
+            else ()
         )
         if problems:
             failed = True
-            for purpose, error in problems:
-                hint = f" — hint: {error.hint}" if error.hint else ""
+            for problem in problems:
+                hint = f" — hint: {problem.hint}" if problem.hint else ""
                 print(
-                    f"service {service.id!r}: {purpose}: {error}{hint}",
+                    f"service {service.id!r}: {problem.purpose}: {problem.message}{hint}",
                     file=sys.stderr,
                 )
         else:

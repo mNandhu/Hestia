@@ -21,7 +21,8 @@ from hestia.api.views import (
     operation_record_view,
     service_view,
 )
-from hestia.services.health_probe import probe
+from hestia.services.driver_base import Observation
+from hestia.services.health_check import PROBE_TIMEOUT_S, observe_endpoint
 from hestia.services.lifecycle_service import LifecycleError
 from hestia.services.runtime import (
     ControlAction,
@@ -127,13 +128,17 @@ async def service_health(service_id: str, rt: Runtime = Depends(get_runtime)):
     inst = _instance(rt, service_id)
     s = inst.service
     assert rt.client is not None
-    r = await probe(rt.client, s, inst.health.errors)
+    observation = await observe_endpoint(
+        rt.client, s, PROBE_TIMEOUT_S, inst.health.errors
+    )
+    assert observation.latency_ms is not None
+    ok = observation.state is Observation.RUNNING
     return HealthView(
         id=s.id,
-        ok=r.ok,
-        status_code=r.status_code,
-        latency_ms=r.latency_ms,
-        error=r.error,
+        ok=ok,
+        status_code=observation.status_code,
+        latency_ms=observation.latency_ms,
+        error=None if ok else observation.detail,
     )
 
 

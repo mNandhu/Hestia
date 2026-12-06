@@ -1,4 +1,4 @@
-"""ServiceHealth and probe() against real sockets (D11, D18, D22)."""
+"""ServiceHealth and the management health endpoint against real sockets."""
 
 import asyncio
 import contextlib
@@ -16,7 +16,6 @@ from hestia.services.driver_base import (
     ReadyResult,
 )
 from hestia.services.health_check import ProbeErrorLog, ServiceHealth, observe_http
-from hestia.services.health_probe import probe
 from hestia.services.registry import Service
 
 RUNNING, STOPPED, UNKNOWN = (
@@ -532,35 +531,51 @@ async def test_confirm_stopped_running_service_times_out(client):
     assert o.state is RUNNING
 
 
-# --- probe() ---
+# --- management health endpoint ---
 
 
-async def test_probe_http_ok_and_error(client):
+async def get_health_view(make_client, service):
+    config = {
+        "services": {service.id: service.model_dump(exclude={"id"}, exclude_unset=True)}
+    }
+    async with make_client(httpx.AsyncHTTPTransport(), config) as (client, _):
+        response = await client.get(f"/api/v1/services/{service.id}/health")
+    assert response.status_code == 200
+    body = response.json()
+    assert body.pop("id") == service.id
+    latency = body.pop("latency_ms")
+    assert isinstance(latency, float) and latency >= 0
+    return body
+
+
+async def test_probe_http_ok_and_error(make_client):
     async with http_server(200) as port:
-        r = await probe(client, svc(port))
-    assert r.ok and r.status_code == 200 and r.error is None
+        r = await get_health_view(make_client, svc(port))
+    assert r == {"ok": True, "status_code": 200, "error": None}
     async with http_server(503) as port:
-        r = await probe(client, svc(port))
-    assert not r.ok and r.status_code == 503 and r.error == "HTTP 503"
+        r = await get_health_view(make_client, svc(port))
+    assert r == {"ok": False, "status_code": 503, "error": "HTTP 503"}
 
 
-async def test_probe_respects_health_ok_status(client):
+async def test_probe_respects_health_ok_status(make_client):
     async with http_server(404) as port:
-        assert (await probe(client, svc(port, health_ok_status=[404]))).ok
-        assert not (await probe(client, svc(port))).ok
+        r = await get_health_view(make_client, svc(port, health_ok_status=[404]))
+        assert r == {"ok": True, "status_code": 404, "error": None}
+        r = await get_health_view(make_client, svc(port))
+        assert r == {"ok": False, "status_code": 404, "error": "HTTP 404"}
 
 
-async def test_probe_refused_has_error(client):
-    r = await probe(client, svc(free_port()))
-    assert not r.ok and r.error == "connection refused"
+async def test_probe_refused_has_error(make_client):
+    r = await get_health_view(make_client, svc(free_port()))
+    assert r == {"ok": False, "status_code": None, "error": "connection refused"}
 
 
-async def test_probe_null_health_path_uses_tcp(client):
+async def test_probe_null_health_path_uses_tcp(make_client):
     async with tcp_listener() as port:
-        r = await probe(client, svc(port, health_path=None))
-    assert r.ok and r.status_code is None and r.error is None
-    r = await probe(client, svc(free_port(), health_path=None))
-    assert not r.ok and r.error == "connection refused"
+        r = await get_health_view(make_client, svc(port, health_path=None))
+    assert r == {"ok": True, "status_code": None, "error": None}
+    r = await get_health_view(make_client, svc(free_port(), health_path=None))
+    assert r == {"ok": False, "status_code": None, "error": "connection refused"}
 
 
 def test_is_refused_ignores_unrelated_context():

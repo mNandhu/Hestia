@@ -33,6 +33,13 @@ class Problem:
     hint: str | None = None
 
 
+def command_problems(driver: CommandDriver) -> tuple[Problem, ...]:
+    return tuple(
+        Problem(error.kind, purpose, str(error), error.hint)
+        for purpose, error in driver.missing_executables()
+    )
+
+
 @dataclass(eq=False)
 class ServiceInstance:
     service: Service
@@ -80,10 +87,7 @@ def build_instance(
     problems: tuple[Problem, ...] = ()
     if service.driver == "command":
         command = CommandDriver(service, runner, cwd=cwd, environ=environ)
-        problems = tuple(
-            Problem(e.kind, purpose, str(e), e.hint)
-            for purpose, e in command.missing_executables()
-        )
+        problems = command_problems(command)
         driver = command
     else:
         driver = NoneDriver()
