@@ -130,8 +130,8 @@ class Child:
 
 
 @contextlib.asynccontextmanager
-async def serving(tmp_path: Path, gate: str):
-    (tmp_path / "hestia.yml").write_text(yaml.safe_dump({"services": {"plain": PLAIN}}))
+async def serving(tmp_path: Path, gate: str, plain: dict = PLAIN):
+    (tmp_path / "hestia.yml").write_text(yaml.safe_dump({"services": {"plain": plain}}))
     env = {k: v for k, v in os.environ.items() if not k.startswith("HESTIA_")}
     with (tmp_path / "stderr.log").open("wb") as stderr:
         proc = await asyncio.create_subprocess_exec(
@@ -338,3 +338,115 @@ async def test_a_signal_during_startup_stops_cleanly(tmp_path):
     assert "admin" not in child.ports
     assert refuses(child.proxy_port)
     assert result["closing"] and result["closed"]
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+async def test_a_service_port_serves_it_at_the_root_and_follows_edits(tmp_path):
+    port, moved = free_port(), free_port()
+    async with serving(tmp_path, "", {**PLAIN, "port": port}) as child:
+        await child.up()
+        await child.seen(f"listening port {port}")
+        async with httpx.AsyncClient(timeout=DEADLINE_S) as c:
+            r = await c.get(f"http://127.0.0.1:{port}/a/where")
+            assert r.text == "/a/where -"  # at the root: no prefix
+            r = await c.get(
+                f"http://127.0.0.1:{child.proxy_port}/services/plain/a/where"
+            )
+            assert r.text == "/a/where /services/plain"  # the shared path still works
+            async with child.admin() as admin:
+                revision = (await admin.get("/api/v1/config")).json()["revision"]
+                r = await admin.put(
+                    "/api/v1/config/services/plain",
+                    json={**PLAIN, "port": moved},
+                    headers={"If-Match": f'"{revision}"'},
+                )
+                assert r.status_code == 200, r.text
+            await child.seen(f"listening port {moved}")
+            assert (await c.get(f"http://127.0.0.1:{moved}/where")).text == "/where -"
+            for _ in range(100):
+                if refuses(port):
+                    break
+                await asyncio.sleep(0.05)
+            assert refuses(port)
+        await child.signal()
+        result = await child.exits()
+    assert result["closed"]
+    assert refuses(moved)
+
+
+async def until_refused(port: int) -> None:
+    for _ in range(100):
+        if refuses(port):
+            return
+        await asyncio.sleep(0.05)
+    assert refuses(port)
+
+
+async def put_plain(child: Child, body: dict) -> None:
+    async with child.admin() as admin:
+        revision = (await admin.get("/api/v1/config")).json()["revision"]
+        r = await admin.put(
+            "/api/v1/config/services/plain",
+            json=body,
+            headers={"If-Match": f'"{revision}"'},
+        )
+        assert r.status_code == 200, r.text
+
+
+def first_chunk(s: socket.socket) -> None:
+    data = b""
+    while b"first" not in data:
+        data += s.recv(4096)
+
+
+async def test_a_removed_port_drains_and_shutdown_still_ends_it(tmp_path):
+    port = free_port()
+    async with serving(tmp_path, "", {**PLAIN, "port": port}) as child:
+        await child.up()
+        await child.seen(f"listening port {port}")
+        with raw_request(port, "/stream") as s:
+            first_chunk(s)
+            await put_plain(child, PLAIN)  # the port is gone
+            await until_refused(port)
+            await child.signal()
+            await asyncio.sleep(0.5)
+            assert child.proc.returncode is None  # its stream keeps it draining
+            await child.signal()  # forced
+            result = await child.exits()
+    assert result["closed"] and result["in_flight"] == 0
+    assert all(result["streams_closed"])
+
+
+async def test_signals_drain_then_force_a_service_port(tmp_path):
+    port = free_port()
+    async with serving(tmp_path, "", {**PLAIN, "port": port}) as child:
+        await child.up()
+        await child.seen(f"listening port {port}")
+        with raw_request(port, "/stream") as s:
+            first_chunk(s)
+            await child.draining()
+            assert refuses(port)
+            await asyncio.sleep(0.5)
+            assert child.proc.returncode is None
+            await child.signal()
+            result = await child.exits()
+    assert result["closed"] and result["in_flight"] == 0
+
+
+async def test_a_port_removed_and_added_back_at_once_opens_again(tmp_path):
+    port = free_port()
+    async with serving(tmp_path, "", {**PLAIN, "port": port}) as child:
+        await child.up()
+        await child.seen(f"listening port {port}")
+        await put_plain(child, PLAIN)
+        await put_plain(child, {**PLAIN, "port": port})  # before uvicorn's next tick
+        await child.seen(f"listening port {port}", 2)
+        async with httpx.AsyncClient(timeout=DEADLINE_S) as c:
+            assert (await c.get(f"http://127.0.0.1:{port}/where")).text == "/where -"
+        await child.signal()
+        await child.exits()

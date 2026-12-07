@@ -32,6 +32,10 @@ operation: it runs while the Service is configured and is restarted when it exit
 sleeping managed Service (D31). It wakes the Service in the background and
 reloads into it once it's ready. API calls and websockets still wait.
 
+**Service port** — a Service's own listener (`port:`, D32): the Service at the
+root of `hestia:<port>`, for apps that break under `/services/<id>/`. Requests
+there go the Proxy route's way; that route keeps working too.
+
 **Proxy route** — `/services/<id>/<path>`. Forwards the method, raw path suffix
 when available, query and streaming body. It strips hop-by-hop headers and
 Hestia's session cookies, and sets its own forwarding headers: the peer's

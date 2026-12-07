@@ -1,7 +1,9 @@
 """Gateway commands for serving, validating config, and exporting the API schema."""
 
 import argparse
+import asyncio
 import json
+import logging
 import sys
 from pathlib import Path
 
@@ -10,8 +12,10 @@ from pydantic import ValidationError
 from hestia.core.config import Settings
 from hestia.services.command_runner import CommandRunner
 from hestia.services.driver_command import CommandDriver
-from hestia.services.registry import Registry, RegistryError
+from hestia.services.registry import Registry, RegistryError, port_issues
 from hestia.services.service_instance import command_problems
+
+_log = logging.getLogger("hestia.ports")
 
 
 def _check(settings: Settings, registry: Registry) -> int:
@@ -19,13 +23,15 @@ def _check(settings: Settings, registry: Registry) -> int:
     cwd = settings.config_path.parent
     ok = []
     failed = False
+    port_problems = port_issues(registry.all(), _reserved(settings, settings.port))
     for service in registry.all():
         problems = (
             command_problems(CommandDriver(lambda s=service: s, runner, cwd=cwd))
             if service.has_driver
             else ()
         )
-        if problems:
+        port_issue = port_problems.get(service.id)
+        if problems or port_issue:
             failed = True
             for problem in problems:
                 hint = f" — hint: {problem.hint}" if problem.hint else ""
@@ -33,6 +39,8 @@ def _check(settings: Settings, registry: Registry) -> int:
                     f"service {service.id!r}: {problem.purpose}: {problem.message}{hint}",
                     file=sys.stderr,
                 )
+            if port_issue:
+                print(f"service {service.id!r}: port: {port_issue}", file=sys.stderr)
         else:
             ok.append(service.id)
     if failed:
@@ -46,6 +54,11 @@ def _check(settings: Settings, registry: Registry) -> int:
     elif warning := settings.api_key_warning():
         print(f"hestia: warning: {warning}", file=sys.stderr)
     return 0
+
+
+def _reserved(settings: Settings, proxy_port: int) -> dict[int, str]:
+    """Hestia's own listeners, which no service `port:` may take (D32)."""
+    return {settings.admin_port: "the dashboard", proxy_port: "the proxy"}
 
 
 def _openapi(output: Path, *, check: bool) -> int:
@@ -115,21 +128,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"hestia: {error}", file=sys.stderr)
         return 2
 
-    import asyncio
+    port = getattr(args, "port", None)
+    proxy_port = settings.port if port is None else port
+    # A service port on the dashboard's would take it first (D32): refuse.
+    for sid, msg in port_issues(
+        registry.all(), _reserved(settings, proxy_port)
+    ).items():
+        print(f"hestia: service {sid!r}: port: {msg}", file=sys.stderr)
+        return 2
 
     from hestia.main import create_app
 
     app = create_app(settings, registry)
     if warning := settings.api_key_warning():
         print(f"hestia: warning: {warning}", file=sys.stderr)
-    port = getattr(args, "port", None)
     asyncio.run(
         serve_listeners(
             app,
-            proxy=(
-                getattr(args, "host", None) or settings.host,
-                settings.port if port is None else port,
-            ),
+            proxy=(getattr(args, "host", None) or settings.host, proxy_port),
             admin=(settings.admin_bind_host, settings.admin_port),
         )
     )
@@ -155,7 +171,6 @@ async def serve_listeners(
     waits for the request tasks to end before the lifespan shutdown closes
     the runtime (no `force_exit`, which would skip it). Either server exiting
     (e.g. its port is taken) stops both."""
-    import asyncio
     import contextlib
     import signal
 
@@ -203,12 +218,17 @@ async def serve_listeners(
     # The proxy hop reads `X-Forwarded-*` itself, by `HESTIA_TRUSTED_PROXIES`
     # (proxy_stream); uvicorn must not rewrite the client address or scheme.
     proxy_srv = server(app, proxy, "on", proxy_headers=False)
+    # Services' own ports (D32): like the proxy, on its host.
+    ports = PortListeners(
+        app, proxy[0], lambda asgi: server(asgi, proxy, "off", proxy_headers=False)
+    )
     # Backstop: an SSE client that stopped reading can't hold shutdown forever.
     admin_srv = server(app.state.admin, admin, "off", timeout_graceful_shutdown=10)
     events = app.state.runtime.events
 
     def stop_listening() -> None:
-        for s in (admin_srv, proxy_srv):
+        ports.stop_accepting()
+        for s in (admin_srv, proxy_srv, *ports.servers()):
             for listener in getattr(s, "servers", ()):
                 listener.close()
             for connection in list(s.server_state.connections):
@@ -225,7 +245,7 @@ async def serve_listeners(
         admin_srv.should_exit = True
         # Aborted first, so the cancelled requests see a disconnected client
         # (uvicorn logs nothing for them) and no close waits on its buffer.
-        for s in (admin_srv, proxy_srv):
+        for s in (admin_srv, proxy_srv, *ports.servers()):
             for connection in list(s.server_state.connections):
                 connection.transport.abort()
         for request in list(requests):
@@ -265,12 +285,151 @@ async def serve_listeners(
     bound_socket = proxy_srv.servers[0].sockets[0]
     app.state.runtime.proxy_port = bound_socket.getsockname()[1]
     admin_task = asyncio.create_task(admin_srv.serve())
+    while not admin_srv.started and not admin_task.done():
+        await asyncio.sleep(0.05)
+    # After the dashboard's listener: a port can't keep it from starting.
+    if not admin_srv.should_exit and not admin_task.done():
+        ports.follow()
     await asyncio.wait([proxy_task, admin_task], return_when=asyncio.FIRST_COMPLETED)
     events.close()
     admin_srv.should_exit = True
     await asyncio.gather(admin_task, return_exceptions=True)
+    # Before the proxy: their requests need its lifespan (the runtime).
+    await ports.aclose()
     proxy_srv.should_exit = True
     await proxy_task
+
+
+class PortListeners:
+    """The listeners of services with a `port:` (D32), kept in step with the
+    registry: `follow()` opens the ports of the current one and then follows
+    each config write. A port that can't be bound (taken by another process)
+    is logged and tried again at the next write. A removed port stops taking
+    connections at once; its open ones finish (or get 1012, for websockets)."""
+
+    def __init__(self, app, host: str, make_server) -> None:
+        self._app = app
+        self._runtime = app.state.runtime
+        self._host = host
+        self._make_server = make_server
+        self._open: dict[int, _PortServer] = {}
+        self._closing: list[_PortServer] = []
+        self._follower: asyncio.Task | None = None
+
+    def servers(self) -> list:
+        return [p.server for p in (*self._open.values(), *self._closing)]
+
+    def follow(self) -> None:
+        self._sync()
+
+        async def follow() -> None:
+            changed = self._runtime.registry_changed
+            while True:
+                await changed.wait()
+                changed.clear()
+                try:
+                    self._sync()
+                except Exception:
+                    _log.exception("service ports: following the config failed")
+
+        self._follower = asyncio.create_task(follow())
+
+    def stop_accepting(self) -> None:
+        """Shutdown's first step: no new connections on any service port, and
+        no new ports."""
+        if self._follower is not None:
+            self._follower.cancel()
+        for p in (*self._open.values(), *self._closing):
+            p.stop_accepting()
+
+    def _sync(self) -> None:
+        wanted = {
+            s.port: s.id for s in self._runtime.registry.all() if s.port is not None
+        }
+        self._closing = [p for p in self._closing if not p.task.done()]
+        for port in [p for p in self._open if p not in wanted]:
+            p = self._open.pop(port)
+            # Its socket closes now, not at uvicorn's next tick: a write that
+            # adds the port again right away can bind it.
+            p.stop_accepting()
+            self._closing.append(p)
+            _log.info("port %d: closed (no service has it now)", port)
+        for port, sid in wanted.items():
+            if port in self._open:
+                continue
+            try:
+                sockets = _bind(self._host, port)
+            except OSError as e:
+                _log.error("%s: can't listen on port %d: %s", sid, port, e)
+                continue
+            from hestia.api.service_port import service_port_app
+
+            server = self._make_server(service_port_app(self._app, self._runtime, port))
+            task = asyncio.create_task(server.serve(sockets=sockets))
+            p = _PortServer(port, server, task, sockets)
+            task.add_done_callback(lambda t, p=p: self._ended(p))
+            self._open[port] = p
+            _log.info("%s: listening on port %d", sid, port)
+
+    def _ended(self, p: "_PortServer") -> None:
+        if self._open.get(p.port) is p:
+            del self._open[p.port]  # tried again at the next config write
+        if p.closed_early or p.task.cancelled():
+            return
+        if (e := p.task.exception()) is not None:
+            _log.error("port %d: listener failed: %r", p.port, e)
+
+    async def aclose(self) -> None:
+        self.stop_accepting()
+        tasks = [p.task for p in (*self._open.values(), *self._closing)]
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class _PortServer:
+    def __init__(self, port: int, server, task: asyncio.Task, sockets: list) -> None:
+        self.port = port
+        self.server = server
+        self.task = task
+        self.sockets = sockets
+        # Stopped before uvicorn started on its sockets (its startup then
+        # fails on them: expected, not logged).
+        self.closed_early = False
+
+    def stop_accepting(self) -> None:
+        self.server.should_exit = True
+        listeners = getattr(self.server, "servers", None)
+        if listeners:
+            for listener in listeners:
+                listener.close()
+        else:
+            self.closed_early = True
+            for sock in self.sockets:
+                sock.close()
+
+
+def _bind(host: str, port: int) -> list:
+    """Every address `host` resolves to, as asyncio binds the proxy's."""
+    import socket
+
+    infos = socket.getaddrinfo(
+        host or None, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE
+    )
+    sockets: list[socket.socket] = []
+    try:
+        for family, kind, proto, _, address in dict.fromkeys(infos):
+            sock = socket.socket(family, kind, proto)
+            sockets.append(sock)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.bind(address)
+            sock.listen(2048)
+            sock.setblocking(False)
+    except OSError:
+        for sock in sockets:
+            sock.close()
+        raise
+    return sockets
 
 
 def _is_websocket(connection: object) -> bool:

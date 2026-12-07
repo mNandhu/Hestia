@@ -244,6 +244,16 @@ when it exits and ends it with the service; the upstream names its local end.
 - `readiness: tcp` is refused with a tunnel (its local port accepts while the far
   end is down): give the service a `health_path` or a `status` command.
 
+### A service on its own port
+
+An app whose pages use root-absolute paths (`comfyui-login` redirects and posts
+to `/login`) breaks under `/services/<id>/`. Give it `port: <n>` in `hestia.yml`
+and open `http://hestia:<n>/`: Hestia serves it at the root of that port too
+(D32), with the same wake page, leases and idle stop. The port opens and closes
+with config edits, no restart. In this Compose setup it is on the tailnet like
+the proxy port; for HTTPS, add a `tailscale serve` mapping for it as above
+(`--https=<other port> http://127.0.0.1:<n>`).
+
 ### Quoting through `ssh`
 
 Hestia runs commands as argv lists without a local shell, but `ssh` is different.

@@ -89,6 +89,8 @@ FIELD_TIERS: dict[str, EditTier] = {
     # `Origin` is rewritten to the upstream's (both change who can reach it).
     "tls_ca": "routing",
     "rewrite_origin": "routing",
+    # Opens a listener on Hestia's host (D32).
+    "port": "routing",
     # Runs code on other hosts.
     "driver": "exec",
     "start": "exec",
@@ -179,6 +181,10 @@ class Service(BaseModel):
     # Hestia's own (same-origin), for apps that compare `Origin` with `Host`.
     # A cross-site `Origin` still goes through unchanged.
     rewrite_origin: bool = False
+    # Also serve this service at the root of its own listener, on Hestia's
+    # proxy host (D32): for apps that use root-absolute paths, which break
+    # under `/services/<id>/`. That path keeps working.
+    port: int | None = Field(default=None, ge=1, le=65535, strict=True)
 
     # --- lifecycle (D7, D10–D13, D20–D22) ---
     driver: DriverKind = "none"
@@ -424,6 +430,10 @@ class Registry:
                     f"service {sid!r}: {msg}", [ConfigIssue(("env",), msg)]
                 )
             services.append(service)
+        for sid, msg in port_issues(services).items():
+            raise RegistryError(
+                f"service {sid!r}: port: {msg}", [ConfigIssue(("port",), msg)]
+            )
         return cls(services)
 
     @classmethod
@@ -440,6 +450,43 @@ class Registry:
         registry = cls.from_dict(data, environ)
         registry.revision = config_revision(raw)
         return registry
+
+
+def port_issues(
+    services: Sequence[Service], reserved: Mapping[int, str] | None = None
+) -> dict[str, str]:
+    """What's wrong with each service's `port:` (D32), by service id: Hestia's
+    own listeners (`reserved`, e.g. `{8080: "the proxy"}`), a port another
+    service has too (all of them get it: any may be the edit), or the port of
+    a loopback upstream (a tunnel's local end): Hestia would take it first
+    and proxy to itself."""
+    reserved = reserved or {}
+    owners: dict[int, list[str]] = {}
+    for s in services:
+        if s.port is not None:
+            owners.setdefault(s.port, []).append(s.id)
+    local = {
+        _upstream_port(s): s.id
+        for s in services
+        if _is_loopback(urlsplit(s.upstream_base).hostname)
+    }
+    issues: dict[str, str] = {}
+    for s in services:
+        if s.port is None:
+            continue
+        others = [o for o in owners[s.port] if o != s.id]
+        if s.port in reserved:
+            issues[s.id] = f"{s.port} is {reserved[s.port]}'s"
+        elif others:
+            issues[s.id] = f"{s.port} is also set on " + ", ".join(map(repr, others))
+        elif s.port in local:
+            issues[s.id] = f"{s.port} is the local port of {local[s.port]!r}'s upstream"
+    return issues
+
+
+def _upstream_port(s: Service) -> int:
+    parts = urlsplit(s.upstream_base)
+    return parts.port or (443 if parts.scheme == "https" else 80)
 
 
 def _issues(e: ValidationError) -> list[ConfigIssue]:

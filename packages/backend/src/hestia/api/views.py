@@ -66,6 +66,8 @@ class ServiceView(BaseModel):
     id: str
     upstream: str
     health_path: str | None
+    # Its own listener port, where it's served at the root (D32), if any.
+    port: int | None
     driver: DriverKind
     # Lifecycle state; None for driver `none` (Hestia doesn't track it).
     state: LifecycleState | None
@@ -128,6 +130,7 @@ def service_view(inst: ServiceInstance) -> ServiceView:
         id=s.id,
         upstream=s.upstream_base,
         health_path=s.health_path,
+        port=s.port,
         driver=s.driver,
         state=lc.state if lc.manages_lifecycle else None,
         state_age_s=round(lc.state_for(), 1) if lc.manages_lifecycle else None,

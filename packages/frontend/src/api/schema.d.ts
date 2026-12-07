@@ -725,6 +725,8 @@ export interface components {
             max_waiting: number | null;
             /** Open Sockets */
             open_sockets: number;
+            /** Port */
+            port: number | null;
             /** Problems */
             problems: components["schemas"]["ServiceProblemView"][];
             /**

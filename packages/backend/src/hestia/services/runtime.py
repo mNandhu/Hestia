@@ -86,6 +86,9 @@ class Runtime:
         self.client: httpx.AsyncClient | None = None
         self.runner: CommandRunner | None = None
         self.events = EventBus()
+        # Set on every registry swap (a config write); the per-service
+        # listeners (D32) clear it and follow the new `port:` fields.
+        self.registry_changed = asyncio.Event()
         self.history = History()
         self.metrics = Metrics()
         # The running instances and the registry they were built from; empty
@@ -95,6 +98,7 @@ class Runtime:
             build=self.build,
             reconcile=self._reconcile,
             release=self._release,
+            swapped=self.registry_changed.set,
             history=self.history,
             metrics=self.metrics,
             events=self.events,
@@ -130,6 +134,20 @@ class Runtime:
     def environ(self) -> Mapping[str, str]:
         """Where commands' `env:` values come from (and where names must exist)."""
         return self._environ
+
+    def reserved_ports(self) -> dict[int, str]:
+        """Hestia's own listeners, which no service `port:` may take (D32)."""
+        return {
+            self.settings.admin_port: "the dashboard",
+            self.proxy_port or self.settings.port: "the proxy",
+        }
+
+    def service_on_port(self, port: int) -> ServiceInstance | None:
+        """The service whose `port:` this is now (D32)."""
+        for inst in self.instance_set.instances.values():
+            if inst.service.port == port:
+                return inst
+        return None
 
     def instance(self, service_id: str) -> ServiceInstance | None:
         return self.instance_set.get(service_id)

@@ -595,3 +595,23 @@ def test_is_refused_follows_explicit_cause():
             raise httpx.ConnectError("refused") from inner
     except httpx.ConnectError as e:
         assert is_refused(e)
+
+
+async def test_an_http_look_waits_for_the_tunnel_first():
+    # Boot: the tunnel and the first look start together (D30). A look that
+    # doesn't wait sees the tunnel's port refuse and calls a running service
+    # "up but not ready".
+    up = asyncio.Event()
+
+    async def tunnel_up(timeout_s: float) -> None:
+        assert timeout_s <= 0.5
+        await asyncio.sleep(0.05)
+        up.set()
+
+    transport = httpx.MockTransport(
+        lambda r: httpx.Response(200 if up.is_set() else 502)
+    )
+    async with httpx.AsyncClient(transport=transport) as c:
+        h = health(svc(1, health_path="/ok"), c, upstream_ready=tunnel_up)
+        a = await h.assess()
+    assert a.ready

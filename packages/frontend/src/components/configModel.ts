@@ -49,6 +49,7 @@ export const sections: { tier: Tier; title: string; description: string; fields:
     description: "Hestia won't change these while the service is busy.",
     fields: [
       { key: 'upstream', label: 'Upstream', mono: true, wide: 's2' },
+      { key: 'port', label: 'Own port', kind: 'integer', nullable: true, unset: true, hint: 'Also serve it at the root of this port on Hestia, for apps that break under /services/<id>/. Leave empty for none.' },
       {
         key: 'readiness', label: 'Ready when', nullable: true, unset: true,
         options: {

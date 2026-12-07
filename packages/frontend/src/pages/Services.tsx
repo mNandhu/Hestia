@@ -165,7 +165,7 @@ function Row({ s, selected, history, now, since, proxyPort, control, open }: Row
       <td className="c-idle"><Idle s={s} now={now} /></td>
       <td>
         <div className="row-actions" onClick={e => e.stopPropagation()}>
-          <CopyServiceUrl id={s.id} port={proxyPort} iconOnly />
+          <CopyServiceUrl id={s.id} ownPort={s.port} port={proxyPort} iconOnly />
           {managed(s) &&
             ACTIONS.map(a => (
               <button

@@ -84,7 +84,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
             </div>
           </div>
           <div className="acts">
-            <CopyServiceUrl id={s.id} port={config?.proxy_port} />
+            <CopyServiceUrl id={s.id} ownPort={s.port} port={config?.proxy_port} />
             {isManaged &&
               ACTIONS.map(a => (
                 <button key={a} {...control.button(s, a, `btn notch${a === 'start' && can(s, 'start') ? ' ink' : ''}`)}>

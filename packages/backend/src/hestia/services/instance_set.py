@@ -75,6 +75,7 @@ class InstanceSet:
         build: Callable[[Service, ReportChannel], ServiceInstance],
         reconcile: Callable[[ServiceInstance], None],
         release: Callable[[ServiceInstance], None] = lambda inst: None,
+        swapped: Callable[[], None] = lambda: None,
         history: History,
         metrics: Metrics,
         events: EventBus,
@@ -83,11 +84,13 @@ class InstanceSet:
         `reports`, with no side effects (nothing runs until
         `reconcile(instance)`, called once it is in the set). `release(instance)`
         is called once an instance is out of the set and done: relinquished
-        while idle, or retired and since done (`prune`). Never raises."""
+        while idle, or retired and since done (`prune`). `swapped()` is called
+        after `reconfigure` installed a new registry. Neither raises."""
         self._registry = registry
         self._build_instance = build
         self._reconcile = reconcile
         self._release = release
+        self._swapped = swapped
         self._history = history
         self._metrics = metrics
         self._events = events
@@ -162,6 +165,7 @@ class InstanceSet:
             self._metrics.forget(sid)
         for inst in built.values():
             self._installed(inst)
+        self._swapped()
 
         updated = set(built) | {s.id for s in rebind}
         return Reconfigured(

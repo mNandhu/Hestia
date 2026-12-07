@@ -1009,6 +1009,17 @@
             "title": "Open Sockets",
             "type": "integer"
           },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Port"
+          },
           "problems": {
             "items": {
               "$ref": "#/components/schemas/ServiceProblemView"
@@ -1075,6 +1086,7 @@
           "id",
           "upstream",
           "health_path",
+          "port",
           "driver",
           "state",
           "state_age_s",

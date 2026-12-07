@@ -385,3 +385,30 @@ def test_default_ports_match():
 
 def test_off_by_default():
     assert origin_after("http://hestia:8080", rewrite=False) == "http://hestia:8080"
+
+
+async def test_boot_reconciliation_looks_once_the_tunnel_is_up():
+    # A running service seen through a tunnel that isn't up yet would be
+    # adopted as "up but not ready" (failed).
+    from types import SimpleNamespace
+
+    from hestia.services.lifecycle_tasks import TUNNEL_WAIT_S, reconcile_at_boot
+
+    order = []
+
+    async def ready(timeout_s):
+        assert timeout_s == TUNNEL_WAIT_S
+        await asyncio.sleep(0.01)
+        order.append("tunnel up")
+
+    async def reconcile():
+        order.append("look")
+        return None
+
+    inst = SimpleNamespace(
+        service=SimpleNamespace(id="t", readiness_mode="http", status=None),
+        upstream=SimpleNamespace(ready=ready),
+        lifecycle=SimpleNamespace(reconcile=reconcile),
+    )
+    await reconcile_at_boot(inst)
+    assert order == ["tunnel up", "look"]

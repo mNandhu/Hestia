@@ -233,7 +233,13 @@ def build_instance(
     ):
         problems += (Problem(error.kind, "tunnel", str(error), error.hint),)
     upstream = build_upstream(service, client, cwd=cwd, environ=environ)
-    health = ServiceHealth(definition, upstream.client, driver, binding=binding)
+    health = ServiceHealth(
+        definition,
+        upstream.client,
+        driver,
+        binding=binding,
+        upstream_ready=upstream.ready if upstream.tunnel is not None else None,
+    )
     inst = ServiceInstance(
         service=service,
         driver=driver,

@@ -304,8 +304,12 @@ class ServiceHealth:
         poll_interval_s: float = POLL_INTERVAL_S,
         probe_timeout_s: float = PROBE_TIMEOUT_S,
         errors: ProbeErrorLog | None = None,
+        upstream_ready: Callable[[float], Awaitable[None]] | None = None,
     ):
         self._definition = definition
+        # A tunnel's local end (D30): an HTTP look waits for it first, so a
+        # look right after boot or a tunnel restart isn't "refused" by it.
+        self._upstream_ready = upstream_ready
         self._binding = binding or definition
         self._client = client
         self._driver = driver
@@ -355,6 +359,10 @@ class ServiceHealth:
         service = self._service
         mode = service.readiness_mode
         if mode == "http":
+            if self._upstream_ready is not None:
+                started = time.monotonic()
+                await self._upstream_ready(timeout_s)
+                timeout_s = max(0.001, timeout_s - (time.monotonic() - started))
             return await observe_http(self._client, service, timeout_s, self.errors)
         if mode == "tcp":
             return await observe_tcp(service, timeout_s, self.errors)

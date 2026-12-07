@@ -4,15 +4,19 @@ import { useToast } from '../ui/toastContext'
 type CopyServiceUrlProps = {
   id: string
   port: number | undefined
+  /** The service's own port (D32): copied as the root of that port instead. */
+  ownPort?: number | null
   iconOnly?: boolean
 }
 
-export function CopyServiceUrl({ id, port, iconOnly }: CopyServiceUrlProps) {
+export function CopyServiceUrl({ id, port, ownPort, iconOnly }: CopyServiceUrlProps) {
   const toast = useToast()
 
   async function copy() {
-    if (port == null) return
-    const url = new URL(`http://${window.location.hostname}:${port}/services/${encodeURIComponent(id)}`).href
+    const host = window.location.hostname
+    const href = ownPort != null ? `http://${host}:${ownPort}/` : port != null ? `http://${host}:${port}/services/${encodeURIComponent(id)}` : null
+    if (href == null) return
+    const url = new URL(href).href
     try {
       await navigator.clipboard.writeText(url)
       toast('Service URL copied')
@@ -48,7 +52,7 @@ export function CopyServiceUrl({ id, port, iconOnly }: CopyServiceUrlProps) {
       className={iconOnly ? 'icon-btn' : 'btn notch'}
       title={iconOnly ? 'Copy URL' : undefined}
       aria-label={iconOnly ? `Copy URL for ${id}` : undefined}
-      disabled={port == null}
+      disabled={port == null && ownPort == null}
       onClick={() => void copy()}
     >
       <Icon name="copy" />{!iconOnly && 'Copy URL'}

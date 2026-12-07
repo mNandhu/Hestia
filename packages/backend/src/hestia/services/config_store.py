@@ -79,6 +79,7 @@ from hestia.services.registry import (
     RegistryError,
     Service,
     config_revision,
+    port_issues,
     tier_allowed,
 )
 from hestia.services.runtime import Runtime
@@ -291,8 +292,11 @@ def check_revision(if_match: str | None, revision: str) -> None:
         )
 
 
-def validate(services: Services, environ) -> None:
-    """Each service on its own, so the 422 can say which ones are wrong."""
+def validate(
+    services: Services, environ, reserved: Mapping[int, str] | None = None
+) -> None:
+    """Each service on its own, so the 422 can say which ones are wrong.
+    `reserved`: ports of Hestia's own listeners, which no `port:` may take."""
     errors: dict[str, str] = {}
     issues: dict[str, list[ConfigIssue]] = {}
 
@@ -300,6 +304,7 @@ def validate(services: Services, environ) -> None:
         errors[sid] = message
         issues[sid] = found
 
+    valid: list[Service] = []
     for sid, body in services.items():
         if not isinstance(body, dict):
             refuse(
@@ -316,9 +321,14 @@ def validate(services: Services, environ) -> None:
             )
             continue
         try:
-            Registry.from_dict({"services": {sid: body}}, environ)
+            service = Registry.from_dict({"services": {sid: body}}, environ).get(sid)
         except RegistryError as e:
             refuse(sid, str(e), list(e.issues) or [ConfigIssue((), str(e))])
+            continue
+        assert service is not None
+        valid.append(service)
+    for sid, msg in port_issues(valid, reserved).items():
+        refuse(sid, f"service {sid!r}: port: {msg}", [ConfigIssue(("port",), msg)])
     if errors:
         raise _invalid("invalid service definitions", errors, issues)
 
@@ -993,12 +1003,13 @@ def _prepare(
     new: Services,
     environ: Mapping[str, str],
     level: EditLevel,
+    reserved: Mapping[int, str],
 ) -> _Prepared:
     """Worker thread: validate, check tiers, render, stage. Pure apart from
     the temp file. Takes over `dir_fd` (the target's directory): the staged
     write keeps it, else it's closed."""
     try:
-        validate(new, environ)
+        validate(new, environ, reserved)
         check_tiers(diff_services(current.services, new), new, level)
         out = render(current, new)
         try:
@@ -1044,11 +1055,14 @@ async def apply_edit(
             check_revision(if_match, current.revision)
             new = edit(current.services)
             environ, level = rt.environ, rt.settings.config_edits
+            reserved = rt.reserved_ports()
             # The thread's own: `target`'s closes when this write ends, which
             # a cancelled write's thread may outlive.
             dir_fd = os.dup(target.dir_fd)
             prepared = await io.run(
-                lambda: _prepare(target, dir_fd, current, new, environ, level),
+                lambda: _prepare(
+                    target, dir_fd, current, new, environ, level, reserved
+                ),
                 discard=_Prepared.discard,
                 unstarted=lambda: os.close(dir_fd),
             )

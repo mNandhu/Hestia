@@ -51,7 +51,9 @@ services:
   # killing the session; tmux exits 1 when the session is gone.
   # comfyui:
   #   upstream: https://localhost:17670
-  #   health_path: /system_stats
+  #   health_path: /system_stats       # /login with comfyui-login: all else is 401
+  #   port: 7670                         # also at http://hestia:7670/ (D32): comfyui-login
+  #                                      # uses /login, which breaks under /services/comfyui/
   #   tunnel: [ssh, -N, -o, BatchMode=yes, -o, ExitOnForwardFailure=yes, -o, ServerAliveInterval=15,
   #            -L, "127.0.0.1:17670:127.0.0.1:7670", gpu-box]
   #   tls_ca: |                          # the upstream's certificate (not a secret)

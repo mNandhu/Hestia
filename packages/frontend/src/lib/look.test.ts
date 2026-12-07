@@ -8,6 +8,7 @@ const starting: LiveService = {
   id: 'svc',
   upstream: 'http://svc.test',
   health_path: null,
+  port: null,
   driver: 'command',
   state: 'starting',
   state_age_s: 22.3,

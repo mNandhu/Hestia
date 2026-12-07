@@ -4,7 +4,8 @@ signals that test sends reach this process, never pytest.
     python serve_child.py HOME GATE
 
 `HOME` holds `hestia.yml`. Both listeners bind port 0; once each is up this
-prints `listening proxy <port>` / `listening admin <port>`. After every signal
+prints `listening proxy <port>` / `listening admin <port>`, and
+`listening port <port>` for a service's own port (D32). After every signal
 handled it prints `signalled`. `GATE` holds one call until the test writes a
 line to stdin, printing `gate` when it is entered: `render` (a config write's
 render, in its worker thread), `open` (`Runtime.open`, during the proxy's
@@ -15,7 +16,8 @@ signals twice from inside uvicorn, right after it creates the task for a
 The upstream answers `/stream` and `/held` with one chunk, then nothing until
 the request is closed; `/flood` with 64 KiB chunks for ever (printing
 `stalled` once the downstream client stopped taking them). Closing `/held` and
-`/held-flood` (the same chunks) passes the `close` gate. `/cancelled` answers by
+`/held-flood` (the same chunks) passes the `close` gate. `/where` with its path and
+`X-Forwarded-Prefix`. `/cancelled` answers by
 raising CancelledError. When `serve_listeners` returns this prints
 `result <json>`: what the test checks about the runtime it left behind."""
 
@@ -109,6 +111,9 @@ def upstream(request: httpx.Request) -> httpx.Response:
         asyncio.get_running_loop().create_task(_report_stall())
     elif path.endswith("/xff"):
         return httpx.Response(200, text=request.headers.get("x-forwarded-for", ""))
+    elif path.endswith("/where"):
+        prefix = request.headers.get("x-forwarded-prefix", "-")
+        return httpx.Response(200, text=f"{path} {prefix}")
     elif path.endswith("/cancelled"):
         raise asyncio.CancelledError
     else:
@@ -121,7 +126,10 @@ def report_ports() -> None:
 
     async def startup(self, sockets=None):
         await real_startup(self, sockets)
-        name = "proxy" if self.config.lifespan == "on" else "admin"
+        if self.config.lifespan == "on":
+            name = "proxy"
+        else:  # the admin listener has a graceful timeout, service ports don't
+            name = "admin" if self.config.timeout_graceful_shutdown else "port"
         for listener in self.servers:
             for sock in listener.sockets:
                 say(f"listening {name} {sock.getsockname()[1]}")

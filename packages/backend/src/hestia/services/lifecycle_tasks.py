@@ -11,6 +11,11 @@ from hestia.services.service_instance import ServiceInstance
 
 log = logging.getLogger(__name__)
 
+# How long boot reconciliation waits for a service's tunnel (D30) before it
+# looks: an ssh tunnel through a jump host can take seconds, and a look
+# through one that isn't up yet calls a running service "up but not ready".
+TUNNEL_WAIT_S = 30.0
+
 
 async def idle_monitor(
     instances: Callable[[], Iterable[ServiceInstance]], interval_s: float
@@ -43,6 +48,11 @@ async def reconcile_at_boot(inst: ServiceInstance) -> None:
     """Adopt whatever state the service is in now (D24). Logs the outcome."""
     sid = inst.service.id
     try:
+        service = inst.service
+        # Only when a look goes through the tunnel: an HTTP readiness look,
+        # or a TCP liveness look (no status command).
+        if service.readiness_mode == "http" or service.status is None:
+            await inst.upstream.ready(TUNNEL_WAIT_S)
         obs = await inst.lifecycle.reconcile()
     except Exception:
         log.exception("%s: boot reconciliation failed", sid)

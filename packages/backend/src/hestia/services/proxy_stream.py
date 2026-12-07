@@ -43,6 +43,9 @@ from hestia.services.session_tokens import SESSION_COOKIE_NAMES
 
 log = logging.getLogger(__name__)
 
+# Set by `api/service_port.py` on a request to a service's own port (D32).
+PORT_SCOPE_KEY = "hestia.service_port"
+
 # RFC 9110 §7.6.1 connection-specific headers.
 HOP_BY_HOP = frozenset(
     {
@@ -192,8 +195,11 @@ def _request_headers(
     headers += [
         (b"x-forwarded-proto", proto.encode("latin-1")),
         (b"x-forwarded-host", host.encode("latin-1")),
-        (b"x-forwarded-prefix", f"{PROXY_PREFIX}/{service.id}".encode("latin-1")),
     ]
+    # None on a service's own port (D32): it's served at the root there.
+    if PORT_SCOPE_KEY not in request.scope:
+        prefix = f"{PROXY_PREFIX}/{service.id}"
+        headers.append((b"x-forwarded-prefix", prefix.encode("latin-1")))
     if service.rewrite_origin:
         headers = _rewrite_origin(headers, f"{proto}://{host}", service.upstream_base)
     return headers
