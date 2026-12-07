@@ -11,6 +11,20 @@ from hestia.services.driver_base import Observation, ObserveResult, OperationErr
 from hestia.services.registry import Service
 
 
+def command_env(service: Service, environ: Mapping[str, str]) -> dict[str, str]:
+    """The environment a service's commands (and its tunnel) run with: a
+    minimal base, the `env:` names it lists and, with `ssh_agent`, the agent."""
+    env = {
+        "PATH": environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": environ["HOME"] if "HOME" in environ else str(Path.home()),
+        "LANG": environ.get("LANG", "C.UTF-8"),
+    }
+    env.update({name: environ[name] for name in service.env})
+    if service.ssh_agent and "SSH_AUTH_SOCK" in environ:
+        env["SSH_AUTH_SOCK"] = environ["SSH_AUTH_SOCK"]
+    return env
+
+
 class CommandDriver:
     """`definition()` is the instance's current Service (D19), read whenever a
     command runs, so a tuning edit (e.g. `command_timeout_s`) applies to the
@@ -31,14 +45,7 @@ class CommandDriver:
         service = definition()
         self._runner = runner
         self._cwd = cwd
-        self._env = {
-            "PATH": environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-            "HOME": environ["HOME"] if "HOME" in environ else str(Path.home()),
-            "LANG": environ.get("LANG", "C.UTF-8"),
-        }
-        self._env.update({name: environ[name] for name in service.env})
-        if service.ssh_agent and "SSH_AUTH_SOCK" in environ:
-            self._env["SSH_AUTH_SOCK"] = environ["SSH_AUTH_SOCK"]
+        self._env = command_env(service, environ)
 
     async def start(self, deadline: float) -> None:
         # The start command shares the start budget (D21): past `deadline` it

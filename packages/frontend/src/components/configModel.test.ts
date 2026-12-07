@@ -98,6 +98,12 @@ describe('parsing a field', () => {
     expect(body).toEqual({ driver: 'none', upstream: 'http://u' })
   })
 
+  it('keeps env and the SSH agent for a tunnel when the driver is switched to none', () => {
+    const base = { driver: 'command', start: ['x'], env: ['TOKEN'], ssh_agent: true, tunnel: ['ssh', '-N'], upstream: 'http://localhost:1' }
+    const { body } = build({ driver: 'none' }, base)
+    expect(body).toEqual({ driver: 'none', env: ['TOKEN'], ssh_agent: true, tunnel: ['ssh', '-N'], upstream: 'http://localhost:1' })
+  })
+
   it('leaves out edits to fields it is told are locked', () => {
     const { body } = buildDefinition({}, { upstream: 'http://u', max_waiting: '5' }, f => f.key !== 'upstream')
     expect(body).toEqual({ max_waiting: 5 })

@@ -74,16 +74,20 @@ class InstanceSet:
         *,
         build: Callable[[Service, ReportChannel], ServiceInstance],
         reconcile: Callable[[ServiceInstance], None],
+        release: Callable[[ServiceInstance], None] = lambda inst: None,
         history: History,
         metrics: Metrics,
         events: EventBus,
     ):
         """`build(service, reports)` makes an instance that reports through
         `reports`, with no side effects (nothing runs until
-        `reconcile(instance)`, called once it is in the set)."""
+        `reconcile(instance)`, called once it is in the set). `release(instance)`
+        is called once an instance is out of the set and done: relinquished
+        while idle, or retired and since done (`prune`). Never raises."""
         self._registry = registry
         self._build_instance = build
         self._reconcile = reconcile
+        self._release = release
         self._history = history
         self._metrics = metrics
         self._events = events
@@ -151,6 +155,8 @@ class InstanceSet:
                 inst.relinquish()
                 if _busy(inst):
                     self._retired.append(inst)
+                else:
+                    self._release(inst)
         for sid in remove:
             self._history.forget(sid)
             self._metrics.forget(sid)
@@ -204,8 +210,16 @@ class InstanceSet:
         return build, rebind, remove
 
     def _retired_busy(self) -> list[ServiceInstance]:
+        done = [i for i in self._retired if not _busy(i)]
         self._retired = [i for i in self._retired if _busy(i)]
+        for inst in done:
+            self._release(inst)
         return self._retired
+
+    def prune(self) -> None:
+        """Release retired instances that are done since (called periodically:
+        nothing else tells the set when their last request ends)."""
+        self._retired_busy()
 
     # --- building and reporting ---
 

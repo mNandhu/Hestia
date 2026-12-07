@@ -140,9 +140,8 @@ async def service_health(service_id: str, rt: Runtime = Depends(get_runtime)):
     leaves sleeping services asleep. A failed probe returns 200 with `ok: false`."""
     inst = _instance(rt, service_id)
     s = inst.service
-    assert rt.client is not None
     observation = await observe_endpoint(
-        rt.client, s, PROBE_TIMEOUT_S, inst.health.errors
+        inst.upstream.client, s, PROBE_TIMEOUT_S, inst.health.errors
     )
     assert observation.latency_ms is not None
     ok = observation.state is Observation.RUNNING

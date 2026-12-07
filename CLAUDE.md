@@ -27,7 +27,11 @@ Vite alone, using `HESTIA_ADMIN_URL` or `HESTIA_ADMIN_PORT` from env or root `.e
 ## Layout (`packages/backend/src/hestia/`)
 
 - `api/` — thin routers. Map domain errors to HTTP; no logic.
-- `services/` — logic, flat `<area>_<thing>.py` files.
+- `services/` — logic, flat `<area>_<thing>.py` files. `upstream_tunnel.py` (D30) runs a
+  service's `tunnel:`; `service_instance.Upstream` is how an instance reaches its upstream
+  (its client, pinned TLS context, tunnel): proxy, websocket and probes go through it.
+  `api/wake.py` (D31): the "starting up" page for browser page loads of a sleeping service, and
+  `/_hestia/status/<id>`. The page is its own Vite build (`vite.wake.config.ts`, `src/wake/`) into `web/_hestia/`.
 - `core/` — settings, logging.
 - `main.py` — `create_app(settings, registry, transport)` returns the proxy app (owns the
   lifespan); the management app (`/api`, own port, API key) is `app.state.admin`, same `Runtime`.

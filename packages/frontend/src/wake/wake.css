@@ -1,0 +1,15 @@
+/* The "starting up" page: one centred column, the empty-state panel with Hestia over it. */
+.wake { min-height: 100dvh; display: grid; align-content: center; justify-items: center; gap: 8px; padding: 32px 16px; background: var(--bg); color: var(--ink); }
+.wake-mark { margin-bottom: 18px; }
+.wake-wrap { width: min(520px, 100%); }
+.wake-panel { gap: 10px; }
+.wake-panel h1 { margin: 6px 0 0; font-size: 18px; font-weight: 600; }
+.wake-panel h1.state::before { display: none; }
+.wake-sprite { height: 42px; display: grid; place-items: center; }
+.wake-strip { display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; width: min(320px, 80%); margin-top: 6px; }
+.wake-strip i { height: 10px; background: var(--cell); }
+.wake-strip i.on { background: var(--change); }
+.wake-panel .btn { margin-top: 10px; }
+.wake-foot { color: var(--ink-3); font-size: 12px; margin: 4px 0 0; }
+.wake-wrap.with-bubble { margin-top: 116px; }
+.wake-wrap .empty-bubble { bottom: calc(100% + 74px); }

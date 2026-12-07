@@ -44,3 +44,24 @@ services:
   #   # Same via Ansible (relative paths resolve against this file's directory):
   #   # start: [ansible-playbook, -i, "dockerhost,", examples/ansible/docker-container.yml,
   #   #         -e, target=dockerhost, -e, container=whoami, -e, action=start]
+
+  # An app that only listens on loopback on its own host (ComfyUI with a
+  # self-signed certificate), reached through a tunnel Hestia keeps open (D30).
+  # The upstream names the tunnel's local end. Start it in tmux, stop by
+  # killing the session; tmux exits 1 when the session is gone.
+  # comfyui:
+  #   upstream: https://localhost:17670
+  #   health_path: /system_stats
+  #   tunnel: [ssh, -N, -o, BatchMode=yes, -o, ExitOnForwardFailure=yes, -o, ServerAliveInterval=15,
+  #            -L, "127.0.0.1:17670:127.0.0.1:7670", gpu-box]
+  #   tls_ca: |                          # the upstream's certificate (not a secret)
+  #     -----BEGIN CERTIFICATE-----
+  #     ...
+  #     -----END CERTIFICATE-----
+  #   rewrite_origin: true               # ComfyUI compares Origin with its loopback Host
+  #   driver: command
+  #   start:  [ssh, gpu-box, "cd ComfyUI && tmux new-session -d -s comfyui ./run.sh"]
+  #   stop:   [ssh, gpu-box, tmux, kill-session, -t, comfyui]
+  #   status: [ssh, gpu-box, tmux, has-session, -t, comfyui]
+  #   stopped_exit_codes: [1]
+  #   start_timeout_s: 300               # conda + custom nodes take minutes

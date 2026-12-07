@@ -17,6 +17,8 @@ export type Field = {
    * isn't a choice of its own, unlike `idle_timeout_s: null` = never sleep). */
   unset?: boolean
   driverOnly?: boolean
+  /** Also used by a `tunnel:` command (D30), so it applies with driver none when the service has one. */
+  tunnelToo?: boolean
   wide?: 's2' | 's3'
   mono?: boolean
   hint?: string
@@ -63,11 +65,11 @@ export const sections: { tier: Tier; title: string; description: string; fields:
     description: 'Hestia passes each item in a command list as a separate argument.',
     fields: [
       { key: 'driver', label: 'Driver', fallback: 'none', options: { none: 'none', command: 'command' } },
-      { key: 'env', label: 'Environment passed', kind: 'env', fallback: '[]', driverOnly: true, wide: 's2', hint: 'A JSON list of variable names, such as ["PATH"].' },
+      { key: 'env', label: 'Environment passed', kind: 'env', fallback: '[]', driverOnly: true, tunnelToo: true, wide: 's2', hint: 'A JSON list of variable names, such as ["PATH"].' },
       { key: 'start', label: 'Start', kind: 'argv', nullable: true, unset: true, driverOnly: true, wide: 's3', hint: 'A JSON list such as ["systemctl", "start", "my-service"].' },
       { key: 'stop', label: 'Stop', kind: 'argv', nullable: true, unset: true, driverOnly: true, wide: 's3' },
       { key: 'status', label: 'Status', kind: 'argv', nullable: true, unset: true, driverOnly: true, wide: 's3', hint: 'Leave empty for no status command.' },
-      { key: 'ssh_agent', label: 'Pass SSH agent', fallback: 'false', driverOnly: true, options: { false: 'No', true: 'Yes' } },
+      { key: 'ssh_agent', label: 'Pass SSH agent', fallback: 'false', driverOnly: true, tunnelToo: true, options: { false: 'No', true: 'Yes' } },
     ],
   },
 ]
@@ -84,9 +86,14 @@ export const fieldTier = (field: Field, tiers: ConfigView['tiers']): Tier => {
   return (Object.hasOwn(tiers, key) ? tiers[key] : undefined) ?? sectionTier.get(field.key) ?? 'exec'
 }
 
-export function dropDriverEdits(edits: Values) {
+/** A driver-only field that doesn't apply under `driver`. `env` and `ssh_agent` still do on a service with a
+ * tunnel. */
+export const needsDriver = (field: Field, driver: string, definition: Definition) =>
+  !!field.driverOnly && driver === 'none' && !(field.tunnelToo && definition.tunnel != null)
+
+export function dropDriverEdits(edits: Values, definition: Definition) {
   for (const field of fields) {
-    if (field.driverOnly) delete edits[field.key]
+    if (needsDriver(field, 'none', definition)) delete edits[field.key]
   }
 }
 const tierOrder = ['off', 'tuning', 'routing', 'exec']
@@ -153,7 +160,7 @@ export function buildDefinition(base: Definition, edits: Values, allowed: (field
   const driver = edits.driver ?? base.driver ?? 'none'
   for (const field of fields) {
     const [key, child] = field.key.split('.')
-    if (field.driverOnly && driver === 'none' && edits.driver === 'none') {
+    if (needsDriver(field, driver, base) && edits.driver === 'none') {
       delete body[key]
       continue
     }

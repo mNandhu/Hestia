@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && vite build -c vite.wake.config.ts",
     "typecheck": "tsc -b",
     "lint": "oxlint",
     "gen": "openapi-typescript ../backend/openapi.json -o src/api/schema.d.ts",

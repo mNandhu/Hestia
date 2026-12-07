@@ -11,20 +11,20 @@
 """
 
 from contextlib import asynccontextmanager
-from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
 from fastapi import Depends, FastAPI
 from fastapi.routing import APIRoute
 
 from hestia import __version__
-from hestia.api import config, docs, events, metrics, proxy, services, session
+from hestia.api import config, docs, events, metrics, proxy, services, session, wake
 from hestia.api import errors as api_errors
 from hestia.api.auth import require_auth
 from hestia.api.csrf import ManagementGuard
 from hestia.api.web import DashboardMount
 from hestia.core.access_log import AccessLog
 from hestia.core.config import API_PREFIX, Settings
+from hestia.core.http import upstream_client
 from hestia.core.logging_setup import setup_logging
 from hestia.services.auth import AuthRateLimiter
 from hestia.services.config_io import ConfigWorkers
@@ -97,17 +97,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # trust_env=False: a gateway must not route through HTTP(S)_PROXY from its env.
-        # timeout=None here; each proxied request sets its Service's own timeouts.
-        # cookies: the client is shared by all callers, so it must never store
-        # upstream Set-Cookie (it would replay one caller's session for another).
-        # Cookies still pass through as plain headers both ways.
-        async with httpx.AsyncClient(
-            transport=transport,
-            trust_env=False,
-            timeout=None,
-            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
-        ) as client:
+        # The shared upstream client; a service with `tls_ca` gets its own.
+        async with upstream_client(transport) as client:
             # Temp files a config write left behind (a crash, a stuck fsync at
             # exit). No write of this process can be using one yet.
             sweep_temp_files(settings.config_path)
@@ -133,5 +124,6 @@ def create_app(
 
     app.include_router(proxy.router)
     app.router.routes.extend(proxy.socket_routes)
+    app.router.routes.extend(wake.routes(settings.web_dir))
     app.add_middleware(AccessLog, listener="proxy")
     return app

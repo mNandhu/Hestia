@@ -6,6 +6,7 @@ granted at once)."""
 import asyncio
 import time
 
+import httpx
 import pytest
 
 from hestia.services.driver_base import Observation
@@ -15,7 +16,7 @@ from hestia.services.instance_set import InstanceSet, ServiceBusyError
 from hestia.services.lifecycle_service import LifecycleState, ServiceLifecycle
 from hestia.services.metrics import Metrics
 from hestia.services.registry import Registry, Service
-from hestia.services.service_instance import ReportChannel, ServiceInstance
+from hestia.services.service_instance import ReportChannel, ServiceInstance, Upstream
 
 from fake_lifecycle import FakeDriver, FakeHealth
 
@@ -39,8 +40,11 @@ def registry(**services: dict) -> Registry:
 
 class Harness:
     def __init__(self, reg: Registry):
+        # Never used to send: these instances never reach an upstream.
+        self.client = httpx.AsyncClient()
         self.built: list[str] = []
         self.reconciled: list[str] = []
+        self.released: list[ServiceInstance] = []
         self.commits = 0
         self.fail_build: str | None = None
         self.fail_reconcile: str | None = None
@@ -49,6 +53,7 @@ class Harness:
             reg,
             build=self.build,
             reconcile=self.reconcile,
+            release=self.released.append,
             history=self.history,
             metrics=self.metrics,
             events=self.events,
@@ -69,7 +74,9 @@ class Harness:
             on_change=reports.changed,
             on_operation=reports.operation,
         )
-        inst = ServiceInstance(service, driver, health, lifecycle, reports)
+        inst = ServiceInstance(
+            service, driver, health, lifecycle, Upstream(self.client), reports
+        )
         return inst
 
     def reconcile(self, inst: ServiceInstance) -> None:
@@ -161,10 +168,24 @@ async def test_a_removed_instance_serving_requests_is_retired_and_blocks_readd()
     with pytest.raises(ServiceBusyError) as e:
         h.reconfigure(registry(a={}))
     assert e.value.ids == ["a"] and h.commits == 1
+    assert h.released == []  # still serving: its tunnel and client stay
     lease.release()
+    h.set.prune()
+    assert h.released == [a]
     h.reconfigure(registry(a={}))
     new = h.set.get("a")
     assert new is not a and not relinquished(new) and relinquished(a)
+    h.set.prune()
+    assert h.released == [a]  # once
+
+
+def test_an_idle_replaced_instance_is_released_at_the_swap():
+    h = Harness(registry(a={}))
+    a = h.set.get("a")
+    h.reconfigure(registry(a={"upstream": "http://other.test"}))
+    assert h.released == [a] and h.set.get("a") is not a
+    h.reconfigure(registry(a={"upstream": "http://other.test", "health_path": "/ok"}))
+    assert h.released == [a]  # a rebind releases nothing
     assert a not in h.set.all()
 
 

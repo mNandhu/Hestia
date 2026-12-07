@@ -132,6 +132,12 @@ holds one frame.
   bubble gathers them. It stays current while open.
 - **Empty states.** She peeks over the empty panel's top edge, looking around. Only
   one Hestia on screen at a time: the status-line one hides meanwhile.
+- **Starting-up page** (the proxy's page for a sleeping service, D31). The wordmark,
+  then her over a panel at 3× (bigger than the empty states: she is the page), her
+  bubble always open. Busy while it wakes (amber loader, "Waking comfyui",
+  elapsed against the last start and a 24-cell amber strip that stops short of
+  full), alarmed on a failed start (red x, kind and exit code, "Try again" once the
+  backoff ends), the sun for a beat before the page reloads into the app.
 - **Login.** Waist-up behind the sign-in form's top-left corner, clear of the
   letters (the form's top edge crosses her below the waist ribbon; 72 px between
   wordmark and form). She cups a light at her chest, raises her hand, and a gold

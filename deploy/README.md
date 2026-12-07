@@ -210,6 +210,40 @@ Hestia runs whatever its commands say, and the API key can change them
    `HESTIA_CONFIG_EDITS=routing` (or lower). Commands then change only by hand edits to
    `hestia.yml`.
 
+### Tunnels to loopback-only apps
+
+An app that must not listen beyond loopback on its own host (ComfyUI with
+`--tls-keyfile`, no `--listen`) is reached through a `tunnel:` Hestia keeps open
+(see the `comfyui` example in `hestia.example.yml`). Hestia restarts the tunnel
+when it exits and ends it with the service; the upstream names its local end.
+
+- Use `ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -L
+  127.0.0.1:<local>:127.0.0.1:<remote> <host>`: ssh exits (and is restarted)
+  instead of running on with a dead forward.
+- A tunnel-only key can be limited to forwarding to that one port, in the remote
+  `authorized_keys`:
+
+  ```
+  restrict,port-forwarding,permitopen="127.0.0.1:7670",command="/bin/false" ssh-ed25519 AAAA... hestia-tunnel
+  ```
+
+- **A host the container can't route to** (one behind a VPN on the Docker host,
+  say) can still be reached by jumping through a host it can: `ProxyJump` in
+  `ssh/config`. A jump host's key needs only `permitopen="<target>:22"`.
+- **A self-signed upstream:** paste its certificate as `tls_ca`. Hestia then trusts
+  that certificate only, for that service. It must name the host in the upstream
+  URL: through a tunnel, `localhost` (or `127.0.0.1` in the URL and the
+  certificate). Certificates aren't secrets.
+- **Apps that check `Origin` against `Host`** (ComfyUI refuses a browser's POSTs
+  and websockets when `Host` is a loopback name and `Origin` differs): set
+  `rewrite_origin: true`. Only requests whose `Origin` is Hestia's own are
+  rewritten; another site's still reaches the app unchanged and is refused. One
+  gap: Hestia doesn't check its own `Host`, so a DNS-rebinding page (a name
+  pointed at Hestia's address) gets through, as it could reach any proxied
+  service through Hestia anyway.
+- `readiness: tcp` is refused with a tunnel (its local port accepts while the far
+  end is down): give the service a `health_path` or a `status` command.
+
 ### Quoting through `ssh`
 
 Hestia runs commands as argv lists without a local shell, but `ssh` is different.

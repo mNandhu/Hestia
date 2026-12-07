@@ -19,19 +19,23 @@ cuts.
 """
 
 import os
+import ssl
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
-from hestia.services.command_runner import CommandRunner
+from hestia.core.http import upstream_client
+from hestia.services.command_runner import CommandRunner, find_missing_executable
 from hestia.services.driver_base import Driver, NoneDriver
-from hestia.services.driver_command import CommandDriver
+from hestia.services.driver_command import CommandDriver, command_env
 from hestia.services.health_check import ServiceHealth
 from hestia.services.history import OperationRecord
 from hestia.services.lifecycle_service import ServiceLifecycle
-from hestia.services.registry import Service
+from hestia.services.registry import Service, upstream_ssl
+from hestia.services.upstream_tunnel import Tunnel
 
 # A finished proxied request: status sent (0 before headers), error kind, duration.
 RequestReport = Callable[[int, str | None, float], None]
@@ -87,7 +91,7 @@ class Problem:
     command's executable missing from PATH."""
 
     kind: str
-    purpose: str  # start / stop / status
+    purpose: str  # start / stop / status / tunnel
     message: str
     hint: str | None = None
 
@@ -100,11 +104,61 @@ def command_problems(driver: CommandDriver) -> tuple[Problem, ...]:
 
 
 @dataclass(eq=False)
+class Upstream:
+    """How an instance reaches its upstream (D30): the HTTP client (its own
+    when the service pins a CA with `tls_ca`, else the shared one), the TLS
+    context for websocket hops, and the tunnel, if any. `tls_ca` and `tunnel`
+    are lifecycle-key fields, so this is fixed for the instance's life."""
+
+    client: httpx.AsyncClient
+    tls_context: ssl.SSLContext | None = None
+    tunnel: Tunnel | None = None
+    owns_client: bool = False
+
+    async def ready(self, timeout_s: float) -> None:
+        """Wait (at most `timeout_s`) for the tunnel's local end. A request
+        then connects anyway: a tunnel still down fails it as unreachable."""
+        if self.tunnel is not None:
+            await self.tunnel.wait_up(timeout_s)
+
+    async def aclose(self) -> None:
+        if self.owns_client:
+            await self.client.aclose()
+
+
+def build_upstream(
+    service: Service,
+    client: httpx.AsyncClient,
+    *,
+    cwd: Path,
+    environ: Mapping[str, str],
+) -> Upstream:
+    """No side effects: the tunnel runs once the runtime starts it."""
+    context = upstream_ssl(service.tls_ca) if service.tls_ca is not None else None
+    tunnel = None
+    if service.tunnel is not None:
+        parts = urlsplit(service.upstream_base)
+        assert parts.hostname is not None
+        tunnel = Tunnel(
+            service.id,
+            service.tunnel,
+            env=command_env(service, environ),
+            cwd=cwd,
+            host=parts.hostname,
+            port=parts.port or (443 if parts.scheme == "https" else 80),
+        )
+    if context is None:
+        return Upstream(client, tunnel=tunnel)
+    return Upstream(upstream_client(verify=context), context, tunnel, owns_client=True)
+
+
+@dataclass(eq=False)
 class ServiceInstance:
     service: Service
     driver: Driver
     health: ServiceHealth
     lifecycle: ServiceLifecycle
+    upstream: Upstream
     reports: ReportChannel = field(default_factory=ReportChannel)
     problems: tuple[Problem, ...] = ()
     # Control actions (start/stop/restart) accepted for this instance and not
@@ -172,11 +226,19 @@ def build_instance(
         driver = command
     else:
         driver = NoneDriver()
-    health = ServiceHealth(definition, client, driver, binding=binding)
+    if service.tunnel is not None and (
+        error := find_missing_executable(
+            service.tunnel, command_env(service, environ), cwd
+        )
+    ):
+        problems += (Problem(error.kind, "tunnel", str(error), error.hint),)
+    upstream = build_upstream(service, client, cwd=cwd, environ=environ)
+    health = ServiceHealth(definition, upstream.client, driver, binding=binding)
     inst = ServiceInstance(
         service=service,
         driver=driver,
         health=health,
+        upstream=upstream,
         lifecycle=ServiceLifecycle(
             definition,
             driver,

@@ -48,7 +48,7 @@ export function draftReducer(state: DraftState, action: DraftAction): DraftState
       if (action.value === fieldValue(definition, action.field)) delete next[action.field.key]
       else next[action.field.key] = action.value
       // Back to no driver: the command fields that only apply with one go too.
-      if (action.field.key === 'driver' && action.value === 'none' && !Object.hasOwn(next, 'driver')) dropDriverEdits(next)
+      if (action.field.key === 'driver' && action.value === 'none' && !Object.hasOwn(next, 'driver')) dropDriverEdits(next, definition)
       return touched({
         ...state,
         draft: Object.keys(next).length || id !== (action.selected ?? '') ? { base, id, edits: next } : null,

@@ -26,6 +26,7 @@ through: the client's offer goes upstream, the upstream's choice comes back.
 """
 
 import logging
+import ssl
 from collections.abc import Sequence
 from contextlib import nullcontext
 from time import perf_counter
@@ -44,6 +45,7 @@ from hestia.services.proxy_stream import (
     ErrorRenderer,
     RequestRecorder,
     UpstreamError,
+    UpstreamReady,
     UpstreamTimeout,
     _request_headers,
     _unreachable,
@@ -133,8 +135,12 @@ class ProxySocket:
         *,
         record_request: RequestRecorder | None = None,
         trusted_proxies: Sequence[IPNetwork] = (),
+        ready: UpstreamReady | None = None,
+        ssl_context: ssl.SSLContext | None = None,
     ):
         self._lifecycle = lifecycle
+        self._ready = ready
+        self._ssl = ssl_context
         self._service = service
         self._path = path
         self._render_error = render_error
@@ -300,9 +306,14 @@ class ProxySocket:
             for k, v in _request_headers(conn, service, self._trusted_proxies)
             if k.lower() not in _HANDSHAKE_HEADERS
         ]
+        if self._ready is not None:
+            await self._ready(t.connect_s)
+        # A pinned CA (`tls_ca`) for wss; otherwise the system's.
+        tls = {"ssl": self._ssl} if self._ssl is not None and scheme == "https" else {}
         try:
             return await _connect(
                 _WS_SCHEME[scheme] + ":" + rest,
+                **tls,
                 additional_headers=headers,
                 subprotocols=offered or None,
                 # The client's own User-Agent (and Origin) are in `headers`.

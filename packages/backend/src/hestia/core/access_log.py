@@ -79,7 +79,15 @@ class AccessLog:
                 path[len(prefix) :].partition("/")[0] if path.startswith(prefix) else ""
             )
             client = scope.get("client")
-            log.info(
+            # The starting-up page polls its status every second (D31): only
+            # at debug, so one open tab doesn't flood the log.
+            level = (
+                logging.DEBUG
+                if path.startswith("/_hestia/status/") and status == 200
+                else logging.INFO
+            )
+            log.log(
+                level,
                 "listener=%s client_ip=%s method=%s path=%r status=%d "
                 "response_bytes=%d duration_ms=%.3f service_id=%r outcome=%s",
                 self.listener,

@@ -135,6 +135,7 @@ def test_lifecycle_key_fields_are_never_tuning():
             "stop_confirm_s": 5,
             "max_waiting": 3,
             "health_path": "/ready",
+            "wake_page": False,
         }[field]
         edited = Service.model_validate({**base.model_dump(), field: value})
         assert edited.changed_fields(base) == [field]

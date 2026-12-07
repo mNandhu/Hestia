@@ -28,7 +28,7 @@ from hestia.services.driver_base import OperationError
 from hestia.services.events import ActionRecord, ControlAction, EventBus
 from hestia.services.history import History
 from hestia.services.instance_set import InstanceSet
-from hestia.services.lifecycle_service import LifecycleError
+from hestia.services.lifecycle_service import AdmissionError, LifecycleError
 from hestia.services.lifecycle_tasks import idle_monitor, reconcile_at_boot
 from hestia.services.metrics import Metrics
 from hestia.services.registry import Registry, Service
@@ -55,6 +55,10 @@ class UnknownServiceError(LookupError):
     def __init__(self, service_id: str):
         super().__init__(f"unknown service {service_id!r}")
         self.service_id = service_id
+
+
+# How long a released instance's own upstream client (`tls_ca`) stays open.
+RELEASED_CLIENT_GRACE_S = 60.0
 
 
 @dataclass(frozen=True)
@@ -90,6 +94,7 @@ class Runtime:
             registry,
             build=self.build,
             reconcile=self._reconcile,
+            release=self._release,
             history=self.history,
             metrics=self.metrics,
             events=self.events,
@@ -105,6 +110,12 @@ class Runtime:
         self.control_margin_s = CONTROL_MARGIN_S
         self._environ: Mapping[str, str] = os.environ
         self._tasks: set[asyncio.Task] = set()
+        # Running tunnels (D30), by the instance they serve.
+        self._tunnels: dict[ServiceInstance, asyncio.Task] = {}
+        # Released instances whose own upstream client is still to be closed.
+        self._released: set[ServiceInstance] = set()
+        # Background wakes for the "starting up" page (D31), one per instance.
+        self._waking: dict[ServiceInstance, asyncio.Task] = {}
 
     @property
     def registry(self) -> Registry:
@@ -169,14 +180,68 @@ class Runtime:
             ),
             name="hestia:idle-monitor",
         )
+        self._spawn(self._prune_retired(), name="hestia:prune-retired")
 
     def _reconcile(self, inst: ServiceInstance) -> None:
+        tunnel = inst.upstream.tunnel
+        if tunnel is not None:
+            self._tunnels[inst] = self._spawn(
+                tunnel.run(), name=f"hestia:{inst.service.id}:tunnel"
+            )
         # `none` services are never reconciled: Hestia doesn't track their
         # state, and a boot probe would be traffic nobody asked for.
         if inst.service.has_driver:
             self._spawn(
                 reconcile_at_boot(inst), name=f"hestia:{inst.service.id}:reconcile"
             )
+
+    def _release(self, inst: ServiceInstance) -> None:
+        """An instance left the set and is done: end its tunnel, close its
+        own client."""
+        task = self._tunnels.pop(inst, None)
+        if task is not None:
+            task.cancel()
+        if inst.upstream.owns_client:
+            # Not at once: a request that picked this instance just before the
+            # swap may not be admitted yet (it isn't counted as busy).
+            self._released.add(inst)
+            self._spawn(
+                self._close_later(inst), name=f"hestia:{inst.service.id}:close-client"
+            )
+
+    async def _close_later(self, inst: ServiceInstance) -> None:
+        await asyncio.sleep(RELEASED_CLIENT_GRACE_S)
+        # A request that slipped onto it before the swap may still stream.
+        while inst.lifecycle.in_flight:
+            await asyncio.sleep(self.settings.idle_check_interval_s)
+        self._released.discard(inst)
+        await inst.upstream.aclose()
+
+    def wake_soon(self, inst: ServiceInstance) -> None:
+        """Wake the service as a request would (cooldown, queue limit and all),
+        without anyone waiting on it: the "starting up" page (D31). The lease
+        is released at once, so the idle clock starts when it's ready."""
+        if inst in self._waking or self._closed:
+            return
+
+        async def wake() -> None:
+            try:
+                (await inst.lifecycle.acquire()).release()
+            except AdmissionError as e:
+                # Cooldown, queue full, shutting down: the page shows the state.
+                log.debug("%s: wake for the page refused: %s", inst.service.id, e.kind)
+            finally:
+                self._waking.pop(inst, None)
+
+        self._waking[inst] = self._spawn(wake(), name=f"hestia:{inst.service.id}:wake")
+
+    def waking(self, inst: ServiceInstance) -> bool:
+        return inst in self._waking
+
+    async def _prune_retired(self) -> None:
+        while True:
+            await asyncio.sleep(self.settings.idle_check_interval_s)
+            self.instance_set.prune()
 
     # --- control (D23, D24) ---
 
@@ -321,6 +386,11 @@ class Runtime:
         for inst, r in zip(instances, results, strict=True):
             if isinstance(r, Exception):
                 log.error("%s: shutdown failed: %r", inst.service.id, r)
+        self._tunnels.clear()  # their tasks were cancelled above
+        closing, self._released = [*instances, *self._released], set()
+        await asyncio.gather(
+            *(i.upstream.aclose() for i in closing), return_exceptions=True
+        )
         self.events.close()
         if self.runner is not None:
             self.runner.close()

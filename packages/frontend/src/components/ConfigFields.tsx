@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Icon } from '../ui/icon'
-import { fieldTier, fieldValue, sections, tierAllowed, type ConfigView, type Definition, type Field, type Values } from './configModel'
+import { fieldTier, fieldValue, needsDriver, sections, tierAllowed, type ConfigView, type Definition, type Field, type Values } from './configModel'
 
 export function ConfigField({ name, label, wide, hint, error, edited, disabledReasonId, children }: {
   name: string
@@ -79,7 +79,7 @@ export function ConfigFields({ config, base, edits, id, setId, errors, disabled,
     const locked = !tierAllowed(section.tier, config.edit_level)
     const descId = `config-${section.tier}-desc`
     const driverNoteId = `config-${section.tier}-driver-note`
-    const showDriverNote = !locked && driver === 'none' && section.fields.some(field => field.driverOnly)
+    const showDriverNote = !locked && section.fields.some(field => needsDriver(field, driver, base))
     return (
       <section className="sec" key={section.tier}>
         <h2>{section.title} {locked && <span className="lock"><Icon name="lock" /> Locked</span>}</h2>
@@ -105,11 +105,11 @@ export function ConfigFields({ config, base, edits, id, setId, errors, disabled,
           )}
           {section.fields.map(field => {
             const tier = fieldTier(field, config.tiers)
-            const needsDriver = field.driverOnly && driver === 'none'
+            const offDriver = needsDriver(field, driver, base)
             return <Control key={field.key} field={field} value={edits[field.key] ?? fieldValue(base, field)}
               error={errors[field.key]} edited={Object.hasOwn(edits, field.key)}
-              disabled={disabled || needsDriver || !tierAllowed(tier, config.edit_level)}
-              disabledReasonId={locked ? descId : needsDriver && showDriverNote ? driverNoteId : undefined} change={change} />
+              disabled={disabled || offDriver || !tierAllowed(tier, config.edit_level)}
+              disabledReasonId={locked ? descId : offDriver && showDriverNote ? driverNoteId : undefined} change={change} />
           })}
         </div>
       </section>

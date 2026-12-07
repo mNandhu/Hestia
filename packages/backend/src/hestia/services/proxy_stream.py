@@ -18,7 +18,7 @@ the first chunk), so cleanup can't live only in the body generator.
 import asyncio
 import logging
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from ipaddress import IPv6Address, ip_address
 from itertools import islice
 from time import perf_counter
@@ -91,6 +91,8 @@ class UpstreamTimeout(UpstreamError):
 
 
 ErrorRenderer = Callable[[AdmissionError | UpstreamError], Response]
+# Waits (bounded) until the upstream can be dialled: a tunnel's local end (D30).
+UpstreamReady = Callable[[float], Awaitable[None]]
 RequestRecorder = Callable[[int, str | None, float], None]
 
 
@@ -192,7 +194,40 @@ def _request_headers(
         (b"x-forwarded-host", host.encode("latin-1")),
         (b"x-forwarded-prefix", f"{PROXY_PREFIX}/{service.id}".encode("latin-1")),
     ]
+    if service.rewrite_origin:
+        headers = _rewrite_origin(headers, f"{proto}://{host}", service.upstream_base)
     return headers
+
+
+def _origin_key(origin: str) -> tuple[str, str, int | None] | None:
+    try:
+        parts = urlsplit(origin.strip().lower())
+        port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    except ValueError:
+        return None
+    if not parts.scheme or not parts.hostname:
+        return None
+    return parts.scheme, parts.hostname, port
+
+
+def _rewrite_origin(
+    headers: list[tuple[bytes, bytes]], public: str, upstream_base: str
+) -> list[tuple[bytes, bytes]]:
+    """`rewrite_origin` (D30): an `Origin` that is Hestia's own (the page came
+    from this proxy) becomes the upstream's, so an app comparing `Origin`
+    with `Host` sees a same-origin request. Any other `Origin` (cross-site,
+    `null`) is left as is, for the app to refuse."""
+    base = urlsplit(upstream_base)
+    upstream = f"{base.scheme}://{base.netloc}".encode("latin-1")
+    own = _origin_key(public)
+    return [
+        (k, upstream)
+        if k.lower() == b"origin"
+        and own is not None
+        and _origin_key(v.decode("latin-1")) == own
+        else (k, v)
+        for k, v in headers
+    ]
 
 
 def _raw_path_suffix(request: HTTPConnection, path: str) -> str:
@@ -241,10 +276,12 @@ class ProxyResponse(Response):
         *,
         record_request: RequestRecorder | None = None,
         trusted_proxies: Sequence[IPNetwork] = (),
+        ready: UpstreamReady | None = None,
     ):
         self.background = None  # FastAPI may set it; nothing here schedules any
         self._lifecycle = lifecycle
         self._client = client
+        self._ready = ready
         self._service = service
         self._path = path
         self._request = request
@@ -313,6 +350,8 @@ class ProxyResponse(Response):
             return  # client left while waiting for a start; nobody to answer
         with lease:  # released on any exit, cancellation included
             try:
+                if self._ready is not None:
+                    await self._ready(self._service.timeouts.connect_s)
                 upstream = await open_upstream(
                     self._client,
                     self._service,

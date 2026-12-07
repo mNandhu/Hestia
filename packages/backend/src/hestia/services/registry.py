@@ -5,8 +5,10 @@ commands, whose values come from Hestia's own environment (D12).
 """
 
 import hashlib
+import ipaddress
 import os
 import re
+import ssl
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,8 +51,13 @@ DRIVER_OPTIONS = frozenset(
         "start_timeout_s",
         "stop_confirm_s",
         "max_waiting",
+        "wake_page",
     }
 )
+
+
+# Of those, the ones a `tunnel` command on a `driver: none` service uses too.
+TUNNEL_OPTIONS = frozenset({"env", "ssh_agent"})
 
 
 # Edit tiers (D27): how dangerous changing a field through the API is.
@@ -71,12 +78,17 @@ FIELD_TIERS: dict[str, EditTier] = {
     "start_timeout_s": "tuning",
     "stop_confirm_s": "tuning",
     "max_waiting": "tuning",
+    "wake_page": "tuning",
     # Read at each probe. (Null <-> a path also flips the default readiness
     # mode, a lifecycle change: D19's busy check still applies.)
     "health_path": "tuning",
     # Where traffic goes and how readiness is decided.
     "upstream": "routing",
     "readiness": "routing",
+    # Which certificate the upstream must present, and whether a same-origin
+    # `Origin` is rewritten to the upstream's (both change who can reach it).
+    "tls_ca": "routing",
+    "rewrite_origin": "routing",
     # Runs code on other hosts.
     "driver": "exec",
     "start": "exec",
@@ -84,6 +96,7 @@ FIELD_TIERS: dict[str, EditTier] = {
     "status": "exec",
     "env": "exec",
     "ssh_agent": "exec",
+    "tunnel": "exec",
 }
 
 
@@ -154,6 +167,18 @@ class Service(BaseModel):
     # is set, else `tcp`. Resolved by `readiness_mode`.
     readiness: ReadinessMode | None = None
     timeouts: Timeouts = Timeouts()
+    # A command Hestia keeps running while the service is configured, e.g.
+    # `[ssh, -N, -L, 127.0.0.1:17670:127.0.0.1:7670, gpu-box]` (D30). The
+    # upstream then names its local end, which must be a loopback address.
+    # Restarted when it exits; uses `env` and `ssh_agent` like commands.
+    tunnel: Argv | None = None
+    # PEM certificate(s) the upstream's TLS chain must end in, instead of the
+    # system CAs: a self-signed upstream. Only with an https upstream.
+    tls_ca: str | None = None
+    # Rewrite a request's `Origin` to the upstream's origin when it is
+    # Hestia's own (same-origin), for apps that compare `Origin` with `Host`.
+    # A cross-site `Origin` still goes through unchanged.
+    rewrite_origin: bool = False
 
     # --- lifecycle (D7, D10–D13, D20–D22) ---
     driver: DriverKind = "none"
@@ -179,6 +204,9 @@ class Service(BaseModel):
     stop_confirm_s: float = Field(default=15.0, gt=0)
     # Max requests waiting for this service to become ready → else 503 queue_full.
     max_waiting: int = Field(default=100, ge=1)
+    # A browser opening a page while it sleeps gets the "starting up" page
+    # (which wakes it) instead of a load that hangs until it's ready (D31).
+    wake_page: bool = True
 
     @field_validator("upstream", mode="wrap")
     @classmethod
@@ -205,10 +233,23 @@ class Service(BaseModel):
             raise ValueError("must not contain control characters")
         return v if v.startswith("/") else "/" + v
 
-    @field_validator("start", "stop", "status")
+    @field_validator("start", "stop", "status", "tunnel")
     @classmethod
     def _nonempty_argv(cls, v: Argv | None) -> Argv | None:
         return _argv(v)
+
+    @field_validator("tls_ca")
+    @classmethod
+    def _tls_ca(cls, v: str | None) -> str | None:
+        if v is not None:
+            # Never echo it: the message reaches API responses.
+            try:
+                upstream_ssl(v)
+            except (ssl.SSLError, ValueError) as e:
+                raise ValueError(
+                    "must be one or more PEM certificates (-----BEGIN CERTIFICATE-----)"
+                ) from e
+        return v
 
     @field_validator("health_ok_status")
     @classmethod
@@ -237,7 +278,9 @@ class Service(BaseModel):
     @model_validator(mode="after")
     def _driver_options(self) -> Self:
         if self.driver == "none":
-            stray = sorted(DRIVER_OPTIONS & self.model_fields_set)
+            # A tunnel runs a command too: it may use env and ssh_agent.
+            allowed = TUNNEL_OPTIONS if self.tunnel is not None else frozenset()
+            stray = sorted((DRIVER_OPTIONS - allowed) & self.model_fields_set)
             if stray:
                 raise ValueError(
                     f"{', '.join(stray)} only apply with a driver (driver is 'none')"
@@ -253,6 +296,20 @@ class Service(BaseModel):
             raise ValueError("readiness 'command' needs a status command")
         if self.health_ok_status is not None and self.health_path is None:
             raise ValueError("health_ok_status needs a health_path")
+        if self.tls_ca is not None and self.upstream.scheme != "https":
+            raise ValueError("tls_ca needs an https upstream")
+        if self.tunnel is not None:
+            if not _is_loopback(self.upstream.host):
+                raise ValueError(
+                    "with a tunnel, upstream must name its local end"
+                    " (localhost or a loopback address)"
+                )
+            if self.has_driver and mode == "tcp":
+                # The tunnel's local port accepts even when the far end is down.
+                raise ValueError(
+                    "readiness 'tcp' can't see through a tunnel: set a"
+                    " health_path or use readiness 'command'"
+                )
         return self
 
     @property
@@ -280,6 +337,8 @@ class Service(BaseModel):
             tuple(self.env),
             self.ssh_agent,
             self.readiness_mode,
+            None if self.tunnel is None else tuple(self.tunnel),
+            self.tls_ca,
         )
 
     def changed_fields(self, other: "Service") -> list[str]:
@@ -292,6 +351,29 @@ class Service(BaseModel):
         # Keep legacy definitions that bypass validation safe to route and display.
         host = parts.netloc.rsplit("@", 1)[-1]
         return urlunsplit((parts.scheme, host, parts.path.rstrip("/"), "", ""))
+
+
+def upstream_ssl(pem: str) -> ssl.SSLContext:
+    """A client TLS context trusting only the certificates in `pem`. Strict
+    X.509 checks are off: the pinned certificate is often a self-signed one
+    without the extensions a public CA would add. A pinned leaf (not a CA)
+    is enough. The hostname is still checked: the certificate must name the
+    upstream's host (`localhost` through a tunnel)."""
+    ctx = ssl.create_default_context(cadata=pem)
+    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+    ctx.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
+    return ctx
+
+
+def _is_loopback(host: str | None) -> bool:
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 class Registry:

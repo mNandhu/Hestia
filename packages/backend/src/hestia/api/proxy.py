@@ -10,6 +10,7 @@ from starlette.routing import WebSocketRoute
 from starlette.types import Receive, Scope, Send
 
 from hestia.api.errors import error_response as api_error_response
+from hestia.api.wake import wake_page, wants_wake_page
 from hestia.core.config import PROXY_PREFIX
 from hestia.services.lifecycle_service import AdmissionError
 from hestia.services.proxy_socket import ProxySocket
@@ -35,19 +36,21 @@ async def proxy(
         return api_error_response(
             404, "unknown_service", f"unknown service {service_id!r}"
         )
-    assert rt.client is not None, "proxy used outside app lifespan"
+    if wants_wake_page(request, inst):
+        return wake_page(rt, inst)
     # Lazy: admission and forwarding run when the server sends the response.
     # Metrics go through the instance's report channel: a request that outlives
     # its instance (a config edit) counts for nobody.
     return ProxyResponse(
         inst.lifecycle,
-        rt.client,
+        inst.upstream.client,
         inst.service,
         path,
         request,
         error_response,
         record_request=inst.reports.request,
         trusted_proxies=rt.settings.trusted_proxies,
+        ready=inst.upstream.ready,
     )
 
 
@@ -74,6 +77,8 @@ async def proxy_socket(scope: Scope, receive: Receive, send: Send) -> None:
         error_response,
         record_request=inst.reports.request,
         trusted_proxies=rt.settings.trusted_proxies,
+        ready=inst.upstream.ready,
+        ssl_context=inst.upstream.tls_context,
     )(scope, receive, send)
 
 

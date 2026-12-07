@@ -24,6 +24,14 @@ accepts any 2xx. The on-demand health check uses TCP when `health_path` is null.
 Owner: `services/health_check.py`. The registry rejects control characters in
 `health_path`.
 
+**Tunnel** — a command Hestia keeps running for a Service (`tunnel:`, e.g.
+`ssh -N -L`), whose local end the upstream names (D30). Not a lifecycle
+operation: it runs while the Service is configured and is restarted when it exits.
+
+**Wake page** — the "starting up" page a browser gets for a page load of a
+sleeping managed Service (D31). It wakes the Service in the background and
+reloads into it once it's ready. API calls and websockets still wait.
+
 **Proxy route** — `/services/<id>/<path>`. Forwards the method, raw path suffix
 when available, query and streaming body. It strips hop-by-hop headers and
 Hestia's session cookies, and sets its own forwarding headers: the peer's
