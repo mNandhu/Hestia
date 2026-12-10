@@ -25,3 +25,6 @@ deploy/config/
 deploy/ssh/
 deploy/tailscale/
 deploy/hestia.env
+
+# Effect prototype renders (docs/design/effects/capture.mjs)
+docs/design/effects/out/

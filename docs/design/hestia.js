@@ -228,8 +228,8 @@ window.Hestia = (() => {
   // raises her hand, and a gold trail arcs over the word to the i, where it becomes the wordmark's star (gold for a
   // beat, then the letters' colour). Plays once, then idles: she blinks now and then, the star twinkles as usual.
   const CUT = 30; // the card's top edge crosses her here, below the waist ribbon
-  function castFrame(pose, face) { // pose: 'gather' | 'glow' | 'raise' | 'cast' | 'rest'
-    const cv = build(face).map(r => [...r]);
+  function castFrame(pose, face, opts = {}) { // pose: 'gather' | 'glow' | 'raise' | 'cast' | 'rest'
+    const cv = build(face, opts).map(r => [...r]);
     const clear = xs => { for (let y = 21; y <= 31; y++) for (const x of xs) if ('fFgGrRD'.includes(cv[y][x])) cv[y][x] = '.'; };
     clear([8, 9, 10, 11]); if (pose !== 'rest') clear([22, 23, 24, 25]);
     const put = (x, y, str) => [...str].forEach((c, i) => { if (c !== '.' && cv[y] && x + i >= 0 && x + i < W) cv[y][x + i] = c; });

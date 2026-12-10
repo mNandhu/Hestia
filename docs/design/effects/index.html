@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hestia effects</title>
+<style>
+  :root { --bg: #f4f5f7; --surface: #ffffff; --ink: #17181d; --ink-2: #515562; --ink-3: #666a79; --line: #e0e2e7; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #121316; --surface: #1a1b1e; --ink: #ecedf0; --ink-2: #aeb0ba; --ink-3: #8d909c; --line: #2a2c31; } }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 "IBM Plex Sans", system-ui, sans-serif; }
+  main { max-width: 1400px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 40px 0 2px; }
+  p { margin: 0; color: var(--ink-2); max-width: 80ch; }
+  .lede { margin-bottom: 8px; }
+  .pair { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 14px; }
+  figure { margin: 0; max-width: 100%; }
+  figcaption { font: 12px "IBM Plex Mono", ui-monospace, monospace; color: var(--ink-3); margin-top: 6px; }
+  .frame { border: 1px solid var(--line); overflow: hidden; max-width: 100%; }
+  iframe { display: block; border: 0; }
+  ul { margin: 8px 0 0; padding-left: 18px; color: var(--ink-2); max-width: 80ch; }
+  code { font: 12px "IBM Plex Mono", ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hestia effects</h1>
+  <p class="lede">Prototypes for the brand layer, one idea per place, each played live from <code>effects.html</code> in the day and night themes.
+    The gold is her magic: hard colour steps with a dark-gold edge by day (glow vanishes on white), the same pixels plus
+    soft light at night. Her tails sway in every scene. GIFs of each are in <code>gifs/</code>
+    (<code>node docs/design/effects/capture.mjs &lt;scene&gt; &lt;day|night&gt;</code>).</p>
+
+  <section data-scene="turnaround" data-w="890" data-h="430">
+    <h2>0 · Her turnaround and walk (draft rig, walker.js)</h2>
+    <p>A new rig that isn't mirrored, so she can face three-quarters, side-on or away. Top: standing in each view, next
+      to today's front sprite. Bottom: the 8-frame walk at about 11 fps, with the tails trailing and swinging out of step.
+      The scenes below still use the old front-only sprite; they move to this rig once it's approved.</p>
+  </section>
+
+  <section data-scene="city" data-w="880" data-h="400" data-themes="night">
+    <h2>1 · The night city: README hero (draft)</h2>
+    <p>A side-on street with depth: a skyline in two hazy layers, a gatehouse at the head of the street (Hestia's
+      gate), shops for the services with hanging signs, a house, a side street running back, festoon lights across the
+      street, lamps on both pavements and a railing in front. Lit shop window = service awake; open door = waking.
+      Hestia is on the new rig. The loop (16.4 s): a request glides in to her at the gate; she walks it down the street to
+      comfyui, turns to the door and knocks; the door glows while it starts, the shop lights up and she turns to us.
+      Meanwhile ollama, left idle, dims and dozes. Townsfolk come and go, windows switch on in the skyline, moths circle
+      the lamps, the cat's tail flicks, bulbs twinkle.</p>
+    <ul><li>Draft seam: a hard cut back to the start (comfyui asleep, ollama awake, Hestia at the gate).</li></ul>
+  </section>
+
+  <section data-scene="street" data-w="720" data-h="222">
+    <h2>1b · The home-lab street (superseded by the city)</h2>
+    <p>Your services as a row of little houses, with Hestia behind the wall at the head of the street: the gateway.
+      Requests fly in as paper planes; she waves each one through, and the house it lands at lights up. Houses left
+      idle dim step by step and doze, z's rising from the chimney. 9.6 s loop, seamless: it ends as it starts.</p>
+  </section>
+
+  <section data-scene="windup" data-w="480" data-h="300">
+    <h2>2 · The wind-up key: the starting-up page</h2>
+    <p>The sleeping service is a little machine; she winds the key in its side. Each turn clicks, shakes it and lights
+      one more lamp; its face opens one eye, then both. When it's up the lamps go green, it hops, its antenna blinks
+      and the key runs on by itself as she lets go. The panel's strip follows the winding. 6.8 s.</p>
+    <ul><li>Draft seam: a hard cut back to the sleeping machine when the loop restarts (the real page reloads instead).</li></ul>
+  </section>
+
+  <section data-scene="conjure" data-w="660" data-h="390">
+    <h2>3 · The conjure: login only</h2>
+    <p>Specks spiral into her cupped hands, she raises her hand, a sparkle arcs over the word and lands on the i:
+      a one-frame flash, a ring, thrown twinkles; the star turns gold, then ink. 7.2 s.</p>
+    <ul><li>Draft seam: a hard cut when the loop restarts, after the star fades. The card text is a placeholder.</li></ul>
+  </section>
+
+  <section data-scene="dozing" data-w="420" data-h="190">
+    <h2>4 · Dozing: the status line</h2>
+    <p>Her head sinks a pixel as she breathes. The Z's puff out beside her head, sway, grow from 3 to 7 pixels and fade
+      from dark to pale grey. At night a few faint blue specks drift up off her hair. 4.8 s loop, seamless.</p>
+  </section>
+</main>
+<script>
+  for (const s of document.querySelectorAll('section')) {
+    const pair = document.createElement('div'); pair.className = 'pair';
+    for (const theme of (s.dataset.themes || 'day night').split(' ')) {
+      const f = document.createElement('figure');
+      f.innerHTML = `<div class="frame"><iframe loading="lazy" title="${s.dataset.scene}, ${theme}" width="${s.dataset.w}" height="${s.dataset.h}"
+        src="effects.html?scene=${s.dataset.scene}&theme=${theme}&play"></iframe></div><figcaption>${theme}</figcaption>`;
+      pair.append(f);
+    }
+    s.append(pair);
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,528 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Hestia effects</title>
+<style>
+  :root { --bg: #f4f5f7; --surface: #ffffff; --ink: #17181d; --ink-2: #515562; --ink-3: #666a79; --line: #e0e2e7; --line-2: #cdd0d8;
+    --change: #bc7600; --awake: #18a058; --sleep: #7d818d; --wm-ink: #1a1c2e; --wm-shadow: #a4a7b7; --wm-shadow-op: 1; }
+  [data-theme="night"] { --bg: #121316; --surface: #1a1b1e; --ink: #ecedf0; --ink-2: #aeb0ba; --ink-3: #8d909c; --line: #2a2c31; --line-2: #3a3d44;
+    --change: #f0a92a; --awake: #3ccf7d; --sleep: #838794; --wm-ink: #ecedf0; --wm-shadow: #535762; --rim: #566aa8; }
+  html, body { margin: 0; background: var(--bg); }
+  #stage { position: relative; overflow: hidden; background: var(--bg); color: var(--ink); font: 14px/1.4 "IBM Plex Sans", system-ui, sans-serif; }
+  .abs { position: absolute; }
+  .card { position: absolute; background: var(--surface); border: 1px solid var(--line); }
+  canvas.fx { position: absolute; left: 0; top: 0; image-rendering: pixelated; pointer-events: none; }
+  canvas.glow { position: absolute; left: 0; top: 0; mix-blend-mode: screen; pointer-events: none; }
+  .mono { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 12px; color: var(--ink-3); }
+  .strip { display: flex; gap: 3px; }
+  .strip i { width: 9px; height: 12px; background: var(--line-2); display: block; }
+  .strip i.on { background: var(--change); }
+  .bar { position: absolute; left: 0; right: 0; height: 28px; background: var(--surface); border-top: 1px solid var(--line); display: flex; align-items: center; gap: 18px; padding-left: 128px; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script src="../wordmark.js"></script>
+<script src="../hestia.js"></script>
+<script src="walker.js"></script>
+<script src="city.js"></script>
+<script>
+const qs = new URLSearchParams(location.search);
+const SCENE = qs.get('scene') || 'conjure', NIGHT = qs.get('theme') === 'night';
+if (NIGHT) document.documentElement.dataset.theme = 'night';
+let S = 3;                                     // screen px per sprite pixel (the city sets 2), for her and for every effect
+const TAU = Math.PI * 2;
+const stage = document.getElementById('stage');
+
+// ---------- effect buffer: a pixel grid in sprite pixels ----------
+// Effects draw into a map of cells, then composite: day = hard colour steps with a dark edge round bigger shapes
+// (glow vanishes on white); night = the same cells plus soft additive light.
+const RAMP = NIGHT
+  ? { e: '#8a5200', S: '#e8a317', Y: '#ffd866', W: '#fff6d0', z: '#8d909c', Z: '#c4c7d1', q: '#4a4d55', c: '#8cc4ff', C: '#5aa2f0' }
+  : { e: '#9a5b00', S: '#e8a317', Y: '#ffd866', W: '#fff1b8', z: '#7d818d', Z: '#4a4e5a', q: '#c3c6ce', c: '#5aa2f0', C: '#1d4fb8' };
+const BAYER = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]].map(r => r.map(v => (v + 0.5) / 16));
+let fx, gw, gh, cells, edged, glows;
+function makeFx(w, h) {
+  gw = Math.ceil(w / S); gh = Math.ceil(h / S);
+  fx = document.createElement('canvas'); fx.className = 'fx'; fx.width = gw; fx.height = gh;
+  fx.style.width = gw * S + 'px'; fx.style.height = gh * S + 'px'; stage.append(fx);
+  const g = document.createElement('canvas'); g.className = 'glow'; g.width = w; g.height = h; stage.append(g); glowCv = g;
+}
+let glowCv;
+function clearFx() { cells = new Map(); edged = new Set(); glows = []; }
+function put(x, y, c, a = 1, edge = false) {
+  x = Math.round(x); y = Math.round(y);
+  if (x < 0 || y < 0 || x >= gw || y >= gh) return;
+  if (a < 1 && a <= BAYER[y & 3][x & 3]) return;    // dithered alpha, ordered so it doesn't crawl
+  cells.set(x + ',' + y, c); if (edge) edged.add(x + ',' + y);
+}
+function glow(x, y, r, a, color = '255,200,90') { if (NIGHT) glows.push([x, y, r, a, color]); }
+function flushFx() {
+  // day: a 1-px dark edge round any cell drawn with edge=true, so gold reads on white
+  if (!NIGHT) for (const k of edged) {
+    const [x, y] = k.split(',').map(Number);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const n = (x + dx) + ',' + (y + dy); if (!cells.has(n)) cells.set(n, '_e'); }
+  }
+  const ctx = fx.getContext('2d'); ctx.clearRect(0, 0, gw, gh);
+  for (const [k, c] of cells) { const [x, y] = k.split(',').map(Number); ctx.fillStyle = c === '_e' ? RAMP.e : (RAMP[c] || c); ctx.fillRect(x, y, 1, 1); }
+  const g = glowCv.getContext('2d'); g.clearRect(0, 0, glowCv.width, glowCv.height);
+  for (const [x, y, r, a, col] of glows) {
+    const X = (x + 0.5) * S, Y = (y + 0.5) * S, R = r * S;
+    const grd = g.createRadialGradient(X, Y, 0, X, Y, R);
+    grd.addColorStop(0, `rgba(${col},${a})`); grd.addColorStop(1, `rgba(${col},0)`);
+    g.fillStyle = grd; g.fillRect(X - R, Y - R, R * 2, R * 2);
+  }
+}
+
+// ---------- shapes ----------
+const SPARK = {
+  xl: ['....W....', '....Y....', '....Y....', '...YWY...', 'WYYWWWYYW', '...YWY...', '....Y....', '....Y....', '....W....'],
+  l: ['...Y...', '...S...', '..YSY..', 'YSSWSSY', '..YSY..', '...S...', '...Y...'],
+  m: ['..Y..', '..S..', 'YSWSY', '..S..', '..Y..'],
+  s: ['.Y.', 'YWY', '.Y.'],
+  d: ['Y'],
+};
+function spark(kind, x, y, a = 1, edge = kind !== 'd') {
+  const g = SPARK[kind], o = (g.length - 1) / 2;
+  g.forEach((row, dy) => [...row].forEach((c, dx) => { if (c !== '.') put(x + dx - o, y + dy - o, c, a, edge); }));
+  glow(x, y, { xl: 9, l: 6, m: 4, s: 3, d: 2 }[kind], 0.35 * a);
+}
+function ring(x, y, r, a, c = 'Y', dotted = false) {
+  const n = Math.max(12, Math.round(TAU * r * 1.5));
+  for (let i = 0; i < n; i++) {
+    if (dotted && i % 3) continue;
+    const t = i / n * TAU; put(x + Math.cos(t) * r, y + Math.sin(t) * r, c, a);
+  }
+}
+const ZG = { s: ['zzz', '.z.', 'zzz'], m: ['zzzz', '..z.', '.z..', 'zzzz'], l: ['zzzzz', '...z.', '..z..', '.z...', 'zzzzz'],
+  xl: ['zzzzzz', 'zzzzzz', '...zz.', '..zz..', '.zz...', 'zzzzzz', 'zzzzzz'] };
+function zee(kind, x, y, tone) { ZG[kind].forEach((row, dy) => [...row].forEach((c, dx) => { if (c !== '.') put(x + dx, y + dy, tone); })); }
+
+// ---------- helpers ----------
+function rng(seed) { return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const outQuart = u => 1 - (1 - u) ** 4, inQuad = u => u * u, inOut = u => u < .5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2;
+const hash = (a, b) => { const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x); };
+const twinkleOn = (id, t) => hash(id, Math.floor(t / 70)) > 0.18;   // a few frames off: the sparkle winks
+const cache = new Map();
+const drawRows = (rows, y0, y1) => { const k = rows.join('|') + y0 + ',' + y1; if (!cache.has(k)) cache.set(k, Hestia.draw(rows, S, y0, y1)); return cache.get(k); };
+function setHtml(el, h) { if (el._h !== h) { el.innerHTML = h; el._h = h; } }
+const swayAt = (t, P) => Math.sin(TAU * t / P) * 0.9; // hair: the tails' S-curve travels slowly; periodic in P
+
+// ======================================================================
+// Scene: the conjure (login). One loop, P ms.
+// ======================================================================
+function conjure() {
+  const W = 660, Hh = 390; Object.assign(stage.style, { width: W + 'px', height: Hh + 'px' });
+  const wm = document.createElement('div'); wm.className = 'abs'; wm.style.color = 'var(--wm-ink)';
+  wm.innerHTML = wordmark(84, { shadow: 'dither', star: true }); stage.append(wm);
+  const wmSvg = wm.firstElementChild; wm.style.left = Math.round((W - wmSvg.getBoundingClientRect().width) / 2) + 'px'; wm.style.top = '36px';
+  const card = document.createElement('div'); card.className = 'card';
+  Object.assign(card.style, { left: '150px', top: '273px', width: '400px', height: '200px' });
+  card.innerHTML = `<div style="padding:26px 16px 0 128px;color:var(--ink-2)">On-demand gateway<br>for home-lab services.</div>
+    <div class="mono" style="padding:8px 16px 0 128px">wakes on request · sleeps when idle</div>`;
+  const her = document.createElement('div'); her.className = 'abs';
+  const CUT = Hestia.CUT, HX = 150 + 15, HY = 273 - CUT * S; Object.assign(her.style, { left: HX + 'px', top: HY + 'px' });
+  stage.append(her, card); makeFx(W, Hh);
+  const g = wmSvg.querySelector('.wg'); g.style.animation = 'none';
+  const o = stage.getBoundingClientRect(), r = g.getBoundingClientRect();
+  const star = [(r.left - o.left + r.width / 2) / S, (r.top - o.top + r.height / 2) / S];   // in sprite px
+  const hx = HX / S, hy = HY / S;
+  const hands = [hx + 17, hy + 23.5], palm = [hx + 27.5, hy + 12.5], tips = [hx + 29, hy + 6];
+  const ctrl = [tips[0] + (star[0] - tips[0]) * 0.15, star[1] - 26];
+  const bez = t => [0, 1].map(i => (1 - t) ** 2 * tips[i] + 2 * (1 - t) * t * ctrl[i] + t * t * star[i]);
+  const P = 7200, LAND = 2150, TR0 = 1520;
+  // motes that gather into her hands
+  const R = rng(7);
+  const motes = Array.from({ length: 16 }, (_, i) => ({ a0: R() * TAU, r0: 12 + R() * 14, t0: 80 + i * 48 + R() * 60, d: 420 + R() * 260, spin: (R() < .5 ? -1 : 1) * (0.6 + R() * .6) }));
+  const shed = Array.from({ length: 15 }, (_, i) => ({ tb: TR0 + 30 + i * 40 + R() * 20, jx: (R() - .5) * 3, jy: (R() - .5) * 3, vx: (R() - .5) * 8, vy: -4 - R() * 8, life: 360 + R() * 320 }));
+  const twinkles = Array.from({ length: 9 }, (_, i) => ({ ang: i / 9 * TAU + R() * .4, v: 55 + R() * 45, curl: (R() - .5) * 2.4, life: 520 + R() * 420, k: 5 + R() * 3 }));
+  const starLook = (opacity, scale, fill) => Object.assign(g.style, { opacity: String(opacity), transform: scale === 1 ? '' : `scale(${scale})`, fill: fill || '' });
+
+  window.P = P;
+  window.render = t => {
+    t = ((t % P) + P) % P; clearFx();
+    const sway = { sway: swayAt(t, P) };
+    // her pose and face
+    let pose = 'rest', face = 'open';
+    if (t < 1000) { pose = 'gather'; face = 'blink'; }
+    else if (t < 1250) { pose = 'glow'; face = 'blink'; }
+    else if (t < 1400) { pose = 'raise'; face = 'up'; }
+    else if (t < LAND + 250) { pose = 'cast'; face = t < LAND ? 'up' : 'smile'; }
+    else if (t < LAND + 450) { pose = 'cast'; face = 'smile'; }
+    else if (t < 3400) { pose = 'rest'; face = 'smile'; }
+    else if (t < 4600) face = 'open';
+    else if (t < 4720) face = 'blink';
+    else if (t < 6500) face = 'open';
+    else if (t < 6640) face = 'blink';
+    else { pose = 'gather'; face = 'blink'; }
+    setHtml(her, drawRows(Hestia.castFrame(pose, face, sway), 0, CUT + 2));
+
+    // 1. motes spiral into her cupped hands; the light there swells as they arrive
+    let arrived = 0;
+    for (const [i, m] of motes.entries()) {
+      const u = (t - m.t0) / m.d; if (u >= 1) { arrived++; continue; } if (u < 0) continue;
+      const e = inQuad(u), rr = m.r0 * (1 - e), a = m.a0 + m.spin * e * 3;
+      const x = hands[0] + Math.cos(a) * rr, y = hands[1] + Math.sin(a) * rr * 0.8;
+      put(x, y, u > .7 ? 'W' : 'Y', 1); glow(x, y, 2.5, .35);
+      for (let k = 1; k <= 2; k++) { const e2 = inQuad(clamp(u - k * .06)), r2 = m.r0 * (1 - e2), a2 = m.a0 + m.spin * e2 * 3; put(hands[0] + Math.cos(a2) * r2, hands[1] + Math.sin(a2) * r2 * .8, 'S', 0.7 - k * .25); }
+    }
+    if (t < 1250 && t > 200) { const k = arrived / motes.length; glow(hands[0], hands[1], 5 + 6 * k, .25 + .4 * k); if (k > .5) spark(t % 280 < 140 ? 's' : 'd', hands[0] - 0.5, hands[1] - 4); }
+    // 2. the gather releases: a hard flash and a ring off her hands
+    if (t >= 1000 && t < 1400) {
+      const u = (t - 1000) / 400;
+      if (u < .2) spark('l', hands[0] - .5, hands[1] - 3);
+      ring(hands[0] - .5, hands[1] - 1, 2 + 9 * outQuart(u), 1 - u, 'Y', u > .5);
+    }
+    if (t >= 1250 && t < 1400) spark('m', palm[0], palm[1]);
+    if (t >= 1400 && t < TR0) spark('l', tips[0], tips[1]);
+    // 3. the trail: a bright head along the arc, sheddingsparks that drift, droop and wink out
+    if (t >= TR0 && t < LAND) {
+      const u = inOut((t - TR0) / (LAND - TR0)), [x, y] = bez(u);
+      spark('l', x, y); glow(x, y, 8, .45);
+      const [x2, y2] = bez(clamp(u - .07)); spark('d', x2, y2);
+    }
+    for (const [i, s] of shed.entries()) {
+      const age = t - s.tb; if (age < 0 || age > s.life || s.tb > LAND) continue;
+      const u0 = inOut((s.tb - TR0) / (LAND - TR0)), [bx, by] = bez(u0), q = age / 1000;
+      const x = bx + s.jx + s.vx * q, y = by + s.jy + s.vy * q + 30 * q * q, f = age / s.life;
+      if (!twinkleOn(i, age)) continue;
+      spark(f < .45 ? 's' : 'd', x, y, f > .8 ? 1 - (f - .8) * 5 : 1);
+    }
+    // 4. landing: a one-frame hero flash, a ring snapping out ahead of a softer one, twinkles thrown wide
+    if (t >= LAND && t < LAND + 90) { spark('xl', star[0], star[1]); glow(star[0], star[1], 18, .7); }
+    if (t >= LAND + 90 && t < LAND + 600) {
+      const u = (t - LAND - 90) / 510;
+      ring(star[0], star[1], 6 + 13 * outQuart(u), 1 - u, 'Y', u > .45);
+      if (u > .1) ring(star[0], star[1], 2 + 9 * outQuart((u - .1) / .9), (1 - u) * .6, 'S', true);
+    }
+    for (const [i, w] of twinkles.entries()) {
+      const age = t - LAND - 90; if (age < 0 || age > w.life) continue;
+      const q = age / 1000, d = w.v * (1 - Math.exp(-w.k * q)) / w.k, a = w.ang + w.curl * q;
+      const x = star[0] + Math.cos(a) * (d + 10), y = star[1] + Math.sin(a) * (d + 10) * .8 + 6 * q * q, f = age / w.life;
+      if (f > .6 && !twinkleOn(i + 50, age)) continue;
+      spark(f < .5 ? 's' : 'd', x, y);
+    }
+    // the wordmark's star: hidden until it lands, gold, overshoot, settles, back to the letters' ink
+    if (t < LAND) starLook(0, 1);
+    else if (t < LAND + 90) starLook(0, 1);
+    else if (t < LAND + 180) starLook(1, 1.15, '#e8a317');
+    else if (t < LAND + 520) starLook(1, 1, '#e8a317');
+    else if (t < LAND + 600) starLook(1, 1, '#c98d12');
+    else if (t < 6500) {
+      const tw = (t - 3200) % 2600;                        // its usual twinkle
+      starLook(1, tw > 2300 && tw < 2400 ? .6 : tw >= 2400 && tw < 2500 ? 1.25 : 1);
+      if (tw >= 2400 && tw < 2500) glow(star[0], star[1], 5, .3);
+    } else { const u = (t - 6500) / 700; starLook(u < .33 ? .66 : u < .66 ? .33 : 0, 1); if (u < .5) spark('s', star[0], star[1] - 3 - u * 8, 1 - u * 2); }
+    flushFx();
+  };
+}
+
+// ======================================================================
+// Shared scenery helpers: hex colours straight into the effect buffer
+// ======================================================================
+function blit(x0, y0, rows, map) { rows.forEach((row, dy) => [...row].forEach((c, dx) => { if (c !== '.' && map[c]) put(x0 + dx, y0 + dy, map[c]); })); }
+const TH = NIGHT
+  ? { O: '#55596a', body: '#c9ccd6', bodyS: '#a4a8b5', screen: '#1a1c2e', faceDim: '#3b4570', face: '#8cc4ff', off: '#3a3d44', amber: '#f0a92a', green: '#3ccf7d',
+      metal: '#a4a8b5', metalH: '#ecedf0', tick: '#8d909c', wall: '#3a3d44', wallS: '#2a2c31', mortar: '#22242a', roof: '#262830', roofS: '#1d1f25',
+      house: '#3a3d44', houseS: '#2e3036', door: '#24262b', win: '#17181b', lit: '#ffd866', litH: '#fff6d0', lit2: '#c98d12', lit3: '#6b4a10',
+      ground: '#3a3d44', plane: '#ecedf0', planeS: '#aeb0ba', trail: '#666a79', star: '#ecedf0', star2: '#8d909c', moon: '#ecedf0' }
+  : { O: '#1a1c2e', body: '#ffffff', bodyS: '#d4d8e4', screen: '#1a1c2e', faceDim: '#3b4570', face: '#8cc4ff', off: '#cdd0d8', amber: '#e8a317', green: '#18a058',
+      metal: '#a4a8b5', metalH: '#ffffff', tick: '#666a79', wall: '#e0e2e7', wallS: '#cdd0d8', mortar: '#b9bdc7', roof: '#515562', roofS: '#3d404a',
+      house: '#ffffff', houseS: '#e0e2e7', door: '#7d818d', win: '#cdd0d8', lit: '#ffd866', litH: '#fff1b8', lit2: '#e8a317', lit3: '#c8b27a',
+      ground: '#cdd0d8', plane: '#ffffff', planeS: '#cdd0d8', trail: '#9a9ea9', cloud: '#ffffff', cloudS: '#e0e2e7' };
+
+// ======================================================================
+// Scene: the wind-up key (the starting-up page). She winds a sleeping machine awake.
+// ======================================================================
+// Her pose: castFrame's resting pose with her other arm (viewer's right) reaching out level to a key.
+function keyPose(face, sway, handDy) {
+  const cv = Hestia.castFrame('rest', face, { sway }).map(r => [...r]);
+  for (let y = 21; y <= 31; y++) for (let x = 22; x <= 25; x++) if ('fFgGrRD'.includes(cv[y][x])) cv[y][x] = '.';
+  const P_ = (x, y, c) => { if (cv[y] && x < Hestia.W) cv[y][x] = c; };
+  [[23, 21, 'f'], [24, 21, 'f'], [25, 21, 'F'], [24, 22, 'r'], [25, 22, 'r'], [26, 22, 'f'], [27, 22, 'F']].forEach(([x, y, c]) => P_(x, y, c));
+  for (let x = 26; x <= 30; x++) { P_(x, 23, 'f'); P_(x, 24, 'F'); }
+  const g = handDy;
+  [[31, 22, 'g'], [32, 22, 'g'], [31, 23, 'g'], [32, 23, 'g'], [33, 23, 'G'], [31, 24, 'g'], [32, 24, 'G'], [33, 24, 'G'], [31, 25, 'G'], [32, 25, 'G']]
+    .forEach(([x, y, c]) => P_(x, y + g, c));
+  return cv.map(r => r.join(''));
+}
+function windup() {
+  const W = 480, Hh = 300; Object.assign(stage.style, { width: W + 'px', height: Hh + 'px' });
+  const CUT = Hestia.CUT, CX = 45, CY = 168;
+  const card = document.createElement('div'); card.className = 'card';
+  Object.assign(card.style, { left: CX + 'px', top: CY + 'px', width: '390px', height: '110px', padding: '18px 20px', boxSizing: 'border-box' });
+  card.innerHTML = `<div style="font-weight:600" id="ttl">Waking comfyui</div><div class="mono" id="el" style="margin:4px 0 12px"></div><div class="strip" id="strip"></div>`;
+  const her = document.createElement('div'); her.className = 'abs';
+  const HX = CX + 15, HY = CY - CUT * S; Object.assign(her.style, { left: HX + 'px', top: HY + 'px' });
+  stage.append(her, card); makeFx(W, Hh);
+  const strip = card.querySelector('#strip'); strip.innerHTML = '<i></i>'.repeat(24); const cellsEl = [...strip.children];
+  const el = card.querySelector('#el'), ttl = card.querySelector('#ttl');
+  const hx = HX / S, hy = HY / S, top = CY / S;           // top: the card's top edge, where the machine stands
+  const MW = 28, MH = 22, mx0 = hx + 44, my0 = top - MH, keyY = hy + 23;
+  const TURN = 700, TURNS = 6, READY = TURN * TURNS, P = 6800;
+  // the key's bow seen as it turns about the shaft: face-on, three-quarter, edge-on, three-quarter
+  const BOW = [['.OOO.', 'OHmmO', 'OmmmO', 'OmmmO', '.OOO.', '..O..', '.OOO.', 'OHmmO', 'OmmmO', 'OmmmO', '.OOO.'], ['.OOO.', 'OHmmO', 'OmmmO', '.OOO.', '..O..', '.OOO.', 'OmmmO', 'OmmmO', '.OOO.'], ['OOOOO', 'OHmmO', 'OOOOO'], ['.OOO.', 'OmmmO', 'OmmmO', '.OOO.', '..O..', '.OOO.', 'OHmmO', 'OmmmO', '.OOO.']];
+  function machine(t, lights, ready, x0, y0) {
+    const M = { O: TH.O, b: TH.body, B: TH.bodyS, k: TH.screen };
+    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+      const corner = (x === 0 || x === MW - 1) && (y === 0 || y === MH - 1); if (corner) continue;
+      const edge = x === 0 || y === 0 || x === MW - 1 || y === MH - 1 || ((x === 1 || x === MW - 2) && (y === 0 || y === MH - 1));
+      put(x0 + x, y0 + y, edge ? M.O : (x === MW - 2 || y === MH - 2) ? M.B : M.b);
+    }
+    // antenna and its light
+    put(x0 + 14, y0 - 1, M.O); put(x0 + 14, y0 - 2, M.O);
+    const ball = ready ? (Math.floor((t - READY) / 250) % 2 ? TH.green : TH.litH) : (lights > 0 && (t % TURN) < 120 ? TH.amber : TH.off);
+    blit(x0 + 12, y0 - 6, ['.OOO.', 'OaaaO', 'OaaaO', '.OOO.'], { O: M.O, a: ball });
+    if (ready) glow(x0 + 14, y0 - 4, 5, .35, '60,207,125');
+    // screen and face
+    for (let y = 3; y <= 11; y++) for (let x = 4; x <= MW - 5; x++) put(x0 + x, y0 + y, (y === 3 || y === 11 || x === 4 || x === MW - 5) ? M.O : M.k);
+    const fc = lights >= 3 || ready ? TH.face : TH.faceDim, F = (x, y) => put(x0 + 4 + x, y0 + 3 + y, fc);
+    const eye = (ex, kind) => {
+      if (kind === 'shut') { F(ex, 4); F(ex + 1, 4); }
+      else if (kind === 'open') { F(ex, 3); F(ex + 1, 3); F(ex, 4); F(ex + 1, 4); }
+      else { F(ex - 1, 4); F(ex, 3); F(ex + 1, 3); F(ex + 2, 4); }          // happy ^
+    };
+    const blinkNow = ready && (t - READY) % 1300 > 1180;
+    const L = ready ? (blinkNow ? 'shut' : 'happy') : lights >= 5 ? 'open' : lights >= 3 ? 'open' : 'shut';
+    const R2 = ready ? (blinkNow ? 'shut' : 'happy') : lights >= 5 ? 'open' : 'shut';
+    eye(5, L); eye(13, R2);
+    if (ready) { F(9, 6); F(10, 6); } else F(9 + (lights >= 3 ? 1 : 0), 6);
+    // status lights: amber as she winds, a white pop as each comes on, all green when it's up
+    for (let i = 0; i < 6; i++) {
+      const on = ready || i < lights, pop = !ready && i === lights - 1 && (t % TURN) < 90;
+      const flash = ready && t - READY < 120;
+      const c = flash || pop ? TH.litH : ready ? TH.green : on ? TH.amber : TH.off;
+      const lx = x0 + 5 + i * 3.4 | 0; put(lx, y0 + 15, c); put(lx + 1, y0 + 15, c); put(lx, y0 + 16, c); put(lx + 1, y0 + 16, c);
+      if (on && NIGHT) glow(lx + .5, y0 + 15.5, 2, .25, ready ? '60,207,125' : '240,169,42');
+    }
+    // keyhole plate on its side
+    put(x0, y0 + (keyY - my0) - 1, M.O); put(x0, y0 + (keyY - my0) + 2, M.O);
+  }
+  window.P = P;
+  window.render = t => {
+    t = ((t % P) + P) % P; clearFx();
+    const winding = t < READY, lights = Math.min(TURNS, Math.floor(t / TURN)), ready = !winding;
+    // key angle: winding, then it runs on by itself for a moment after she lets go
+    const spin = winding ? t / TURN : READY / TURN + Math.min(.75, (1 - Math.exp(-(t - READY) / 300)) * .75);
+    const phase = Math.floor(spin * 8) % 4, handDy = [0, 1, 0, -1][phase];
+    const face = ready ? 'smile' : (t % 2600 > 2480 ? 'blink' : lights >= 4 ? 'smile' : 'open');
+    setHtml(her, drawRows(winding ? keyPose(face, swayAt(t, P), handDy) : Hestia.castFrame('rest', face, { sway: swayAt(t, P) }), 0, CUT + 2));
+    // the machine: shakes a pixel on each tick, hops when it's up
+    const sinceTick = t % TURN, shake = winding && lights > 0 && sinceTick < 80 ? (lights % 2 ? 1 : -1) : 0;
+    const hop = ready ? [0, -2, -2, -1, 0][Math.min(4, Math.floor((t - READY) / 60))] : 0;
+    machine(t, lights, ready, mx0 + shake, my0 + hop);
+    // key: shaft from the machine's side, bow at her hand
+    const by = keyY + 0.5;
+    for (let x = hx + 38; x < mx0 + shake; x++) { put(x, keyY, TH.O); put(x, keyY + 1, TH.metal); put(x, keyY + 2, TH.O); }
+    const bow = BOW[phase]; blit(hx + 33, Math.round(by - (bow.length - 1) / 2) + 1, bow, { O: TH.O, m: TH.metal, H: TH.metalH });
+    if (winding) [[0, 0], [0, 1], [1, 0], [1, 1]].forEach(([dx, dy]) => put(hx + 33 + dx, keyY + dy + handDy, dx ? '#d4d8e4' : '#ffffff'));
+    // tick marks off the key on each click
+    if (winding && lights > 0 && sinceTick < 140) {
+      const k = sinceTick < 70 ? 0 : 1;
+      [[-1, -1], [-1, 1], [0, -1.4]].forEach(([dx, dy]) => { for (let s = 0; s < 2; s++) put(hx + 35 + dx * (6 + k + s), keyY + 1 + dy * (6 + k + s), TH.tick); });
+    }
+    // z's off the machine while it's still asleep
+    if (lights < 3 && winding) {
+      const u = (t % 1400) / 1400; zee(u < .4 ? 's' : 'm', mx0 + MW - 2 + u * 4, my0 - 4 - u * 10, u < .6 ? 'z' : 'q');
+    }
+    // it's up: burst lines round the antenna
+    if (ready && t - READY < 400) {
+      const u = (t - READY) / 400, r = 5 + u * 4;
+      for (const a of [-2.4, -1.57, -0.7, -3.3, 0.1]) for (let s = 0; s < 2; s++) put(mx0 + 14 + Math.cos(a) * (r + s), my0 - 4 + hop + Math.sin(a) * (r + s), TH.tick);
+    }
+    const n = winding ? Math.min(20, Math.floor(t / READY * 20) + 1) : 24;
+    cellsEl.forEach((c, i) => { c.classList.toggle('on', i < n); c.style.background = ready ? 'var(--awake)' : ''; });
+    ttl.textContent = ready ? 'comfyui is up' : 'Waking comfyui';
+    el.textContent = ready ? 'took 4.2 s · opening it now' : `${(t / 1000).toFixed(1)} s · last start took 4.6 s`;
+    flushFx();
+  };
+}
+
+// ======================================================================
+// Scene: the home-lab street (README hero). Requests fly in as paper planes; she waves each through,
+// the house it lands at lights up; idle houses go dark and doze. Seamless loop.
+// ======================================================================
+function street() {
+  const W = 720, Hh = 222; Object.assign(stage.style, { width: W + 'px', height: Hh + 'px' });
+  makeFx(W, Hh);
+  const her = document.createElement('div'); her.className = 'abs'; stage.insertBefore(her, stage.firstChild);
+  const GROUND = 64, WALLTOP = GROUND - 15, HX = 8, HY = WALLTOP - Hestia.CUT;
+  Object.assign(her.style, { left: HX * S + 'px', top: HY * S + 'px' });
+  const names = ['ollama', 'comfyui', 'whisper', 'piper'], HW = 26, xs = [66, 112, 158, 204];
+  names.forEach((n, i) => {
+    const l = document.createElement('div'); l.className = 'abs mono'; l.textContent = n;
+    Object.assign(l.style, { left: (xs[i] + HW / 2) * S + 'px', top: (GROUND + 2) * S + 'px', transform: 'translateX(-50%)', fontSize: '12px' }); stage.append(l);
+  });
+  const P = 9600, R = rng(21);
+  const stars = Array.from({ length: 34 }, () => ({ x: Math.floor(R() * 240), y: Math.floor(R() * 34), b: R() < .25 }));
+  // events: a plane to whisper; ollama goes idle; a plane to ollama; whisper goes idle. Ends as it starts.
+  const FLY = 1900;
+  const planes = [{ t0: 200, to: 2 }, { t0: 5000, to: 0 }];
+  const sleeps = [{ t0: 3400, h: 0 }, { t0: 8200, h: 2 }];
+  const arrive = p => p.t0 + FLY;
+  function level(h, t) {                                    // window light 0..1, stepped
+    let on = h === 0, at = -1;
+    for (const p of planes) if (p.to === h && t >= arrive(p)) { on = true; at = arrive(p); }
+    for (const s of sleeps) if (s.h === h && t >= s.t0 && (at < 0 || s.t0 > at)) { on = false; at = s.t0 + 1e6; if (t < s.t0 + 700) return 1 - Math.floor((t - s.t0) / 700 * 3 + 1) / 3; }
+    return on ? 1 : 0;
+  }
+  const flashAt = (h, t) => planes.some(p => p.to === h && t >= arrive(p) && t < arrive(p) + 90);
+  function house(i, t) {
+    const x0 = xs[i], base = GROUND, lv = level(i, t), top = base - 23, cx = x0 + HW / 2;
+    // chimney, roof, walls
+    for (let y = top + 2; y <= top + 7; y++) for (let x = x0 + 17; x <= x0 + 20; x++) put(x, y, x === x0 + 17 || x === x0 + 20 || y === top + 2 ? TH.O : TH.houseS);
+    for (let r = 0; r <= 10; r++) {
+      const l = Math.round(cx - 1 - r * 1.25), rr = Math.round(cx + r * 1.25);
+      for (let x = l; x <= rr; x++) put(x, top + r, x === l || x === rr || r === 10 || r === 0 ? TH.O : (r % 3 === 1 ? TH.roofS : TH.roof));
+    }
+    for (let y = top + 11; y <= base; y++) for (let x = x0 + 2; x <= x0 + HW - 3; x++)
+      put(x, y, x === x0 + 2 || x === x0 + HW - 3 || y === base ? TH.O : x === x0 + HW - 4 ? TH.houseS : TH.house);
+    // door
+    const fl = flashAt(i, t);
+    for (let y = base - 7; y < base; y++) for (let x = cx + 1; x <= cx + 5; x++) put(x, y, x === cx + 1 || x === cx + 5 || y === base - 7 ? TH.O : fl ? TH.litH : TH.door);
+    put(cx + 4, base - 4, TH.O);
+    // window, lit by steps
+    const pane = fl ? '#ffffff' : lv >= 1 ? TH.lit : lv > .5 ? TH.lit2 : lv > 0 ? TH.lit3 : TH.win;
+    for (let y = base - 11; y <= base - 5; y++) for (let x = x0 + 5; x <= x0 + 11; x++) {
+      const frame = x === x0 + 5 || x === x0 + 11 || y === base - 11 || y === base - 5 || x === x0 + 8 || y === base - 8;
+      put(x, y, frame ? TH.O : (lv >= 1 && x === x0 + 6 && y === base - 10) ? TH.litH : pane);
+    }
+    if (lv > 0) { glow(x0 + 8, base - 8, 14, .32 * lv); glow(x0 + 8, base + 2, 10, .12 * lv); }
+    // asleep: z's from the chimney
+    if (lv === 0) {
+      const u = ((t + i * 900) % 2400) / 2400;
+      zee(u < .45 ? 's' : 'm', x0 + 19 + u * 3 + Math.sin(u * 5) , top - 2 - u * 12, u < .6 ? 'z' : 'q');
+    }
+  }
+  const PLANE = ['OOO.........', 'OwwOOO......', '.OwwwwOOOO..', '..OwwwwwwwOO', '.OssssOOOO..', 'OssOOO......', 'OOO.........'];
+  function plane(p, t) {
+    const u = (t - p.t0) / FLY; if (u < 0 || u > 1) return null;
+    const tx = xs[p.to] + HW / 2 + 3, ty = GROUND - 5;
+    const p0 = [-14, 22], p1 = [40, 10], p2 = [tx - 30, 8], p3 = [tx, ty];
+    const bz = v => [0, 1].map(k => (1 - v) ** 3 * p0[k] + 3 * (1 - v) ** 2 * v * p1[k] + 3 * (1 - v) * v * v * p2[k] + v ** 3 * p3[k]);
+    const e = inOut(u), [x, y] = bz(e);
+    for (let k = 1; k <= 7; k++) { const [px, py] = bz(clamp(inOut(clamp(u - k * .025)))); put(px - 7, py, TH.trail, 1 - k / 8); }
+    if (u < .94) blit(Math.round(x - 7), Math.round(y - 3 + Math.sin(u * TAU * 2) * 1.2), PLANE, { O: TH.O, w: TH.plane, s: TH.planeS });
+    return u;
+  }
+  window.P = P;
+  window.render = t => {
+    t = ((t % P) + P) % P; clearFx();
+    // sky
+    if (NIGHT) {
+      stars.forEach((s, i) => { if (hash(i, Math.floor(t / 400)) > .12) put(s.x, s.y, s.b ? TH.star : TH.star2); });
+      blit(224, 4, ['.OOO.', 'OO...', 'O....', 'OO...', '.OOO.'], { O: TH.moon }); glow(226, 6, 8, .15, '220,225,255');
+    } else {
+      const c = ['...OOOO.......', '..OwwwwOOOO...', '.OwwwwwwwwwOO.', 'OwwwwwwwwwwwwO', '.OOOOOOOOOOOO.'];
+      blit(Math.round(96 + Math.sin(TAU * t / P) * 3), 4, c, { O: TH.cloudS, w: TH.cloud });
+      blit(Math.round(176 - Math.sin(TAU * t / P) * 2), 14, c, { O: TH.cloudS, w: TH.cloud });
+    }
+    for (let x = 0; x < 240; x++) put(x, GROUND + 1, TH.ground);
+    for (let i = 0; i < 4; i++) house(i, t);
+    // the wall she stands behind: the gateway
+    for (let y = WALLTOP; y <= GROUND; y++) for (let x = 2; x <= 48; x++) {
+      const edge = x === 2 || x === 48 || y === WALLTOP || y === GROUND;
+      const row = Math.floor((y - WALLTOP - 1) / 4), mortar = (y - WALLTOP) % 4 === 0 || (x + row * 4) % 8 === 0;
+      put(x, y, edge ? TH.O : mortar ? TH.mortar : (x > 44 || (y - WALLTOP) % 4 === 3) ? TH.wallS : TH.wall);
+    }
+    // planes, and her: she waves each one through as it passes over her, then follows it with her eyes
+    let pose = 'rest', face = 'side';
+    for (const p of planes) {
+      const u = plane(p, t);
+      if (u !== null && u > .1 && u < .42) { pose = 'cast'; face = 'up'; }
+    }
+    if (t % 3100 > 2980) face = 'blink';
+    else if (pose === 'rest' && planes.every(p => t < p.t0 - 300 || t > arrive(p) + 600)) face = 'open';
+    setHtml(her, drawRows(Hestia.castFrame(pose, face, { sway: swayAt(t, P) }), 0, Hestia.CUT + 1));
+    flushFx();
+  };
+}
+
+// ======================================================================
+// Scene 3: dozing on the status line. Seamless loop.
+// ======================================================================
+function dozing() {
+  const W = 420, Hh = 190; Object.assign(stage.style, { width: W + 'px', height: Hh + 'px' });
+  const PAD = Hestia.PAD, EDGE = Hestia.EDGE, BY = 150;
+  const bar = document.createElement('div'); bar.className = 'bar mono'; bar.style.top = BY + 'px';
+  bar.innerHTML = '<span>connected</span><span>revision a3f91c2e</span><span>4 services, all asleep</span>';
+  const back = document.createElement('div'), front = document.createElement('div');
+  [back, front].forEach(e => { e.className = 'abs'; Object.assign(e.style, { left: '24px', top: (BY - (PAD + EDGE) * S) + 'px' }); });
+  stage.append(back, bar, front); makeFx(W, Hh);
+  const ox = 24 / S, oy = (BY - (PAD + EDGE) * S) / S;
+  const P = 4800, R = rng(5);
+  const zs = [0, 1, 2].map(i => ({ off: i * 1600, ph: R() * TAU }));
+  const motes = Array.from({ length: 5 }, (_, i) => ({ off: i / 5 * P + R() * 300, x: 6 + R() * 22, L: 2600 + R() * 1200, amp: 1 + R() * 2, ph: R() * TAU }));
+  window.P = P;
+  window.render = t => {
+    t = ((t % P) + P) % P; clearFx();
+    const breath = (t % 2400) < 1200 ? 2 : 3;                  // slow breathing: her head sinks a pixel on the out-breath
+    const fr = Hestia.peekFrame({ face: 'closed', hands: 'chin', drop: breath, sway: swayAt(t, P) * .6 });
+    setHtml(back, drawRows(fr.back, 0, PAD + EDGE + 3)); setHtml(front, drawRows(fr.front, 0, PAD + EDGE + 3));
+    // Z's: puff out beside her head, grow as they rise, sway, tilt, dither away near the top
+    for (const z of zs) {
+      const age = ((t - z.off) % P + P) % P, L = 3000; if (age > L) continue;
+      const u = age / L, e = outQuart(u) * .4 + u * .6; if (u > .93) continue;
+      const x = ox + 25 + e * 7 + Math.sin(z.ph + u * TAU * .8) * 2.2, y = oy + PAD + 5 - e * 26;
+      const kind = u < .15 ? 's' : u < .4 ? 'm' : u < .7 ? 'l' : 'xl';
+      zee(kind, x - ({ s: 1, m: 1.5, l: 2, xl: 3 })[kind], y, u < .55 ? 'Z' : u < .8 ? 'z' : 'q');
+      glow(x + 2, y + 2, 4, .12, '160,180,255');
+    }
+    // a few dream motes drifting up off her hair, twinkling
+    for (const [i, m] of motes.entries()) {
+      const age = ((t - m.off) % P + P) % P; if (age > m.L || !NIGHT) continue;
+      const u = age / m.L, x = ox + m.x + Math.sin(m.ph + u * TAU) * m.amp, y = oy + PAD + 2 - u * 22;
+      if (!twinkleOn(i + 9, age)) continue;
+      put(x, y, u < .5 ? 'c' : 'C', u > .7 ? 1 - (u - .7) / .3 : 1); glow(x, y, 2, .25, '140,196,255');
+    }
+    flushFx();
+  };
+}
+
+
+// ======================================================================
+// Scene: her turnaround and walk (walker.js). Top: standing in each view; bottom: walking.
+// ======================================================================
+function turnaround() {
+  const W = 890, Hh = 430; Object.assign(stage.style, { width: W + 'px', height: Hh + 'px' });
+  const cell = (x, y, label) => {
+    const d = document.createElement('div'); d.className = 'abs'; Object.assign(d.style, { left: x + 'px', top: y + 'px' });
+    const l = document.createElement('div'); l.className = 'abs mono'; l.textContent = label; Object.assign(l.style, { left: x + 'px', top: (y + Walker.H * S + 2) + 'px', width: Walker.W * S + 'px', textAlign: 'center' });
+    stage.append(d, l); return d;
+  };
+  const gx = i => 4 + i * 146;
+  const top = [['front', 'front'], ['three-quarter', 'q3'], ['side', 'side'], ['back', 'back'], ['looks round', 'q3', { head: 'front' }], ['knocks', 'back', { pose: 'knock' }]]
+    .map(([l, v, o], i) => ({ el: cell(gx(i), 4, l), v, o: o || {} }));
+  const walk = [['walk', 'q3', 1], ['walk, side', 'side', 1], ['walk, left', 'q3', -1], ['walk, away', 'back', 1], ['walk, towards', 'front', 1]]
+    .map(([l, v, dir], i) => ({ el: cell(gx(i), 214, l), v, dir }));
+  const P = 8 * 90 * 2; window.P = P;
+  window.render = t => {
+    t = ((t % P) + P) % P; const step = Math.floor(t / 90) % 8, beat = Math.floor(t / 180) % 8;
+    top.forEach(c => {
+      const o = { ...c.o, face: c.o.head === 'front' ? (beat === 3 ? 'blink' : 'smile') : 'open' };
+      if (c.o.pose === 'knock') o.k = [0, 1, 0, 1, 0, 0, 0, 0][beat];
+      setHtml(c.el, drawRows(Walker.build(c.v, o), 0, Walker.H));
+    });
+    walk.forEach(w => setHtml(w.el, drawRows(Walker.build(w.v, { step, dir: w.dir }), 0, Walker.H)));
+    // knock marks off the door side of her fist
+    clearFx();
+    if ([1, 3].includes(beat) && t % 180 < 120) {
+      const fx0 = (gx(5) / S) + Walker.W / 2 + 15, fy0 = 4 / S + Walker.OY + 15;
+      [[0, -2], [2, 0], [0, 2]].forEach(([dx, dy]) => { put(fx0 + dx * 1.5, fy0 + dy * 1.5, '#7d818d'); put(fx0 + dx * 2, fy0 + dy * 2, '#7d818d'); });
+    }
+    flushFx();
+  };
+  makeFx(W, Hh);
+}
+({ conjure, windup, street, dozing, turnaround, city })[SCENE]();
+window.render(Number(qs.get('t') || 0));
+window.ready = true;
+// ?play: run live (index.html embeds each scene this way); under reduced motion hold the first frame
+if (qs.has('play') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const t0 = performance.now(); const tick = now => { window.render(now - t0); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>
