@@ -27,6 +27,7 @@
 <script src="../hestia.js"></script>
 <script src="walker.js"></script>
 <script src="city.js"></script>
+<script src="town.js"></script>
 <script>
 const qs = new URLSearchParams(location.search);
 const SCENE = qs.get('scene') || 'conjure', NIGHT = qs.get('theme') === 'night';
@@ -516,7 +517,7 @@ function turnaround() {
   };
   makeFx(W, Hh);
 }
-({ conjure, windup, street, dozing, turnaround, city })[SCENE]();
+({ conjure, windup, street, dozing, turnaround, city, town })[SCENE]();
 window.render(Number(qs.get('t') || 0));
 window.ready = true;
 // ?play: run live (index.html embeds each scene this way); under reduced motion hold the first frame
