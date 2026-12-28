@@ -6,6 +6,10 @@ frontend := "packages/frontend"
 default:
     @just --list
 
+# Turn on the pre-commit hook for this clone (Ruff on staged Python)
+hooks:
+    git config core.hooksPath .githooks
+
 # Gateway (restarted on Python changes) + dashboard dev server (Vite); Ctrl-C stops both
 dev: (_dev "web")
 

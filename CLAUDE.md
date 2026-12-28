@@ -19,6 +19,7 @@ Vite alone, using `HESTIA_ADMIN_URL` or `HESTIA_ADMIN_PORT` from env or root `.e
   From the root, use `uv run --project packages/backend ...` for other Python commands.
 - `just openapi` regenerates the schema and dashboard types. CI runs
   `uv run hestia openapi --check` in the backend and `pnpm gen:check` in the frontend.
+- `just hooks` turns on the pre-commit hook (`.githooks/`: Ruff check and format on staged backend Python).
 - `just lint` runs Ruff, dashboard Oxlint and `tsc -b`. `just fmt` fixes backend
   formatting. `just check` validates the registry. `just web-build` builds the dashboard.
 - `just e2e` needs `pnpm install` and `pnpm --dir packages/e2e exec playwright install chromium`.

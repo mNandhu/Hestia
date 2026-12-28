@@ -14,7 +14,7 @@ const field = (key: string): Field => {
 }
 
 const snapshot = (revision: string, services: unknown, edit_level = 'exec'): ConfigSnapshot => {
-  const view = { revision, running_revision: revision, edit_level, proxy_port: 8080, tiers: {}, services }
+  const view = { revision, running_revision: revision, edit_level, proxy_port: 8080, tiers: {}, defaults: { driver: 'none', max_waiting: 100 }, services }
   return { ...view, raw: JSON.stringify(view) } as ConfigSnapshot
 }
 
@@ -40,7 +40,7 @@ describe('editing', () => {
     let state = run([edit('a', 'max_waiting', '5')])
     expect(view(state, ctx('a')).dirty).toBe(true)
     expect(state.draft?.edits).toEqual({ max_waiting: '5' })
-    state = run([edit('a', 'max_waiting', '100')], state) // the fallback is what is saved
+    state = run([edit('a', 'max_waiting', '100')], state) // the default is what is saved
     expect(state.draft).toBeNull()
     expect(view(state, ctx('a')).dirty).toBe(false)
   })

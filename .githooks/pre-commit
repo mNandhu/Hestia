@@ -1,0 +1,24 @@
+#!/bin/sh
+# Ruff check and format on the staged backend Python, as CI does. Turn on with `just hooks`.
+# It looks at what is staged, not the working tree, so a partly staged file is judged by what gets committed.
+set -eu
+backend=packages/backend
+git diff --cached --name-only --diff-filter=ACMR -- "$backend/*.py" "$backend/**/*.py" | grep -q . || exit 0
+
+ruff="$PWD/$backend/.venv/bin/ruff"
+if [ ! -x "$ruff" ]; then
+    echo "pre-commit: no ruff in $backend/.venv; run \`uv sync --project $backend\`" >&2
+    exit 1
+fi
+
+staged=$(mktemp -d)
+trap 'rm -rf "$staged"' EXIT
+git diff --cached --name-only --diff-filter=ACMR -z -- "$backend/*.py" "$backend/**/*.py" |
+    git checkout-index --prefix="$staged/" -z --stdin
+git checkout-index --prefix="$staged/" -- "$backend/pyproject.toml"
+cd "$staged/$backend"
+status=0
+"$ruff" check --no-cache --quiet . || status=1
+"$ruff" format --no-cache --check --quiet --diff . || status=1
+[ "$status" = 0 ] || echo "pre-commit: fix with \`just fmt\`, then stage the changes" >&2
+exit "$status"

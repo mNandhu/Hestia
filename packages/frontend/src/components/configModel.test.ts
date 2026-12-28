@@ -8,10 +8,16 @@ const field = (key: string) => {
   return f satisfies Field
 }
 
+/** `defaults` as `GET /api/v1/config` sends them (`registry.field_defaults`). */
+const defaults: Definition = {
+  driver: 'none', health_path: '/', idle_timeout_s: 900, start_timeout_s: 120, max_waiting: 100, command_timeout_s: 60,
+  stopped_exit_codes: [3], env: [], ssh_agent: false, readiness: null, timeouts: { connect_s: 10, read_s: 600 },
+}
+
 /** A snapshot as `configSnapshot` builds it: the parsed view plus the raw text the numbers are read from. */
 const snapshot = (raw: string): ConfigSnapshot => ({ ...JSON.parse(raw), raw })
 const wire = (services: string) =>
-  snapshot(`{"revision":"r1","running_revision":null,"edit_level":"exec","proxy_port":8080,"tiers":{},"services":${services}}`)
+  snapshot(`{"revision":"r1","running_revision":null,"edit_level":"exec","proxy_port":8080,"tiers":{},"defaults":{},"services":${services}}`)
 
 describe('number literals survive a read-modify-write', () => {
   it('writes integers, floats and exponents exactly as the server sent them', () => {
@@ -119,32 +125,32 @@ describe('parsing a field', () => {
 })
 
 describe('formatting a field', () => {
-  it('shows what is set, the fallback when it is absent, and empty for a null that means "never"', () => {
-    expect(fieldValue({ idle_timeout_s: 60 }, field('idle_timeout_s'))).toBe('60')
-    expect(fieldValue({}, field('idle_timeout_s'))).toBe('900')
-    expect(fieldValue({ idle_timeout_s: null }, field('idle_timeout_s'))).toBe('')
+  it('shows what is set, the server’s default when it is absent, and empty for a null that means "never"', () => {
+    expect(fieldValue({ idle_timeout_s: 60 }, field('idle_timeout_s'), defaults)).toBe('60')
+    expect(fieldValue({}, field('idle_timeout_s'), defaults)).toBe('900')
+    expect(fieldValue({ idle_timeout_s: null }, field('idle_timeout_s'), defaults)).toBe('')
   })
 
   it('shows an empty health path as /, and lists as text', () => {
-    expect(fieldValue({ health_path: '' }, field('health_path'))).toBe('/')
-    expect(fieldValue({ stopped_exit_codes: [3, 4] }, field('stopped_exit_codes'))).toBe('3, 4')
-    expect(fieldValue({ start: ['a', 'b'] }, field('start'))).toBe('a b')
+    expect(fieldValue({ health_path: '' }, field('health_path'), defaults)).toBe('/')
+    expect(fieldValue({ stopped_exit_codes: [3, 4] }, field('stopped_exit_codes'), defaults)).toBe('3, 4')
+    expect(fieldValue({ start: ['a', 'b'] }, field('start'), defaults)).toBe('a b')
   })
 
   it('reads dotted fields from their parent', () => {
-    expect(fieldValue({ timeouts: { read_s: 5 } }, field('timeouts.read_s'))).toBe('5')
-    expect(fieldValue({}, field('timeouts.read_s'))).toBe('600')
+    expect(fieldValue({ timeouts: { read_s: 5 } }, field('timeouts.read_s'), defaults)).toBe('5')
+    expect(fieldValue({}, field('timeouts.read_s'), defaults)).toBe('600')
   })
 
   it('round-trips: formatting a value then parsing it gives the same definition', () => {
     const base: Definition = { start: ['sh', '-c', 'a "$B"'], env: ['TOKEN'], idle_timeout_s: 120, max_waiting: 3, stopped_exit_codes: [3], timeouts: { read_s: 9 } }
-    const edits = Object.fromEntries(['start', 'env', 'idle_timeout_s', 'max_waiting', 'stopped_exit_codes', 'timeouts.read_s'].map(k => [k, fieldValue(base, field(k))]))
+    const edits = Object.fromEntries(['start', 'env', 'idle_timeout_s', 'max_waiting', 'stopped_exit_codes', 'timeouts.read_s'].map(k => [k, fieldValue(base, field(k), defaults)]))
     expect(buildDefinition({}, edits).body).toEqual(base)
   })
 })
 
 describe('the summary', () => {
-  const describe_ = (definition: Definition) => describeService(f => fieldValue(definition, f), String(definition.driver ?? 'none'))
+  const describe_ = (definition: Definition) => describeService(f => fieldValue(definition, f, defaults), String(definition.driver ?? 'none'))
 
   it('says what the settings add up to', () => {
     expect(describe_({})).toBeNull()
@@ -156,13 +162,13 @@ describe('the summary', () => {
   })
 
   it('leaves out what is not a valid duration yet', () => {
-    const value = (f: Field) => ['idle_timeout_s', 'start_timeout_s'].includes(f.key) ? 'abc' : fieldValue({}, f)
+    const value = (f: Field) => ['idle_timeout_s', 'start_timeout_s'].includes(f.key) ? 'abc' : fieldValue({}, f, defaults)
     expect(describeService(value, 'command')).toBe('The service starts on request.')
   })
 
   it('knows what differs from the defaults and what the form can’t show', () => {
-    expect(isSet(field('stopped_exit_codes'), '3')).toBe(false)
-    expect(isSet(field('stopped_exit_codes'), '1')).toBe(true)
+    expect(isSet(field('stopped_exit_codes'), '3', defaults)).toBe(false)
+    expect(isSet(field('stopped_exit_codes'), '1', defaults)).toBe(true)
     expect(notInForm({ upstream: 'http://u', timeouts: { read_s: 1 }, tunnel: ['ssh'], tls_ca: null, rewrite_origin: true })).toEqual(['tunnel', 'rewrite_origin'])
   })
 })

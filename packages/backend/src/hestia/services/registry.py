@@ -26,6 +26,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import to_jsonable_python
 
 SERVICE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -397,6 +398,16 @@ def _is_loopback(host: str | None) -> bool:
         return ipaddress.ip_address(host.strip("[]")).is_loopback
     except ValueError:
         return False
+
+
+def field_defaults() -> dict[str, object]:
+    """What each optional field is when the YAML leaves it out, as JSON values.
+    Required fields have none."""
+    return {
+        name: to_jsonable_python(info.get_default(call_default_factory=True))
+        for name, info in Service.model_fields.items()
+        if not info.is_required()
+    }
 
 
 class Registry:

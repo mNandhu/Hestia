@@ -386,6 +386,13 @@ export interface components {
         /** ConfigView */
         ConfigView: {
             /**
+             * Defaults
+             * @description Value of each optional service field when the definition omits it.
+             */
+            defaults: {
+                [key: string]: unknown;
+            };
+            /**
              * Edit Level
              * @enum {string}
              */
@@ -421,6 +428,13 @@ export interface components {
         };
         /** ConfigWriteView */
         ConfigWriteView: {
+            /**
+             * Defaults
+             * @description Value of each optional service field when the definition omits it.
+             */
+            defaults: {
+                [key: string]: unknown;
+            };
             /**
              * Edit Level
              * @enum {string}

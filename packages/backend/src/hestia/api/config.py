@@ -17,7 +17,7 @@ from hestia.api.views import ConfigChangeView, config_change_view
 from hestia.services import config_store
 from hestia.services.config_io import ConfigWorkers
 from hestia.services.config_store import ConfigEditError, ConfigFile, Services
-from hestia.services.registry import FIELD_TIERS, EditLevel, EditTier
+from hestia.services.registry import FIELD_TIERS, EditLevel, EditTier, field_defaults
 from hestia.services.runtime import Runtime, get_runtime
 
 router = APIRouter(prefix="/config", tags=["config"])
@@ -104,6 +104,9 @@ class ConfigView(BaseModel):
     edit_level: EditLevel
     proxy_port: int
     tiers: dict[str, EditTier] = Field(description="Edit tier for each service field.")
+    defaults: dict[str, Any] = Field(
+        description="Value of each optional service field when the definition omits it."
+    )
     services: dict[str, dict[str, Any]] = Field(
         description="Service definitions as written on disk, with environment variable values omitted."
     )
@@ -137,6 +140,7 @@ def _view(rt: Runtime, f: ConfigFile, response: Response) -> ConfigView:
         edit_level=rt.settings.config_edits,
         proxy_port=rt.proxy_port or rt.settings.port,
         tiers=FIELD_TIERS,
+        defaults=field_defaults(),
         services=config_store.disk_view(f.services),
     )
 

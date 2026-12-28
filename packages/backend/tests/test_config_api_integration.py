@@ -67,6 +67,11 @@ async def test_get_config(tmp_path):
     assert cfg["running_revision"] == cfg["revision"]
     assert cfg["edit_level"] == "exec"
     assert cfg["tiers"] == FIELD_TIERS
+    assert cfg["defaults"].keys() == FIELD_TIERS.keys() - {"upstream"}
+    assert cfg["defaults"]["timeouts"] == {"connect_s": 10.0, "read_s": 600.0}
+    assert cfg["defaults"]["idle_timeout_s"] == 900.0
+    assert cfg["defaults"]["stopped_exit_codes"] == [3]
+    assert cfg["defaults"]["readiness"] is None
     # As written: no defaults filled in.
     assert cfg["services"]["plain"] == PLAIN
     assert cfg["services"]["cmd"]["start"] == m.service()["start"]

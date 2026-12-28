@@ -99,9 +99,9 @@ docker compose exec tailscale tailscale serve --bg --https=8443 http://127.0.0.1
 docker compose exec tailscale tailscale serve status
 ```
 
-The serve setup is saved in `tailscale/state` and should survive restarts (to be
-confirmed on a real deployment). `TS_SERVE_CONFIG` with a mounted JSON file is the
-declarative alternative; export the current setup with `tailscale serve status --json`.
+The serve setup is saved in `tailscale/state` and survives restarts. `TS_SERVE_CONFIG`
+with a mounted JSON file is the declarative alternative; export the current setup with
+`tailscale serve status --json`.
 
 The certificate covers the full name only, so `https://hestia/` can't work: use
 `https://hestia.<tailnet>.ts.net/`, or `http://hestia/`, which WireGuard already

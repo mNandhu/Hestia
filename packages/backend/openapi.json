@@ -200,6 +200,12 @@
       },
       "ConfigView": {
         "properties": {
+          "defaults": {
+            "additionalProperties": true,
+            "description": "Value of each optional service field when the definition omits it.",
+            "title": "Defaults",
+            "type": "object"
+          },
           "edit_level": {
             "enum": [
               "off",
@@ -260,6 +266,7 @@
           "edit_level",
           "proxy_port",
           "tiers",
+          "defaults",
           "services"
         ],
         "title": "ConfigView",
@@ -267,6 +274,12 @@
       },
       "ConfigWriteView": {
         "properties": {
+          "defaults": {
+            "additionalProperties": true,
+            "description": "Value of each optional service field when the definition omits it.",
+            "title": "Defaults",
+            "type": "object"
+          },
           "edit_level": {
             "enum": [
               "off",
@@ -332,6 +345,7 @@
           "edit_level",
           "proxy_port",
           "tiers",
+          "defaults",
           "services",
           "synced"
         ],

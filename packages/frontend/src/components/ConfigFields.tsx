@@ -149,7 +149,7 @@ export function ConfigFields({ config, base, edits, id, setId, errors, disabled,
   disabled: boolean
   change: (field: Field, value: string) => void
 }) {
-  const value = (field: Field) => edits[field.key] ?? fieldValue(base, field)
+  const value = (field: Field) => edits[field.key] ?? fieldValue(base, field, config.defaults)
   const driver = value(findField('driver'))
   const locked = (field: Field) => !tierAllowed(fieldTier(field, config.tiers), config.edit_level)
   const anyLocked = !tierAllowed('exec', config.edit_level)
@@ -164,7 +164,7 @@ export function ConfigFields({ config, base, edits, id, setId, errors, disabled,
   const summary = describeService(value, driver)
   const extra = notInForm(base)
   const more = shown(advanced)
-  const changed = more.filter(field => isSet(field, value(field)))
+  const changed = more.filter(field => isSet(field, value(field), config.defaults))
   const moreErrors = more.some(field => Object.hasOwn(errors, field.key))
   const [open, setOpen] = useState(false)
 

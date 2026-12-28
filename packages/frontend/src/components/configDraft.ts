@@ -45,7 +45,7 @@ export function draftReducer(state: DraftState, action: DraftAction): DraftState
     case 'edit': {
       const { base, id, edits, definition } = view(state, action)
       const next = { ...edits }
-      if (action.value === fieldValue(definition, action.field)) delete next[action.field.key]
+      if (action.value === fieldValue(definition, action.field, base.defaults)) delete next[action.field.key]
       else next[action.field.key] = action.value
       // Back to no driver: the command fields that only apply with one go too.
       if (action.field.key === 'driver' && action.value === 'none' && !Object.hasOwn(next, 'driver')) dropDriverEdits(next, definition)

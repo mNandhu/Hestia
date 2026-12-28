@@ -16,7 +16,6 @@ export type Field = {
   label: string
   /** `duration`: seconds in hestia.yml, a number and a unit in the form. */
   kind?: 'duration' | 'integer' | 'argv' | 'codes' | 'env'
-  fallback?: string
   nullable?: boolean
   /** Empty means the same as leaving the key out: remove it rather than write `null` (only fields whose null
    * isn't a choice of its own, unlike `idle_timeout_s: null` = never sleep). */
@@ -47,7 +46,7 @@ export const sections: Section[] = [
     id: 'run',
     title: 'Lifecycle',
     fields: [
-      { key: 'driver', tier: 'exec', label: 'Management', fallback: 'none' },
+      { key: 'driver', tier: 'exec', label: 'Management' },
       { key: 'start', tier: 'exec', label: 'Start command', kind: 'argv', nullable: true, unset: true, driverOnly: true, hint: 'Must exit once the service has been launched.' },
       { key: 'stop', tier: 'exec', label: 'Stop command', kind: 'argv', nullable: true, unset: true, driverOnly: true },
       { key: 'status', tier: 'exec', label: 'Status command', kind: 'argv', nullable: true, unset: true, driverOnly: true, empty: 'None', hint: 'Optional. Exit code 0 indicates that the service is running.' },
@@ -57,7 +56,7 @@ export const sections: Section[] = [
     id: 'sleep',
     title: 'Idle policy',
     fields: [
-      { key: 'idle_timeout_s', tier: 'tuning', label: 'Idle timeout', kind: 'duration', fallback: '900', nullable: true, driverOnly: true, empty: 'Disabled', hint: 'Time without requests before the service is stopped. Leave empty to disable.' },
+      { key: 'idle_timeout_s', tier: 'tuning', label: 'Idle timeout', kind: 'duration', nullable: true, driverOnly: true, empty: 'Disabled', hint: 'Time without requests before the service is stopped. Leave empty to disable.' },
       { key: 'idle_command', tier: 'exec', label: 'Idle command', kind: 'argv', nullable: true, unset: true, driverOnly: true, empty: 'None', hint: 'Optional. Runs once before the idle timeout, for example to release GPU memory.' },
       { key: 'idle_command_after_s', tier: 'tuning', label: 'Idle command delay', kind: 'duration', nullable: true, unset: true, driverOnly: true, empty: 'Not set', hint: 'Time without requests before the idle command runs. Must be shorter than the idle timeout.' },
     ],
@@ -66,7 +65,7 @@ export const sections: Section[] = [
     id: 'ready',
     title: 'Readiness',
     fields: [
-      { key: 'health_path', tier: 'tuning', label: 'Health path', fallback: '/', nullable: true, mono: true, empty: 'Disabled', hint: 'Path that responds when the service is available. Leave empty to disable.' },
+      { key: 'health_path', tier: 'tuning', label: 'Health path', nullable: true, mono: true, empty: 'Disabled', hint: 'Path that responds when the service is available. Leave empty to disable.' },
       {
         key: 'readiness', tier: 'routing', label: 'Readiness check', nullable: true, unset: true,
         options: {
@@ -75,7 +74,7 @@ export const sections: Section[] = [
         },
         hint: 'Automatic uses the health path if set, otherwise a TCP connection.',
       },
-      { key: 'start_timeout_s', tier: 'tuning', label: 'Start timeout', kind: 'duration', fallback: '120', driverOnly: true, hint: 'Maximum time from the first request until the service is ready.' },
+      { key: 'start_timeout_s', tier: 'tuning', label: 'Start timeout', kind: 'duration', driverOnly: true, hint: 'Maximum time from the first request until the service is ready.' },
     ],
   },
 ]
@@ -86,15 +85,15 @@ export const advanced: Section = {
   title: 'Advanced',
   description: 'Timeouts, limits and exit codes',
   fields: [
-    { key: 'timeouts.connect_s', tier: 'tuning', label: 'Connect timeout', kind: 'duration', fallback: '10', hint: 'Maximum time to establish a connection to the upstream.' },
-    { key: 'timeouts.read_s', tier: 'tuning', label: 'Read timeout', kind: 'duration', fallback: '600', nullable: true, empty: 'Disabled', hint: 'Maximum time without data from the upstream. Leave empty to disable.' },
-    { key: 'max_waiting', tier: 'tuning', label: 'Queue limit', kind: 'integer', fallback: '100', driverOnly: true, hint: 'Maximum number of requests waiting for the service to start. Further requests are rejected.' },
-    { key: 'command_timeout_s', tier: 'tuning', label: 'Command timeout', kind: 'duration', fallback: '60', driverOnly: true, hint: 'Maximum duration of a command before it is terminated.' },
-    { key: 'stop_confirm_s', tier: 'tuning', label: 'Stop confirmation timeout', kind: 'duration', fallback: '15', driverOnly: true, hint: 'Maximum time to confirm that the service has stopped.' },
+    { key: 'timeouts.connect_s', tier: 'tuning', label: 'Connect timeout', kind: 'duration', hint: 'Maximum time to establish a connection to the upstream.' },
+    { key: 'timeouts.read_s', tier: 'tuning', label: 'Read timeout', kind: 'duration', nullable: true, empty: 'Disabled', hint: 'Maximum time without data from the upstream. Leave empty to disable.' },
+    { key: 'max_waiting', tier: 'tuning', label: 'Queue limit', kind: 'integer', driverOnly: true, hint: 'Maximum number of requests waiting for the service to start. Further requests are rejected.' },
+    { key: 'command_timeout_s', tier: 'tuning', label: 'Command timeout', kind: 'duration', driverOnly: true, hint: 'Maximum duration of a command before it is terminated.' },
+    { key: 'stop_confirm_s', tier: 'tuning', label: 'Stop confirmation timeout', kind: 'duration', driverOnly: true, hint: 'Maximum time to confirm that the service has stopped.' },
     { key: 'health_ok_status', tier: 'tuning', label: 'Healthy status codes', kind: 'codes', nullable: true, unset: true, empty: 'Any 2xx', hint: 'HTTP status codes that indicate readiness, for example 200, 401.' },
-    { key: 'stopped_exit_codes', tier: 'tuning', label: 'Stopped exit codes', kind: 'codes', fallback: '3', driverOnly: true, hint: 'Status command exit codes that indicate that the service is stopped.' },
-    { key: 'env', tier: 'exec', label: 'Environment variables', kind: 'env', fallback: '', driverOnly: true, tunnelToo: true, empty: 'None', hint: 'Names of the variables passed to commands, for example HOMELAB_TOKEN. Values are read from the gateway environment.' },
-    { key: 'ssh_agent', tier: 'exec', label: 'SSH agent access', fallback: 'false', driverOnly: true, tunnelToo: true, options: { false: 'Disabled', true: 'Enabled' }, hint: 'Allows commands to use the SSH agent of the gateway.' },
+    { key: 'stopped_exit_codes', tier: 'tuning', label: 'Stopped exit codes', kind: 'codes', driverOnly: true, hint: 'Status command exit codes that indicate that the service is stopped.' },
+    { key: 'env', tier: 'exec', label: 'Environment variables', kind: 'env', driverOnly: true, tunnelToo: true, empty: 'None', hint: 'Names of the variables passed to commands, for example HOMELAB_TOKEN. Values are read from the gateway environment.' },
+    { key: 'ssh_agent', tier: 'exec', label: 'SSH agent access', driverOnly: true, tunnelToo: true, options: { false: 'Disabled', true: 'Enabled' }, hint: 'Allows commands to use the SSH agent of the gateway.' },
   ],
 }
 
@@ -134,10 +133,17 @@ function asDefinition(value: unknown): Definition | undefined {
     : undefined
 }
 
-export function fieldValue(definition: Definition, field: Field): string {
-  const [key, child] = field.key.split('.')
-  const raw = child ? asDefinition(definition[key])?.[child] : definition[key]
-  if (raw === undefined) return field.fallback ?? ''
+const read = (definition: Definition, key: string): unknown => {
+  const [parent, child] = key.split('.')
+  return child ? asDefinition(definition[parent])?.[child] : definition[parent]
+}
+
+/** The field's text: what the definition sets, else what applies without it (`defaults`, from the server). */
+export function fieldValue(definition: Definition, field: Field, defaults: Definition): string {
+  const own = read(definition, field.key)
+  // Null is a choice of its own (never stop), unlike a missing key.
+  const raw = own === undefined ? read(defaults, field.key) : own
+  if (raw === undefined) return ''
   if (raw === null && field.nullable) return ''
   if (field.key === 'health_path' && raw === '') return '/'
   // A hand-written file can hold anything: what doesn't fit the field's format is shown as JSON.
@@ -149,7 +155,7 @@ export function fieldValue(definition: Definition, field: Field): string {
 }
 
 /** True if `value` differs from what Hestia uses when the key is left out. */
-export const isSet = (field: Field, value: string) => value !== fieldValue({}, field)
+export const isSet = (field: Field, value: string, defaults: Definition) => value !== fieldValue({}, field, defaults)
 
 const formKeys = new Set(['id', ...fields.map(field => field.key.split('.')[0])])
 
