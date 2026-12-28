@@ -103,6 +103,8 @@ class ConfigView(BaseModel):
     )
     edit_level: EditLevel
     proxy_port: int
+    # Services are also at `<id>.<service_domain>` on the proxy's port (D35).
+    service_domain: str | None
     tiers: dict[str, EditTier] = Field(description="Edit tier for each service field.")
     defaults: dict[str, Any] = Field(
         description="Value of each optional service field when the definition omits it."
@@ -139,6 +141,7 @@ def _view(rt: Runtime, f: ConfigFile, response: Response) -> ConfigView:
         running_revision=rt.registry.revision,
         edit_level=rt.settings.config_edits,
         proxy_port=rt.proxy_port or rt.settings.port,
+        service_domain=rt.settings.service_domain,
         tiers=FIELD_TIERS,
         defaults=field_defaults(),
         services=config_store.disk_view(f.services),

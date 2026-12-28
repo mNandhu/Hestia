@@ -263,6 +263,25 @@ with config edits, no restart. In this Compose setup it is on the tailnet like
 the proxy port; for HTTPS, add a `tailscale serve` mapping for it as above
 (`--https=<other port> http://127.0.0.1:<n>`).
 
+### Host names
+
+A web page can point its own domain name at Hestia's tailnet address (DNS
+rebinding) and then read proxied services from a visitor's browser. Set the
+names in use and Hestia's proxy refuses all others with 421 (D35):
+
+```sh
+HESTIA_PUBLIC_HOSTS=hestia,hestia.<tailnet>.ts.net
+```
+
+IP addresses and `localhost` always work. Include every name clients use, also
+short names and names in other machines' configuration.
+
+To give each service a host name of its own instead of a port, point a wildcard
+DNS record (`*.hestia.example` in your own DNS server, set as a split DNS
+resolver in the Tailscale admin console) at Hestia's tailnet address and set
+`HESTIA_SERVICE_DOMAIN=hestia.example`. `http://comfyui.hestia.example:8080/`
+then serves `comfyui` at the root. MagicDNS itself has no wildcard names.
+
 ### Quoting through `ssh`
 
 Hestia runs commands as argv lists without a local shell, but `ssh` is different.

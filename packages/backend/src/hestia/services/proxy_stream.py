@@ -164,6 +164,14 @@ def _last(request: HTTPConnection, name: str) -> str:
     return next((v for v in reversed(values) if v), "")
 
 
+def client_host(request: HTTPConnection, trusted: Sequence[IPNetwork] = ()) -> str:
+    """The host (and port) the client asked for: `Host`, or from a trusted
+    peer its `X-Forwarded-Host` (D28)."""
+    peer = request.client.host if request.client else None
+    forwarded = _last(request, "x-forwarded-host") if _is_trusted(peer, trusted) else ""
+    return forwarded or request.headers.get("host", "")
+
+
 def _request_headers(
     request: HTTPConnection, service: Service, trusted: Sequence[IPNetwork] = ()
 ) -> list[tuple[bytes, bytes]]:
@@ -189,14 +197,12 @@ def _request_headers(
     proto = (_last(request, "x-forwarded-proto") if believe else "") or (
         _HTTP_SCHEME.get(request.url.scheme, request.url.scheme)
     )
-    host = (_last(request, "x-forwarded-host") if believe else "") or (
-        request.headers.get("host", "")
-    )
+    host = client_host(request, trusted)
     headers += [
         (b"x-forwarded-proto", proto.encode("latin-1")),
         (b"x-forwarded-host", host.encode("latin-1")),
     ]
-    # None on a service's own port (D32): it's served at the root there.
+    # None on a service's own port (D32) or host name (D35): it's at the root.
     if PORT_SCOPE_KEY not in request.scope:
         prefix = f"{PROXY_PREFIX}/{service.id}"
         headers.append((b"x-forwarded-prefix", prefix.encode("latin-1")))

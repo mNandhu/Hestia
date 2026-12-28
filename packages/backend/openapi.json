@@ -237,6 +237,17 @@
             "description": "Revision loaded by the gateway, or null if it did not load a file.",
             "title": "Running Revision"
           },
+          "service_domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Domain"
+          },
           "services": {
             "additionalProperties": {
               "additionalProperties": true,
@@ -265,6 +276,7 @@
           "running_revision",
           "edit_level",
           "proxy_port",
+          "service_domain",
           "tiers",
           "defaults",
           "services"
@@ -311,6 +323,17 @@
             "description": "Revision loaded by the gateway, or null if it did not load a file.",
             "title": "Running Revision"
           },
+          "service_domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Domain"
+          },
           "services": {
             "additionalProperties": {
               "additionalProperties": true,
@@ -344,6 +367,7 @@
           "running_revision",
           "edit_level",
           "proxy_port",
+          "service_domain",
           "tiers",
           "defaults",
           "services",

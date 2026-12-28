@@ -21,6 +21,7 @@ from hestia.api import config, docs, events, metrics, proxy, services, session, 
 from hestia.api import errors as api_errors
 from hestia.api.auth import require_auth
 from hestia.api.csrf import ManagementGuard
+from hestia.api.hosts import HostAllowlist, ServiceHosts
 from hestia.api.web import DashboardMount
 from hestia.core.access_log import AccessLog
 from hestia.core.config import API_PREFIX, Settings
@@ -125,5 +126,8 @@ def create_app(
     app.include_router(proxy.router)
     app.router.routes.extend(proxy.socket_routes)
     app.router.routes.extend(wake.routes(settings.web_dir))
+    # Last added runs first.
+    app.add_middleware(HostAllowlist, runtime=runtime)
     app.add_middleware(AccessLog, listener="proxy")
+    app.add_middleware(ServiceHosts, runtime=runtime)
     return app

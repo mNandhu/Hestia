@@ -143,10 +143,10 @@ regression test before the squash.
 - [ ] **L2** `http` driver: configured request for start/stop; auth headers from env
 - [ ] **L3** `process` driver: Hestia owns a local child process (llama-swap style)
 - [ ] **L4** Machine power: wake-on-LAN, suspend/shutdown
-- [ ] **L8** Allowlist of Hestia's own host names (`HESTIA_PUBLIC_HOSTS`): refuse other `Host` values on the proxy listener (DNS rebinding), and let `rewrite_origin` rewrite only those (D30)
+- [x] **L8** Allowlist of Hestia's own host names (`HESTIA_PUBLIC_HOSTS`): refuse other `Host` values on the proxy listener (DNS rebinding), which covers `rewrite_origin` too (D35) ("Allowlist the proxy's host names and serve services by name")
 - [x] **L7** Show a tunnel's state (up, last error) in the service view and dashboard. `tunnel` in the service view (exit code only, the output stays in the log), an alert and a settings row on the service page, the reason line in the list. Also the idle command's countdown and result (`idle_command`, D33) ("Add keep off, tunnel status and the idle command countdown")
 - [x] **L5** "Keep off" hold: a manually stopped service doesn't wake until resumed (D34) ("Add keep off, tunnel status and the idle command countdown")
-- [ ] **L6** Host-based routing (`<id>.hestia`) for browser apps that can't live under a sub-path (D25)
+- [x] **L6** Host-based routing (`<id>.<domain>`, `HESTIA_SERVICE_DOMAIN`) for browser apps that can't live under a sub-path (D35) ("Allowlist the proxy's host names and serve services by name")
 
 ## Deployment
 

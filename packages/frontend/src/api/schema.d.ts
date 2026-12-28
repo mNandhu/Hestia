@@ -431,6 +431,8 @@ export interface components {
              * @description Revision loaded by the gateway, or null if it did not load a file.
              */
             running_revision: string | null;
+            /** Service Domain */
+            service_domain: string | null;
             /**
              * Services
              * @description Service definitions as written on disk, with environment variable values omitted.
@@ -474,6 +476,8 @@ export interface components {
              * @description Revision loaded by the gateway, or null if it did not load a file.
              */
             running_revision: string | null;
+            /** Service Domain */
+            service_domain: string | null;
             /**
              * Services
              * @description Service definitions as written on disk, with environment variable values omitted.

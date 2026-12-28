@@ -1,5 +1,6 @@
 """Process settings (env / .env). Service definitions live in the registry YAML, not here."""
 
+import re
 from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 from typing import Annotated, Literal
@@ -12,6 +13,18 @@ IPNetwork = IPv4Network | IPv6Network
 API_PREFIX = "/api/v1"
 PROXY_PREFIX = "/services"
 MIN_API_KEY_LENGTH = 32
+
+
+_HOST = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
+
+
+def _host(value: str) -> str:
+    name = value.strip().lower().removesuffix(".")
+    if not _HOST.fullmatch(name):
+        raise ValueError(
+            f"{value.strip()!r} is not a host name (no scheme, port or wildcard)"
+        )
+    return name
 
 
 class Settings(BaseSettings):
@@ -54,6 +67,28 @@ class Settings(BaseSettings):
     # comma-separated list of IPs and CIDRs (`HESTIA_TRUSTED_PROXIES`). For any
     # other peer they are ignored and replaced (D28).
     trusted_proxies: Annotated[tuple[IPNetwork, ...], NoDecode] = ()
+
+    # The names Hestia's proxy is reached under, comma-separated and without
+    # ports (`HESTIA_PUBLIC_HOSTS=hestia,hestia.<tailnet>.ts.net`). Once set, the
+    # proxy refuses other names, apart from IP addresses and localhost (D35).
+    public_hosts: Annotated[tuple[str, ...], NoDecode] = ()
+    # Serve each service at the root of `<id>.<domain>` on the proxy's port
+    # (D35). The names must resolve to Hestia (a wildcard DNS record).
+    service_domain: str | None = None
+
+    @field_validator("public_hosts", mode="before")
+    @classmethod
+    def _parse_public_hosts(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        return tuple(_host(part) for part in v.split(",") if part.strip())
+
+    @field_validator("service_domain", mode="before")
+    @classmethod
+    def _parse_service_domain(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        return _host(v) if v.strip() else None
 
     @field_validator("trusted_proxies", mode="before")
     @classmethod

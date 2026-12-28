@@ -14,7 +14,7 @@ const field = (key: string): Field => {
 }
 
 const snapshot = (revision: string, services: unknown, edit_level = 'exec'): ConfigSnapshot => {
-  const view = { revision, running_revision: revision, edit_level, proxy_port: 8080, tiers: {}, defaults: { driver: 'none', max_waiting: 100 }, services }
+  const view = { revision, running_revision: revision, edit_level, service_domain: null, proxy_port: 8080, tiers: {}, defaults: { driver: 'none', max_waiting: 100 }, services }
   return { ...view, raw: JSON.stringify(view) } as ConfigSnapshot
 }
 

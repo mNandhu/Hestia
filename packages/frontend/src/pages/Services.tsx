@@ -111,6 +111,7 @@ export default function Services() {
                 now={now}
                 since={since}
                 proxyPort={config?.proxy_port}
+                domain={config?.service_domain}
                 control={control}
                 open={() => {
                   select(s.id)
@@ -133,11 +134,12 @@ type RowProps = {
   now: number
   since: number | null
   proxyPort: number | undefined
+  domain: string | null | undefined
   control: ReturnType<typeof useControl>
   open: () => void
 }
 
-function Row({ s, selected, history, now, since, proxyPort, control, open }: RowProps) {
+function Row({ s, selected, history, now, since, proxyPort, domain, control, open }: RowProps) {
   const upstream = s.upstream.replace(/^https?:\/\//, '')
   const stateReason = reason(s, { now })
   return (
@@ -165,7 +167,7 @@ function Row({ s, selected, history, now, since, proxyPort, control, open }: Row
       <td className="c-idle"><Idle s={s} now={now} /></td>
       <td>
         <div className="row-actions" onClick={e => e.stopPropagation()}>
-          <CopyServiceUrl id={s.id} ownPort={s.port} port={proxyPort} iconOnly />
+          <CopyServiceUrl id={s.id} ownPort={s.port} port={proxyPort} domain={domain} iconOnly />
           {managed(s) &&
             ACTIONS.map(a => (
               <button

@@ -35,6 +35,7 @@ Vite alone, using `HESTIA_ADMIN_URL` or `HESTIA_ADMIN_PORT` from env or root `.e
   `/_hestia/status/<id>`. The page is its own Vite build (`vite.wake.config.ts`, `src/wake/`) into `web/_hestia/`; `scene.ts` draws it on one canvas.
   `api/service_port.py` (D32): a service's own port maps requests onto its `/services/<id>` route;
   `cli.PortListeners` runs those listeners next to the proxy and follows config writes.
+  `api/hosts.py` (D35): the host allowlist and `<id>.<domain>` names, as ASGI middleware.
 - `core/` — settings, logging.
 - `main.py` — `create_app(settings, registry, transport)` returns the proxy app (owns the
   lifespan); the management app (`/api`, own port, API key) is `app.state.admin`, same `Runtime`.

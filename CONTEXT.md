@@ -37,6 +37,10 @@ reloads into it once it's ready. API calls and websockets still wait.
 root of `hestia:<port>`, for apps that break under `/services/<id>/`. Requests
 there go the Proxy route's way; that route keeps working too.
 
+**Service name** — `<id>.<HESTIA_SERVICE_DOMAIN>` on the proxy's port (D35): the
+Service at the root of that host name. **Public hosts** (`HESTIA_PUBLIC_HOSTS`)
+are the only other names the proxy then answers to. Owner: `api/hosts.py`.
+
 **Proxy route** — `/services/<id>/<path>`. Forwards the method, raw path suffix
 when available, query and streaming body. It strips hop-by-hop headers and
 Hestia's session cookies, and sets its own forwarding headers: the peer's
@@ -219,6 +223,7 @@ existing cookies. Owner: `services/session_tokens.py`, used by `api/session.py`.
 
 | kind | HTTP | meaning |
 |---|---|---|
+| `unknown_host` | 421 | `HESTIA_PUBLIC_HOSTS` is set and the request came under another name |
 | `unknown_service` | 404 | no Service with that id |
 | `upstream_unreachable` | 502 | connect failed / transport error before the response |
 | `upstream_timeout` | 504 | non-connect timeout before upstream response headers, including pool, write or read timeout |

@@ -1,3 +1,4 @@
+import { serviceUrl } from '../lib/serviceUrl'
 import { Icon } from '../ui/icon'
 import { useToast } from '../ui/toastContext'
 
@@ -6,15 +7,16 @@ type CopyServiceUrlProps = {
   port: number | undefined
   /** The service's own port (D32): copied as the root of that port instead. */
   ownPort?: number | null
+  /** Services are at `<id>.<domain>` too (D35): preferred, as every app works at a root. */
+  domain?: string | null
   iconOnly?: boolean
 }
 
-export function CopyServiceUrl({ id, port, ownPort, iconOnly }: CopyServiceUrlProps) {
+export function CopyServiceUrl({ id, port, ownPort, domain, iconOnly }: CopyServiceUrlProps) {
   const toast = useToast()
 
   async function copy() {
-    const host = window.location.hostname
-    const href = ownPort != null ? `http://${host}:${ownPort}/` : port != null ? `http://${host}:${port}/services/${encodeURIComponent(id)}` : null
+    const href = serviceUrl(id, window.location.hostname, { port, ownPort, domain })
     if (href == null) return
     const url = new URL(href).href
     try {
