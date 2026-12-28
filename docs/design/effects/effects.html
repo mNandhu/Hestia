@@ -26,6 +26,7 @@
 <script src="../wordmark.js"></script>
 <script src="../hestia.js"></script>
 <script src="walker.js"></script>
+<script src="name.js"></script>
 <script src="city.js"></script>
 <script src="town.js"></script>
 <script>
@@ -237,35 +238,53 @@ const TH = NIGHT
 // ======================================================================
 // Scene: the wind-up key (the starting-up page). She winds a sleeping machine awake.
 // ======================================================================
-// Her pose: castFrame's resting pose with her other arm (viewer's right) reaching out level to a key.
-function keyPose(face, sway, handDy) {
-  const cv = Hestia.castFrame('rest', face, { sway }).map(r => [...r]);
-  for (let y = 21; y <= 31; y++) for (let x = 22; x <= 25; x++) if ('fFgGrRD'.includes(cv[y][x])) cv[y][x] = '.';
-  const P_ = (x, y, c) => { if (cv[y] && x < Hestia.W) cv[y][x] = c; };
-  [[23, 21, 'f'], [24, 21, 'f'], [25, 21, 'F'], [24, 22, 'r'], [25, 22, 'r'], [26, 22, 'f'], [27, 22, 'F']].forEach(([x, y, c]) => P_(x, y, c));
-  for (let x = 26; x <= 30; x++) { P_(x, 23, 'f'); P_(x, 24, 'F'); }
-  const g = handDy;
-  [[31, 22, 'g'], [32, 22, 'g'], [31, 23, 'g'], [32, 23, 'g'], [33, 23, 'G'], [31, 24, 'g'], [32, 24, 'G'], [33, 24, 'G'], [31, 25, 'G'], [32, 25, 'G']]
-    .forEach(([x, y, c]) => P_(x, y + g, c));
-  return cv.map(r => r.join(''));
-}
+// She stands three-quarters to the machine, one hand on the key's wing and riding it round, the other braced on the bench.
+// When it's up she lets go, cheers, and turns her head to us.
 function windup() {
-  const W = 480, Hh = 300; Object.assign(stage.style, { width: W + 'px', height: Hh + 'px' });
-  const CUT = Hestia.CUT, CX = 45, CY = 168;
-  const card = document.createElement('div'); card.className = 'card';
-  Object.assign(card.style, { left: CX + 'px', top: CY + 'px', width: '390px', height: '110px', padding: '18px 20px', boxSizing: 'border-box' });
-  card.innerHTML = `<div style="font-weight:600" id="ttl">Waking comfyui</div><div class="mono" id="el" style="margin:4px 0 12px"></div><div class="strip" id="strip"></div>`;
+  S = 4;
+  const W = 640, Hh = 390; Object.assign(stage.style, { width: W + 'px', height: Hh + 'px' });
+  const CUT = Hestia.CUT + Walker.OY, CY = 200;
+  // no panel and no bar: a workbench that fades into the page, the words under it; the machine's lamps are the progress
+  const NAME = qs.get('name') || 'comfyui', nm = PixelName.cells(NAME), Z_ = nm.w * 2 <= W / S - 12 ? 2 : 1;   // grid px per letter px
+  const ny = CY / S + 14, nx = Math.round((W / S - nm.w * Z_) / 2);
+  const say = document.createElement('div'); say.className = 'abs mono'; Object.assign(say.style, { left: 0, right: 0, top: (ny + 9 * Z_) * S + 14 + 'px', textAlign: 'center', fontSize: '14px', color: 'var(--ink-2)' });
   const her = document.createElement('div'); her.className = 'abs';
-  const HX = CX + 15, HY = CY - CUT * S; Object.assign(her.style, { left: HX + 'px', top: HY + 'px' });
-  stage.append(her, card); makeFx(W, Hh);
-  const strip = card.querySelector('#strip'); strip.innerHTML = '<i></i>'.repeat(24); const cellsEl = [...strip.children];
-  const el = card.querySelector('#el'), ttl = card.querySelector('#ttl');
-  const hx = HX / S, hy = HY / S, top = CY / S;           // top: the card's top edge, where the machine stands
-  const MW = 28, MH = 22, mx0 = hx + 44, my0 = top - MH, keyY = hy + 23;
-  const TURN = 700, TURNS = 6, READY = TURN * TURNS, P = 6800;
-  // the key's bow seen as it turns about the shaft: face-on, three-quarter, edge-on, three-quarter
-  const BOW = [['.OOO.', 'OHmmO', 'OmmmO', 'OmmmO', '.OOO.', '..O..', '.OOO.', 'OHmmO', 'OmmmO', 'OmmmO', '.OOO.'], ['.OOO.', 'OHmmO', 'OmmmO', '.OOO.', '..O..', '.OOO.', 'OmmmO', 'OmmmO', '.OOO.'], ['OOOOO', 'OHmmO', 'OOOOO'], ['.OOO.', 'OmmmO', 'OmmmO', '.OOO.', '..O..', '.OOO.', 'OHmmO', 'OmmmO', '.OOO.']];
-  function machine(t, lights, ready, x0, y0) {
+  const hx = 40, top = CY / S, hy = top - CUT; Object.assign(her.style, { left: hx * S + 'px', top: hy * S + 'px' });
+  stage.append(her, say); makeFx(W, Hh);
+  // the name is the loader: asleep it's grey; ink soaks through it from the left as the app wakes, its front a dither.
+  // Each click of the key sends a hop along the letters.
+  const INK = NIGHT ? '#ecedf0' : '#1a1c2e', DIM = NIGHT ? '#3a3d44' : '#cdd0d8', FRONT = .22;
+  function name(p, sinceTick, up) {
+    for (const [x, y, k] of nm.cells) {
+      const q = sinceTick - k * 45, hop = q >= 0 && q < (up ? 150 : 90) ? -(up ? 2 : 1) : 0;
+      for (let i = 0; i < Z_; i++) for (let j = 0; j < Z_; j++) {
+        const gx = x * Z_ + i, X = nx + gx, Y = ny + y * Z_ + j + hop;
+        put(X, Y, DIM); put(X, Y, INK, clamp((p * (1 + FRONT) - gx / (nm.w * Z_)) / FRONT));
+      }
+    }
+  }
+  // 45s, 1m 05s, 12m, 1h 05m: seconds alone under a minute, seconds dropped from ten minutes up
+  const two = n => String(n).padStart(2, '0');
+  const span = s => s < 60 ? s + 's' : s < 600 ? Math.floor(s / 60) + 'm' + (s % 60 ? ' ' + two(s % 60) + 's' : '') : s < 3600 ? Math.floor(s / 60) + 'm' : Math.floor(s / 3600) + 'h' + (s % 3600 >= 60 ? ' ' + two(Math.floor(s % 3600 / 60)) + 'm' : '');
+  const SLOW = Number(qs.get('slow') || 1);                        // ?slow=20: the same wind-up told as a longer start
+  const TOP = NIGHT ? TH.wall : TH.body, SHADE = NIGHT ? TH.wallS : TH.bodyS;
+  function bench() {
+    for (let x = 0; x < gw; x++) {
+      const side = clamp((Math.min(x, gw - 1 - x) - 4) / 26);        // both ends break up into the page
+      put(x, top, TH.O, side);
+      const under = x > mx0 + 1 && x < mx0 + MW + 1;                  // the machine's shadow on the top
+      put(x, top + 1, under ? SHADE : TOP, side); put(x, top + 2, under && x % 2 ? SHADE : TOP, side);
+      put(x, top + 3, TH.O, side);
+      for (let r = 0; r < 6; r++) put(x, top + 4 + r, SHADE, side * (.55 - r * .1));
+    }
+  }
+  const MW = 28, MH = 22, mx0 = hx + 45, my0 = top - MH, AX = 34, AY = 29, keyX = hx + AX, keyY = hy + AY;   // the key's axis
+  const TURN = 800, TURNS = 6, READY = TURN * TURNS, P = 8000, RAD = 5;
+  const WING = ['..OOO..', '.OHHmO.', 'OHOOOmO', 'OmO.OmO', 'OmOOOmO', '.OmmmO.', '..OOO..'], EDGE_ON = ['.OOOOO.', 'OHHmmmO', '.OOOOO.'];
+  // one turn in eighths, her hand starting at the top: a beat held, the push down fast, the way back up slower.
+  // She goes with it: up and back before the push, her weight over the key at the bottom.
+  const HOLD = [170, 60, 50, 50, 130, 120, 110, 110], LEAN = [-1, 0, 1, 2, 2, 2, 1, 0], DIP = [-1, -1, 0, 1, 1, 1, 0, 0], PUSH = 330;
+  function machine(t, lights, ready, sinceTick, x0, y0) {
     const M = { O: TH.O, b: TH.body, B: TH.bodyS, k: TH.screen };
     for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
       const corner = (x === 0 || x === MW - 1) && (y === 0 || y === MH - 1); if (corner) continue;
@@ -274,7 +293,7 @@ function windup() {
     }
     // antenna and its light
     put(x0 + 14, y0 - 1, M.O); put(x0 + 14, y0 - 2, M.O);
-    const ball = ready ? (Math.floor((t - READY) / 250) % 2 ? TH.green : TH.litH) : (lights > 0 && (t % TURN) < 120 ? TH.amber : TH.off);
+    const ball = ready ? (Math.floor((t - READY) / 250) % 2 ? TH.green : TH.litH) : (sinceTick < 120 ? TH.amber : TH.off);
     blit(x0 + 12, y0 - 6, ['.OOO.', 'OaaaO', 'OaaaO', '.OOO.'], { O: M.O, a: ball });
     if (ready) glow(x0 + 14, y0 - 4, 5, .35, '60,207,125');
     // screen and face
@@ -292,7 +311,7 @@ function windup() {
     if (ready) { F(9, 6); F(10, 6); } else F(9 + (lights >= 3 ? 1 : 0), 6);
     // status lights: amber as she winds, a white pop as each comes on, all green when it's up
     for (let i = 0; i < 6; i++) {
-      const on = ready || i < lights, pop = !ready && i === lights - 1 && (t % TURN) < 90;
+      const on = ready || i < lights, pop = !ready && i === lights - 1 && sinceTick < 90;
       const flash = ready && t - READY < 120;
       const c = flash || pop ? TH.litH : ready ? TH.green : on ? TH.amber : TH.off;
       const lx = x0 + 5 + i * 3.4 | 0; put(lx, y0 + 15, c); put(lx + 1, y0 + 15, c); put(lx, y0 + 16, c); put(lx + 1, y0 + 16, c);
@@ -304,39 +323,47 @@ function windup() {
   window.P = P;
   window.render = t => {
     t = ((t % P) + P) % P; clearFx();
-    const winding = t < READY, lights = Math.min(TURNS, Math.floor(t / TURN)), ready = !winding;
-    // key angle: winding, then it runs on by itself for a moment after she lets go
-    const spin = winding ? t / TURN : READY / TURN + Math.min(.75, (1 - Math.exp(-(t - READY) / 300)) * .75);
-    const phase = Math.floor(spin * 8) % 4, handDy = [0, 1, 0, -1][phase];
-    const face = ready ? 'smile' : (t % 2600 > 2480 ? 'blink' : lights >= 4 ? 'smile' : 'open');
-    setHtml(her, drawRows(winding ? keyPose(face, swayAt(t, P), handDy) : Hestia.castFrame('rest', face, { sway: swayAt(t, P) }), 0, CUT + 2));
-    // the machine: shakes a pixel on each tick, hops when it's up
-    const sinceTick = t % TURN, shake = winding && lights > 0 && sinceTick < 80 ? (lights % 2 ? 1 : -1) : 0;
-    const hop = ready ? [0, -2, -2, -1, 0][Math.min(4, Math.floor((t - READY) / 60))] : 0;
-    machine(t, lights, ready, mx0 + shake, my0 + hop);
-    // key: shaft from the machine's side, bow at her hand
-    const by = keyY + 0.5;
-    for (let x = hx + 38; x < mx0 + shake; x++) { put(x, keyY, TH.O); put(x, keyY + 1, TH.metal); put(x, keyY + 2, TH.O); }
-    const bow = BOW[phase]; blit(hx + 33, Math.round(by - (bow.length - 1) / 2) + 1, bow, { O: TH.O, m: TH.metal, H: TH.metalH });
-    if (winding) [[0, 0], [0, 1], [1, 0], [1, 1]].forEach(([dx, dy]) => put(hx + 33 + dx, keyY + dy + handDy, dx ? '#d4d8e4' : '#ffffff'));
+    // each push lands a click (PUSH ms into the turn) and lights one more lamp
+    const winding = t < READY, ready = !winding, since = t - READY, clicks = Math.max(0, Math.floor((t - PUSH) / TURN) + 1), lights = Math.min(TURNS, clicks);
+    const sinceTick = clicks ? t - PUSH - (clicks - 1) * TURN : 1e9;
+    let eighth = 0;
+    if (winding) { let m = t % TURN; while (m >= HOLD[eighth]) m -= HOLD[eighth++]; }
+    else eighth = Math.min(4, Math.floor(since / 90));           // she has let go: it runs on for half a turn
+    const wing = Math.round(-RAD * Math.cos(eighth / 8 * TAU));
+    const shake = winding && sinceTick < 80 ? (lights % 2 ? 1 : -1) : 0;
+    const hop = ready ? [0, -2, -2, -1, 0][Math.min(4, Math.floor(since / 60))] : 0;
+    const brace = [21, 36], easy = [0, 1, 1, 0][Math.floor(t / 500) % 4];
+    let o;
+    if (winding) {
+      const pushing = eighth >= 1 && eighth <= 4, hard = t >= TURN * 3;       // the spring gets stiffer towards the end
+      o = { face: pushing && hard ? 'strain' : t % 2600 > 2480 ? 'blink' : 'open', reach: { far: [AX, AY + wing], near: brace }, dip: DIP[eighth], lean: LEAN[eighth], hair: pushing ? 2 : 1 };
+    } else if (since < 130) o = { face: 'open', reach: { far: [32, 27], near: brace }, dip: 1, lean: -1, hair: 1 };
+    else if (since < 1350) { const up = Math.floor((since - 130) / 150) % 2; o = { face: 'smile', reach: { far: [32, since < 200 ? 22 : 18 + up], near: brace }, dip: up - 1, lean: -1, hair: 1 + up }; }
+    else o = { face: since % 1500 > 1380 ? 'blink' : 'smile', head: since > 1450 ? 'front' : null, reach: { far: [25, 34], near: [22, 34] }, hair: easy };
+    setHtml(her, drawRows(Walker.build('q3', o), 0, CUT));
+    bench();
+    machine(t, lights, ready, sinceTick, mx0 + shake, my0 + hop);
+    // the shaft into the machine's side, then the wings: the further one first, her hand over the one she holds
+    for (let x = keyX + 2; x < mx0 + shake; x++) { put(x, keyY - 1, TH.O); put(x, keyY, TH.metal); put(x, keyY + 1, TH.O); }
+    const K = { O: TH.O, m: TH.metal, H: TH.metalH };
+    if (Math.abs(wing) < 2) blit(keyX - 1, keyY - 1, EDGE_ON, K);
+    else { blit(keyX + 1, keyY - 1, ['OOO', 'mmm', 'OOO'], K); for (const w of [-wing, wing]) blit(keyX - 1, keyY + w - 3, WING, K); }
+    if (winding) blit(keyX - 2, keyY + wing - 2, ['.OOO.', 'OwwwO', 'OwwsO', 'OwssO', '.OOO.'].map((r, i) => i === 2 ? 'w' + r.slice(1) : r), { O: '#121212', w: '#ffffff', s: '#d4d8e4' });
     // tick marks off the key on each click
-    if (winding && lights > 0 && sinceTick < 140) {
-      const k = sinceTick < 70 ? 0 : 1;
-      [[-1, -1], [-1, 1], [0, -1.4]].forEach(([dx, dy]) => { for (let s = 0; s < 2; s++) put(hx + 35 + dx * (6 + k + s), keyY + 1 + dy * (6 + k + s), TH.tick); });
+    if (winding && sinceTick < 160) {
+      const k = sinceTick < 80 ? 0 : 1;
+      [[-.7, -1], [0, -1.2], [.7, -1]].forEach(([dx, dy]) => { for (let s = 0; s < 2; s++) put(keyX + 2 + dx * (5 + k + s), keyY - RAD - 1 + dy * (4 + k + s), TH.tick); });
     }
-    // z's off the machine while it's still asleep
-    if (lights < 3 && winding) {
-      const u = (t % 1400) / 1400; zee(u < .4 ? 's' : 'm', mx0 + MW - 2 + u * 4, my0 - 4 - u * 10, u < .6 ? 'z' : 'q');
+    if (lights < 3 && winding) {                               // z's off the machine while it's still asleep
+      const u = (t % 1600) / 1600; zee(u < .4 ? 's' : 'm', mx0 + MW - 2 + u * 4, my0 - 4 - u * 10, u < .6 ? 'z' : 'q');
     }
-    // it's up: burst lines round the antenna
-    if (ready && t - READY < 400) {
-      const u = (t - READY) / 400, r = 5 + u * 4;
+    if (ready && since < 400) {                                // it's up: burst lines round the antenna
+      const u = since / 400, r = 5 + u * 4;
       for (const a of [-2.4, -1.57, -0.7, -3.3, 0.1]) for (let s = 0; s < 2; s++) put(mx0 + 14 + Math.cos(a) * (r + s), my0 - 4 + hop + Math.sin(a) * (r + s), TH.tick);
     }
-    const n = winding ? Math.min(20, Math.floor(t / READY * 20) + 1) : 24;
-    cellsEl.forEach((c, i) => { c.classList.toggle('on', i < n); c.style.background = ready ? 'var(--awake)' : ''; });
-    ttl.textContent = ready ? 'comfyui is up' : 'Waking comfyui';
-    el.textContent = ready ? 'took 4.2 s · opening it now' : `${(t / 1000).toFixed(1)} s · last start took 4.6 s`;
+    name(Math.min(1, t / READY), winding ? sinceTick : since, ready);
+    const usual = Math.round(READY / 1000 * SLOW);
+    say.textContent = ready ? `Took ${span(usual)}. Opening it now.` : `${t * SLOW < 1000 ? 'Just started' : span(Math.floor(t / 1000 * SLOW)) + ' elapsed so far'}, usually takes ${span(usual)}`;
     flushFx();
   };
 }

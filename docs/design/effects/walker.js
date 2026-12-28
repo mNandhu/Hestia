@@ -70,6 +70,9 @@ window.Walker = (() => {
     q3: {
       open: [[6, 9, 'ee'], [6, 10, 'wb'], [6, 11, 'bB'], [6, 12, 'cb'], [11, 9, 'ee'], [11, 10, 'b'], [11, 11, 'B'], [11, 12, 'c'], [5, 13, 'p'], [12, 13, 'p'], [9, 14, 'mm']],
       blink: [[6, 11, 'ee'], [11, 11, 'e'], [5, 13, 'p'], [12, 13, 'p'], [9, 14, 'mm']],
+      shock: [[6, 9, 'ee'], [6, 10, 'wc'], [6, 11, 'cB'], [6, 12, 'cc'], [11, 9, 'ee'], [11, 10, 'w'], [11, 11, 'B'], [11, 12, 'c'], [9, 14, 'nn'], [9, 15, 'nn']],
+      worry: [[6, 8, 'e'], [7, 7, 'e'], [12, 8, 'e'], [11, 7, 'e'], [6, 10, 'ee'], [6, 11, 'bB'], [6, 12, 'cb'], [11, 10, 'ee'], [11, 11, 'B'], [11, 12, 'c'], [5, 13, 'p'], [12, 13, 'p'], [9, 14, 'mm']],
+      strain: [[6, 10, 'e'], [7, 11, 'e'], [6, 12, 'e'], [12, 10, 'e'], [11, 11, 'e'], [12, 12, 'e'], [5, 13, 'p'], [12, 13, 'p'], [9, 14, 'mm']],
       smile: [[7, 10, 'e'], [6, 11, 'e'], [8, 11, 'e'], [11, 10, 'e'], [12, 11, 'e'], [5, 13, 'p'], [12, 13, 'p'], [9, 14, 'mm']],
       up: [[6, 9, 'ee'], [6, 10, 'Bb'], [6, 11, 'wb'], [6, 12, 'cc'], [11, 9, 'ee'], [11, 10, 'B'], [11, 11, 'b'], [11, 12, 'c'], [5, 13, 'p'], [12, 13, 'p'], [9, 14, 'mm']],
     },
@@ -113,15 +116,18 @@ window.Walker = (() => {
   // the front head, face included, comes straight from hestia.js so it stays the approved one
   const frontHead = face => Hestia.build(face).slice(2, 18).map(r => r.slice(10, 24));
   // pose: null | 'knock' (facing away, her right fist raised to a door; k 0 = drawn back, 1 = rapping)
+  // reach: { near: [x, y], far: [x, y] } canvas spots her hands go to (elbows bend down); either may be left out
+  // hair: how many pixels the tails trail by while she stands (they move as one mass); dip: 1 = she sinks a pixel
+  // lean: pixels her head and shoulders go forward (or back, negative), bending from the hips; hands on a reach stay put
   // head: another view's head on this body, e.g. 'front' to look round at us
-  function build(view, { step = null, face = 'open', sway = 0, dir = 1, pose = null, k = 0, head: headView = null, carry = false } = {}) {
+  function build(view, { step = null, face = 'open', sway = 0, dir = 1, pose = null, k = 0, head: headView = null, carry = false, reach = null, hair = 0, dip = 0, lean = 0 } = {}) {
     let handAt = null;
     const V = VIEW[view], t = V.turn, back = view === 'back';
     const cv = Array.from({ length: H }, () => Array(W).fill('.'));
     const set = (x, y, c) => { x = Math.round(x); y = Math.round(y); if (y >= 0 && y < H && x >= 0 && x < W) cv[y][x] = c; };
     const get = (x, y) => (cv[y] || [])[x] || '.';
     const wk = step === null ? { n: [1, 0], f: [-1, 0], bob: 0 } : WALK[step % 8];
-    const bob = wk.bob, Y = y => y + OY + bob;          // body rows bob; the feet stay on the ground
+    const bob = wk.bob + dip, Y = y => y + OY + bob;          // body rows bob; the feet stay on the ground
     const hs = 1 - .22 * t, cxAt = y => CX + (BODY[y] ? BODY[y].fwd : 0) * t * (back ? -1 : 1);
     // a part drawn with an ink edge wherever it crosses what's already there, so near limbs separate from the body
     const part = (pix) => {
@@ -133,13 +139,13 @@ window.Walker = (() => {
       for (const [x, y, c] of pix) set(x, y, c);
     };
     // ---- tails: each a strip of hair hanging from its bow, trailing behind as she walks and swinging out of step
-    const moving = step !== null, ph = (step || 0) / 8;
+    const moving = step !== null;
     // Shorter than the front sprite's (they end at mid-thigh). Walking, each tail trails as one smooth curve that
     // only grows or eases by a pixel, a beat after her body bobs, so the hair moves as a mass: no row slips on its own.
     const LEN = 29;
     function tail(ax, which) {
       const pix = [], far = which === 'far';
-      const beat = moving ? [3, 3, 4, 4, 3, 3, 4, 4][((step || 0) + (far ? 2 : 1)) % 8] : 0;
+      const beat = moving ? [3, 3, 4, 4, 3, 3, 4, 4][((step || 0) + (far ? 2 : 1)) % 8] : hair;
       for (let i = 0; i < LEN; i++) {
         const u = i / (LEN - 1);
         const w0 = i < 2 ? 4 : i < 5 ? 5 : i < LEN - 7 ? 6 : Math.max(2, 6 - Math.ceil((i - (LEN - 8)) * .6));
@@ -219,11 +225,24 @@ window.Walker = (() => {
       const sx = Math.round(CX + 4.8 * hs), sy = 21 + OY + bob;
       return limb([[sx, sy], [sx + 5, sy + 3], [sx + 6 + k, sy - 6 + k]], true);
     };
+    // an arm to a given spot: two bones from the shoulder, the elbow hanging below the line between them
+    const ARM_LEN = 11;
+    function reachArm([hx, hy], near) {
+      const sx = lean + (view === 'side' ? CX + (near ? 0 : 1) : Math.round(CX + (near ? -1 : 1) * 4.3 * hs)), sy = 21 + OY + bob;
+      // never longer than her hanging arm (a hand too far off stops short); held closer, the arm foreshortens, so the elbow
+      // only bends a little
+      const d0 = Math.max(.01, Math.hypot(hx - sx, hy - sy)), d = Math.min(d0, ARM_LEN - .2);
+      hx = Math.round(sx + (hx - sx) * d / d0); hy = Math.round(sy + (hy - sy) * d / d0);
+      const dx = hx - sx, dy = hy - sy, len = Math.min(ARM_LEN, d * 1.15), A = len * .46, B = len - A, c = Math.min(d, len - .01);
+      const along = (A * A - B * B + c * c) / (2 * c), off = Math.sqrt(Math.max(0, A * A - along * along));
+      let nx = -dy / d, ny = dx / d; if (ny < 0) { nx = -nx; ny = -ny; }
+      return limb([[sx, sy], [Math.round(sx + dx / d * along + nx * off), Math.round(sy + dy / d * along + ny * off)], [hx, hy]], true);
+    }
     const nearSwing = moving ? ARM[step % 8] : 0, farSwing = -nearSwing;
     const behind = lv => deep && !towards(lv);
     // far side first
     if (BOWS[view].far || view === 'side') { const p = tail(V.tails.far, 'far'); if (view !== 'side' || moving) for (const [x, y, c] of p) set(x, y, c); }
-    if (view !== 'back' && !(deep && !behind(farSwing))) for (const [x, y, c] of arm(farSwing, false)) set(x, y, c);
+    if (!(reach && reach.far) && view !== 'back' && !(deep && !behind(farSwing))) for (const [x, y, c] of arm(farSwing, false)) set(x, y, c);
     if (back && behind(farSwing) && pose !== 'knock') for (const [x, y, c] of arm(farSwing, false)) set(x, y, c);
     if (deep && behind(nearSwing)) for (const [x, y, c] of arm(nearSwing, true)) set(x, y, c);
     for (const [x, y, c] of leg(wk.f, false)) set(x, y, c);
@@ -260,7 +279,13 @@ window.Walker = (() => {
     bows.near[2].forEach((r, dy) => [...r].forEach((c, dx) => c !== '.' && set(HX + bows.near[0] + dx, hy + bows.near[1] + dy, c)));
     if (pose === 'knock') part(knockArm());
     else if (deep && !behind(farSwing)) part(arm(farSwing, false));
-    if (!(deep && behind(nearSwing))) part(arm(nearSwing, true));
+    if (lean) for (let y = 0; y < 35 + OY; y++) {
+      const n = y < 23 + OY ? lean : Math.trunc(lean * (35 + OY - y) / 12), row = cv[y];
+      cv[y] = row.map((_, x) => row[x - n] || '.');
+    }
+    if (reach && reach.far) part(reachArm(reach.far, false));
+    if (reach && reach.near) part(reachArm(reach.near, true));
+    else if (!(deep && behind(nearSwing))) part(arm(nearSwing, true));
     let rows = cv.map(r => r.join(''));
     if (dir < 0) rows = rows.map(r => [...r].reverse().join(''));
     rows.hand = handAt && (dir < 0 ? [W - 1 - handAt[0], handAt[1]] : handAt);   // where her near hand is, for things she holds
