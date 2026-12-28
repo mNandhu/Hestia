@@ -1,4 +1,4 @@
-# Hestia on the tailnet as `hestia` (proxy :8080, dashboard :8081).
+# Hestia on the tailnet as `hestia` (dashboard :80, proxy :8080).
 # Setup and notes: deploy/README.md. Run from this directory:
 #   docker compose up -d --build
 # Runtime state lives next to this file (gitignored): config/, ssh/, tailscale/.

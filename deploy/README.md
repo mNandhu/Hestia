@@ -1,7 +1,8 @@
 # Deploying Hestia
 
 Hestia is meant to run on one always-on machine on your tailnet. Clients use
-`http://hestia:8080/services/<id>/...` and the dashboard is at `http://hestia:8081/`.
+`http://hestia:8080/services/<id>/...` and the dashboard is at `http://hestia/`
+(port 8081 on bare metal, unless you set `HESTIA_ADMIN_PORT`).
 
 There are two ways to run it:
 
@@ -61,6 +62,10 @@ Runtime state stays in `config/`, `ssh/` and `tailscale/`, which are gitignored.
   To check that a name resolves, run
   `docker compose exec hestia python -c 'import socket; print(socket.gethostbyname("<host>"))'`.
   If MagicDNS is off in your tailnet, use tailnet IPs or full `*.ts.net` names.
+- **Dashboard port.** `hestia.env.example` sets `HESTIA_ADMIN_PORT=80`, so the dashboard
+  opens at `http://hestia/`. The image user can bind it because Docker lets any user bind
+  low ports inside a container's network namespace. The proxy keeps its own port (8080),
+  so proxied apps never share an origin with the dashboard.
 - **Listeners.** Leave `HESTIA_HOST` at its default here. Inside the sidecar's network
   namespace `0.0.0.0` means the tailnet, loopback and this project's Docker network,
   which has no other members. The image health check and `tailscale serve` connect
@@ -88,7 +93,7 @@ console, under DNS.
 
 ```bash
 # Dashboard: https://hestia.<tailnet>.ts.net/
-docker compose exec tailscale tailscale serve --bg --https=443 http://127.0.0.1:8081
+docker compose exec tailscale tailscale serve --bg --https=443 http://127.0.0.1:80
 # Proxy (optional): https://hestia.<tailnet>.ts.net:8443/services/<id>/
 docker compose exec tailscale tailscale serve --bg --https=8443 http://127.0.0.1:8080
 docker compose exec tailscale tailscale serve status
@@ -98,12 +103,16 @@ The serve setup is saved in `tailscale/state` and should survive restarts (to be
 confirmed on a real deployment). `TS_SERVE_CONFIG` with a mounted JSON file is the
 declarative alternative; export the current setup with `tailscale serve status --json`.
 
+The certificate covers the full name only, so `https://hestia/` can't work: use
+`https://hestia.<tailnet>.ts.net/`, or `http://hestia/`, which WireGuard already
+encrypts between tailnet machines.
+
 - **Management listener.** Uvicorn trusts `X-Forwarded-Proto`/`-For` only from
   `FORWARDED_ALLOW_IPS` (default `127.0.0.1`). That matches `tailscale serve` in the same
   network namespace. Over HTTPS the dashboard uses the `__Host-` session cookie.
-  - To stop plain-HTTP access to the dashboard on `:8081`, set
+  - To stop plain-HTTP access to the dashboard, set
     `HESTIA_ADMIN_HOST=127.0.0.1` in `hestia.env`. Then `tailscale serve` is the only way
-    in.
+    in, and `http://hestia/` stops working.
   - Plain-HTTP clients of the proxy port aren't affected.
 - **Proxy listener.** It ignores forwarding headers from every peer unless the peer is
   listed in `HESTIA_TRUSTED_PROXIES`. Set `HESTIA_TRUSTED_PROXIES=127.0.0.1` in
