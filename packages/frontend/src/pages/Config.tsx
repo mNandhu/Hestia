@@ -51,6 +51,8 @@ function Editor({ selected, config, query, issues, setIssues }: {
   const [state, dispatch] = useReducer(draftReducer, emptyDraft)
   const [reloading, setReloading] = useState(false)
   const form = useRef<HTMLFormElement>(null)
+  const focusWanted = useRef(false)
+  const [, setFocusAsked] = useState(0)
   const navigatingAfterWrite = useRef(false)
   const { refetch } = query
 
@@ -112,6 +114,7 @@ function Editor({ selected, config, query, issues, setIssues }: {
   })
 
   function change(field: Field, value: string) {
+    focusWanted.current = false
     dispatch({ type: 'edit', ...context, field, value })
     setIssues(previous => withoutFieldIssue(previous, id, field.key))
   }
@@ -139,14 +142,21 @@ function Editor({ selected, config, query, issues, setIssues }: {
     dispatch({ type: 'reload', snapshot: result.data })
   }
 
-  function focusError() {
-    requestAnimationFrame(() => {
-      const field = form.current?.querySelector<HTMLElement>('[aria-invalid="true"]:enabled')
-      const folded = field?.closest('details')
-      if (folded) folded.open = true // the user may have closed it over an error
-      field?.focus()
-    })
+  // Focus the first bad field once it's there to take it: the errors, the unfolded section and the end of the
+  // write (which disables every field) can each arrive in a render of their own.
+  const focusError = () => {
+    focusWanted.current = true
+    setFocusAsked(n => n + 1) // the errors may be the same as last time: render anyway
   }
+  useEffect(() => {
+    if (!focusWanted.current || pending) return
+    const field = form.current?.querySelector<HTMLElement>('[aria-invalid="true"]:enabled')
+    if (!field) return
+    focusWanted.current = false
+    const folded = field.closest('details')
+    if (folded) folded.open = true // the user may have closed it over an error
+    field.focus()
+  })
 
   function rejected(error: unknown) {
     const rejection = reject(error, id)

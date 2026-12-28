@@ -5,7 +5,7 @@ import type { OperationRecord, ServiceView } from '../api/client'
 import { serverTime } from '../lib/clock'
 import type { LiveService } from '../api/liveState'
 import { transition } from '../lib/changes'
-import { asleepFor, eventText, segments, sleepsIn } from '../lib/look'
+import { asleepFor, eventText, idleCommand, segments, sleepsIn } from '../lib/look'
 import { dur, spriteFor } from '../lib/state'
 import { historyCells, type History } from '../lib/history'
 import type { Cell } from '../lib/strip'
@@ -59,7 +59,9 @@ export function Idle({ s, now }: { s: LiveService; now: number }) {
   }
   if (s.state !== 'ready') return null
   if (s.in_flight || s.waiting) return <span>Busy</span> // queued requests keep it awake too
-  if (s.idle_timeout_s == null) return <span>Never sleeps</span>
+  const command = idleCommand(s, now)
+  const note = command && <span className={`note${s.idle_command?.state === 'failed' ? ' bad' : ''}`}>{command}</span>
+  if (s.idle_timeout_s == null) return <><span>Never sleeps</span>{note}</>
   const left = sleepsIn(s, now) ?? 0
   const { n, on, low } = segments(left, s.idle_timeout_s)
   return (
@@ -68,6 +70,7 @@ export function Idle({ s, now }: { s: LiveService; now: number }) {
       <div className={`segs${low ? ' low' : ''}`} aria-hidden="true">
         {Array.from({ length: n }, (_, i) => <i key={i} className={i < on ? 'on' : ''} />)}
       </div>
+      {note}
     </>
   )
 }

@@ -25,12 +25,14 @@ from hestia.services.history import (
     OperationTrigger,
 )
 from hestia.services.lifecycle_service import (
+    IdleCommandState,
     LifecycleErrorKind,
     LifecycleState,
     OperationKind,
 )
 from hestia.services.registry import DriverKind, ReadinessMode
 from hestia.services.service_instance import ServiceInstance
+from hestia.services.upstream_tunnel import Tunnel
 
 
 class ObservationView(BaseModel):
@@ -62,6 +64,26 @@ class ServiceProblemView(BaseModel):
     hint: str | None
 
 
+class IdleCommandView(BaseModel):
+    """The lighter step before the idle stop (D33), once per idle period."""
+
+    after_s: float = Field(description="Seconds of idle time before it runs.")
+    state: IdleCommandState = Field(
+        description="`waiting` until it runs; its result lasts until the next activity."
+    )
+
+
+class TunnelView(BaseModel):
+    """The command that keeps a service's upstream reachable (D30)."""
+
+    up: bool = Field(description="True while its local end accepts connections.")
+    age_s: float = Field(description="Seconds since it last came up or went down.")
+    last_error: str | None = Field(
+        description="Why it is down, without command output. Null while it is up "
+        "and before its first failure."
+    )
+
+
 class ServiceView(BaseModel):
     id: str
     upstream: str
@@ -82,6 +104,7 @@ class ServiceView(BaseModel):
     waiting: int
     idle_s: float
     idle_timeout_s: float | None
+    idle_command: IdleCommandView | None
     start_timeout_s: float | None
     max_waiting: int | None
     readiness: ReadinessMode
@@ -92,6 +115,9 @@ class ServiceView(BaseModel):
     # Seconds until a request may trigger another start after failures.
     cooldown_s: float
     current_operation: OperationKind | None
+    # Kept off (D34): requests don't start it until it's started or resumed.
+    held: bool
+    tunnel: TunnelView | None
     problems: list[ServiceProblemView]
 
 
@@ -124,6 +150,21 @@ def error_view(e: OperationError | None) -> OperationErrorView | None:
     )
 
 
+def tunnel_view(t: Tunnel | None) -> TunnelView | None:
+    if t is None:
+        return None
+    return TunnelView(up=t.up, age_s=round(t.age_s(), 1), last_error=t.last_error)
+
+
+def idle_command_view(inst: ServiceInstance) -> IdleCommandView | None:
+    s = inst.service
+    if not s.has_driver or s.idle_command is None or s.idle_command_after_s is None:
+        return None
+    return IdleCommandView(
+        after_s=s.idle_command_after_s, state=inst.lifecycle.idle_command_state
+    )
+
+
 def service_view(inst: ServiceInstance) -> ServiceView:
     s, lc = inst.service, inst.lifecycle
     return ServiceView(
@@ -140,6 +181,7 @@ def service_view(inst: ServiceInstance) -> ServiceView:
         waiting=lc.waiting,
         idle_s=round(lc.idle_for(), 1),
         idle_timeout_s=s.idle_timeout_s if s.has_driver else None,
+        idle_command=idle_command_view(inst),
         start_timeout_s=s.start_timeout_s if s.has_driver else None,
         max_waiting=s.max_waiting if s.has_driver else None,
         readiness=s.readiness_mode,
@@ -148,6 +190,8 @@ def service_view(inst: ServiceInstance) -> ServiceView:
         last_error=error_view(lc.last_error),
         cooldown_s=round(lc.cooldown_remaining_s(), 1),
         current_operation=lc.current_operation,
+        held=lc.held,
+        tunnel=tunnel_view(inst.upstream.tunnel),
         problems=[
             ServiceProblemView(
                 kind=p.kind, purpose=p.purpose, message=p.message, hint=p.hint

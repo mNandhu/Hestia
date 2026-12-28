@@ -163,7 +163,10 @@ class InstanceSet:
         for sid in remove:
             self._history.forget(sid)
             self._metrics.forget(sid)
-        for inst in built.values():
+        for sid, inst in built.items():
+            # An edit isn't a resume (D34).
+            if sid in old and old[sid].lifecycle.held and inst.service.has_driver:
+                inst.lifecycle.hold()
             self._installed(inst)
         self._swapped()
 

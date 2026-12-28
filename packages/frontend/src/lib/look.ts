@@ -17,6 +17,17 @@ export function sleepsIn(s: LiveService, now: number): number | null {
   return Math.max(0, s.idle_timeout_s - idleNow(s, now))
 }
 
+/** The idle command (D33) of a service that is awake and unused: when it runs, or how it went. */
+export function idleCommand(s: LiveService, now: number): string | null {
+  if (!s.idle_command || s.state !== 'ready' || s.in_flight > 0 || s.waiting > 0) return null
+  switch (s.idle_command.state) {
+    case 'running': return 'Idle command running'
+    case 'done': return 'Idle command completed'
+    case 'failed': return 'Idle command failed'
+    default: return `Idle command in ${dur(s.idle_command.after_s - idleNow(s, now))}`
+  }
+}
+
 /** "command_failed, exit 1". */
 export const errorLine = (e: NonNullable<ServiceView['last_error']>) =>
   `${e.kind}${e.exit_code != null ? `, exit ${e.exit_code}` : ''}`
@@ -25,8 +36,14 @@ export type ReasonCtx = {
   now: number
 }
 
+/** "Tunnel down: exit 255", or null while it's up, still connecting for the first time or absent. */
+export const tunnelDown = (s: ServiceView) =>
+  s.tunnel && !s.tunnel.up && s.tunnel.last_error ? `Tunnel down: ${s.tunnel.last_error}` : null
+
 /** The line under the state label: "Serving 2", "Idle 4m", "Wakes on the next request", ... */
 export function reason(s: LiveService, { now }: ReasonCtx): string | null {
+  const tunnel = tunnelDown(s)
+  if (tunnel) return tunnel
   switch (s.state) {
     case 'ready':
       if (s.ready_assumed) return '*No readiness check, so assumed awake'
@@ -45,7 +62,7 @@ export function reason(s: LiveService, { now }: ReasonCtx): string | null {
       return requests ? `${sockets}, ${plural(requests, 'request')} in flight` : sockets
     }
     case 'cold':
-      return s.problems[0]?.message ?? 'Wakes on the next request'
+      return s.problems[0]?.message ?? (s.held ? 'Requests do not start it' : 'Wakes on the next request')
     case 'failed':
       return s.last_error ? errorLine(s.last_error) : 'The last start failed'
     case 'unknown':

@@ -13,7 +13,7 @@ import { ActionIcon } from '../components/ActionIcon'
 import { CopyServiceUrl } from '../components/CopyServiceUrl'
 import { actionForKey, useKeys } from '../components/keys'
 import { Axis, Event, Loading, StateSprite, Strip } from '../components/pieces'
-import { cooldownNow, lastStart, reason, sleepsIn } from '../lib/look'
+import { cooldownNow, idleCommand, lastStart, reason, sleepsIn, tunnelDown } from '../lib/look'
 import { can, dur, managed, own, plural, secs, stateLabel, tone } from '../lib/state'
 import { EmptyState } from '../pixel/Peek'
 import { Loader } from '../pixel/sprites'
@@ -92,6 +92,15 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
                   {control.label(s, a)}
                 </button>
               ))}
+            {isManaged && (
+              <button
+                {...control.holdOff(s)}
+                className="btn notch"
+                title={s.held ? 'Allow requests to start the service again' : 'Stop the service and refuse requests until it is started or resumed'}
+              >
+                <Icon name="power" />{s.held ? 'Resume' : 'Keep off'}
+              </button>
+            )}
           </div>
         </div>
         {isManaged && <div className="dstrip">
@@ -119,6 +128,14 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
           </div>
         </div>
       )}
+      {tunnelDown(s) && (
+        <div className="alert" role="alert">
+          <div>
+            <b>{tunnelDown(s)}</b>
+            <p>Down for {dur(tunnelAge(s, now))}. Requests cannot reach the service until the tunnel reconnects; retries are automatic. The Hestia log contains the output of the command.</p>
+          </div>
+        </div>
+      )}
       {s.problems.map((p, i) => (
         <div className="alert grey" key={i}>
           <div>
@@ -136,7 +153,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
             {s.waiting}{s.max_waiting != null && <> <small>of {s.max_waiting}</small></>}
           </div>
         </div>
-        <div className="stat"><div className="k">{left != null ? 'Sleeps in' : 'Idle'}</div><div className="v">{idleStat}</div></div>
+        <div className="stat"><div className="k">{left != null ? 'Sleeps in' : 'Idle'}</div><div className="v">{idleStat}</div>{idleCommand(s, now) && <div className="k">{idleCommand(s, now)}</div>}</div>
         <div className="stat"><div className="k">Last start took</div><div className="v">{isManaged ? secs(took) : '—'}</div></div>
         <div className="stat"><div className="k">Requests</div><div className="v">{metrics ? metrics.requests_total.toLocaleString('en') : '—'}</div></div>
       </div>
@@ -160,8 +177,10 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
           </div>
           <dl className="kv">
             <dt>Upstream</dt><dd className="mono">{s.upstream}</dd>
+            {s.tunnel && <><dt>Tunnel</dt><dd>{s.tunnel.up ? `Connected for ${dur(tunnelAge(s, now))}` : s.tunnel.last_error ? 'Down' : 'Connecting'}</dd></>}
             <dt>Health check</dt><dd className="mono">{s.health_path ? `GET ${s.health_path}` : 'TCP connect'}</dd>
             <dt>Sleep after idle</dt><dd>{s.idle_timeout_s ? dur(s.idle_timeout_s) : 'Never'}</dd>
+            {s.idle_command && <><dt>Idle command</dt><dd>After {dur(s.idle_command.after_s)}</dd></>}
             <dt>Start timeout</dt><dd>{s.start_timeout_s != null ? dur(s.start_timeout_s) : 'None'}</dd>
             <dt>Queue limit</dt><dd>{s.max_waiting ?? 'None'}</dd>
           </dl>
@@ -171,6 +190,8 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
     </>
   )
 }
+
+const tunnelAge = (s: LiveService, now: number) => (s.tunnel?.age_s ?? 0) + Math.max(0, now - s.at) / 1000
 
 /** One probe of the health path (or a TCP connect), when asked. */
 function HealthCheck({ id }: { id: string }) {

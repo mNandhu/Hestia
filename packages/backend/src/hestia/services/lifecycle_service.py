@@ -97,8 +97,11 @@ AdmissionKind = Literal[
     "state_unknown",
     "shutting_down",  # Hestia is shutting down
     "reconfigured",  # a config edit replaced or removed this instance; retry
+    "held",  # kept off by its owner until started or resumed (D34)
 ]
 OperationKind = Literal["start", "stop", "observe"]
+# Where the idle command (D33) is in the current idle period.
+IdleCommandState = Literal["waiting", "running", "done", "failed"]
 LifecycleErrorKind = Literal["no_driver", "state_unknown", "closed", "reconfigured"]
 
 
@@ -228,6 +231,7 @@ class ServiceLifecycle:
         # of the idle period it last ran for (once per period).
         self._idle_task: asyncio.Task | None = None
         self._idle_ran_for: float | None = None
+        self._idle_failed = False
         self._last_observation: ObserveResult | None = None
         self._last_error: OperationError | None = None
         self._ready_assumed = False
@@ -247,6 +251,9 @@ class ServiceLifecycle:
         self._look_not_before = 0.0
         self._failures = 0
         self._cooldown_until = 0.0
+        # Kept off (D34): requests may use the service while it's `ready` but
+        # never start it. Cleared by a manual start or `resume`.
+        self._held = False
         self._closed = False
         self._relinquished = False
         self._notify_pending = False
@@ -314,6 +321,19 @@ class ServiceLifecycle:
         return max(0.0, self._cooldown_until - now)
 
     @property
+    def idle_command_state(self) -> IdleCommandState:
+        """`done` and `failed` last until the next activity."""
+        if self._idle_task is not None:
+            return "running"
+        if self._idle_ran_for != self._activity.last_activity:
+            return "waiting"
+        return "failed" if self._idle_failed else "done"
+
+    @property
+    def held(self) -> bool:
+        return self._held
+
+    @property
     def current_operation(self) -> OperationKind | None:
         return self._op.kind if self._op else None
 
@@ -329,6 +349,9 @@ class ServiceLifecycle:
                 raise _shutting_down()
             if self._state is LifecycleState.READY:
                 return self._grant()
+            # Before it counts as waiting: a client polling a held service
+            # changes nothing, so it reports nothing.
+            self._refuse_if_held()
             if self._waiting >= self.service.max_waiting:
                 raise AdmissionError(
                     "queue_full",
@@ -363,6 +386,7 @@ class ServiceLifecycle:
                 if self._state is LifecycleState.READY:
                     # Same step as seeing `ready`: no stop can slip in between.
                     return self._grant()
+                self._refuse_if_held()
                 op = self._op or self._claim_toward_ready(
                     respect_cooldown=True, trigger="request"
                 )
@@ -383,6 +407,17 @@ class ServiceLifecycle:
                     f"can't tell whether {self.service.id!r} is running",
                 )
             # Stops, successful starts and decided observations: look again.
+
+    def _refuse_if_held(self) -> None:
+        """Under the lock, not `ready`: a held service is down or on its way
+        there. From `unknown` a request still looks, as it may be up."""
+        if self._held and (
+            self._state is not LifecycleState.UNKNOWN
+            and (self._op is None or self._op.kind == "stop")
+        ):
+            raise AdmissionError(
+                "held", f"{self.service.id!r} is kept off until it is resumed"
+            )
 
     def _claim_toward_ready(
         self, *, respect_cooldown: bool, trigger: OperationTrigger
@@ -460,10 +495,11 @@ class ServiceLifecycle:
     async def start(self) -> None:
         """Start (or join the start in progress) and return once `ready`.
         Raises the start's OperationError. Ignores the failed-start cooldown:
-        an explicit start is the owner's call (D24)."""
+        an explicit start is the owner's call (D24). Ends a hold (D34)."""
         self._require_managed()
         while True:
             async with self._lock:
+                self._set_held(False)
                 if self._state is LifecycleState.READY:
                     return
                 if self._closed:
@@ -487,6 +523,22 @@ class ServiceLifecycle:
                     "state_unknown",
                     f"can't tell whether {self.service.id!r} is running",
                 )
+
+    def hold(self) -> None:
+        """Keep the service off (D34): from now on no request starts it."""
+        self._require_managed()
+        self._set_held(True)
+
+    def resume(self) -> None:
+        """End a hold without starting: the next request may."""
+        self._require_managed()
+        self._set_held(False)
+
+    def _set_held(self, held: bool) -> None:
+        if held is not self._held:
+            log.info("%s: %s", self.service.id, "kept off" if held else "resumed")
+            self._held = held
+            self._changed()
 
     async def stop(self, force: bool = False) -> None:
         """Stop (or join the stop in progress). Drains leases unless `force`
@@ -580,9 +632,11 @@ class ServiceLifecycle:
             ):
                 return False
             self._idle_ran_for = self._activity.last_activity
+            self._idle_failed = True  # until it has succeeded
             self._idle_task = asyncio.get_running_loop().create_task(
                 self._run_idle_command(), name=f"hestia:{service.id}:idle"
             )
+            self._changed()
             return True
 
     async def _run_idle_command(self) -> None:
@@ -596,9 +650,11 @@ class ServiceLifecycle:
         except Exception:
             log.exception("%s: idle command crashed", self.service.id)
         else:
+            self._idle_failed = False
             log.info("%s: idle command done", self.service.id)
         finally:
             self._idle_task = None
+            self._changed()
 
     async def recheck_if_due(
         self, idle_timeout_s: float, now: float | None = None

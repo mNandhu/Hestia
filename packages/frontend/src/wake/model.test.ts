@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { READY_MS, STALLED_MS, span, view, type WakeStatus } from './model'
 import { layoutName } from './nameLayout'
 
-const s = (over: Partial<WakeStatus>): WakeStatus => ({ id: 'comfyui', state: 'cold', for_s: 0, expected_s: null, error: null, retry_in_s: 0, waking: true, ...over })
+const s = (over: Partial<WakeStatus>): WakeStatus => ({ id: 'comfyui', state: 'cold', held: false, for_s: 0, expected_s: null, error: null, retry_in_s: 0, waking: true, ...over })
 
 describe('wake view', () => {
   it('measures a start against how long it usually takes', () => {
@@ -60,5 +60,20 @@ describe('the name on the page', () => {
     expect(layoutName('stable-diffusion-webui', 160)).toMatchObject({ z: 1, lines: [{}] })
     expect(layoutName('stable-diffusion-webui', 115).lines).toHaveLength(2)
     for (const l of layoutName('a'.repeat(63), 115).lines) expect(l.w).toBeLessThanOrEqual(107)
+  })
+})
+
+describe('a service that is kept off', () => {
+  it('says so and does not load the page again', () => {
+    for (const state of ['cold', 'failed'] as const) {
+      const v = view(s({ state, held: true, waking: false }))
+      expect(v.title).toBe('comfyui is kept off')
+      expect(v.reloadAfterMs).toBeNull()
+      expect(v.retry).toBe(false)
+    }
+  })
+
+  it('still opens while it is up', () => {
+    expect(view(s({ state: 'ready', held: true })).reloadAfterMs).toBe(READY_MS)
   })
 })

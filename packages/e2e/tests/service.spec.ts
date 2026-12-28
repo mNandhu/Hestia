@@ -52,3 +52,17 @@ test('an unknown service has a not-found state', async ({ page, signIn }) => {
   await signIn('/services/unknown')
   await expect(page.getByRole('heading', { name: 'No service called “unknown”' })).toBeVisible()
 })
+
+test('a service that is kept off refuses requests until it is resumed', async ({ page, hestia, request, signIn }) => {
+  await signIn('/services/sleeper')
+  await page.getByRole('button', { name: 'Keep off', exact: true }).click()
+  await expect(page.getByText('Kept off', { exact: true })).toBeVisible()
+  const refused = await request.get(`${hestia.proxyUrl}/services/sleeper/`)
+  expect(refused.status()).toBe(503)
+  expect((await refused.json()).kind).toBe('held')
+
+  await page.getByRole('button', { name: 'Resume', exact: true }).click()
+  await expect(page.getByText('Asleep', { exact: true })).toBeVisible()
+  expect((await request.get(`${hestia.proxyUrl}/services/sleeper/`)).status()).toBe(200)
+  await expect(page.getByText('Awake', { exact: true })).toBeVisible()
+})

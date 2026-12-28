@@ -27,6 +27,7 @@ Owner: `services/health_check.py`. The registry rejects control characters in
 **Tunnel** — a command Hestia keeps running for a Service (`tunnel:`, e.g.
 `ssh -N -L`), whose local end the upstream names (D30). Not a lifecycle
 operation: it runs while the Service is configured and is restarted when it exits.
+The service view says whether it is up and why not.
 
 **Wake page** — the "starting up" page a browser gets for a page load of a
 sleeping managed Service (D31). It wakes the Service in the background and
@@ -113,6 +114,10 @@ Owner: `services/health_check.py`.
 runs once per idle period on a `ready`, unused Service, which stays `ready` and
 keeps serving. It is not activity and not an operation; a failure is only logged.
 Owner: `services/lifecycle_service.py` (`run_idle_command_if_due`).
+
+**Hold** — "Keep off" in the dashboard (D34): requests get 503 `held` instead of
+starting the Service, until it is resumed or started by hand. In memory only.
+Owner: `services/lifecycle_service.py` (`hold`, `resume`).
 
 **Lease** — a request's claim on a Service, taken under the service lock for
 managed Services once `ready` and released exactly once (from admission until
@@ -221,6 +226,7 @@ existing cookies. Owner: `services/session_tokens.py`, used by `api/session.py`.
 | `start_failed` | 503 | the start this request waited on failed (body: `error.kind`, `error.exit_code`; never command output) |
 | `start_timeout` | 503 | the request's `start_timeout_s` admission wait expired |
 | `start_cooldown` | 503 | a start failed recently; `Retry-After` says when to retry and `error` carries the last error kind and exit code when present |
+| `held` | 503 | the Service is kept off (D34): a request doesn't start it until it is resumed or started by hand |
 | `state_unknown` | 503 | can't tell whether the Service is running, so Hestia won't start it |
 | `shutting_down` | 503 | lifecycle admission closed or the operation it was waiting for was cancelled during shutdown |
 | `reconfigured` | 503 | the old instance was replaced or removed before it could claim a start or observation; retry against the current registry |

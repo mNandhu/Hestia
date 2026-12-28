@@ -176,7 +176,7 @@ async def test_reports_why_it_ended(tmp_path):
             if t.last_error:
                 break
             await asyncio.sleep(0.01)
-        assert t.last_error == "exit 3: no route"
+        assert t.last_error == "exit 3"
         assert not await t.wait_up(0.05)
     finally:
         task.cancel()
@@ -412,3 +412,47 @@ async def test_boot_reconciliation_looks_once_the_tunnel_is_up():
     )
     await reconcile_at_boot(inst)
     assert order == ["tunnel up", "look"]
+
+
+async def test_reports_changes_only_and_never_the_commands_output(tmp_path):
+    seen = []
+    argv = ["sh", "-c", "echo secret >&2; exit 3"]
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    t = Tunnel(
+        "t",
+        argv,
+        env=env,
+        cwd=tmp_path,
+        host="127.0.0.1",
+        port=free_port(),
+        on_change=lambda: seen.append((t.up, t.last_error)),
+    )
+    task = asyncio.create_task(t.run())
+    await asyncio.sleep(0.5)  # several runs, all failing the same way
+    task.cancel()
+    await asyncio.wait([task])
+    assert seen == [(False, "exit 3")]
+
+
+async def test_the_service_view_shows_the_tunnel(make_client, tmp_path):
+    port = free_port()
+    services = {
+        "services": {
+            "a": {
+                "upstream": f"http://127.0.0.1:{port}",
+                "tunnel": listener_argv(port),
+            },
+            "b": {"upstream": "http://b.test"},
+        }
+    }
+    async with make_client(FakeUpstream(lambda r: httpx.Response(200)), services) as (
+        c,
+        app,
+    ):
+        with app.state.runtime.events.subscribe() as sub:
+            async with asyncio.timeout(10):
+                while (await anext(sub)).service_id != "a":
+                    pass
+            view = (await c.get("/api/v1/services/a")).json()["tunnel"]
+            assert view["up"] is True and view["last_error"] is None
+            assert (await c.get("/api/v1/services/b")).json()["tunnel"] is None

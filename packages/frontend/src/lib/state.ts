@@ -30,7 +30,7 @@ export function stateLabel(s: ServiceView): string {
       // A stop that waits: for open sockets first (they don't end on their own), else for requests.
       if (s.draining) return s.open_sockets ? 'Waiting for sockets to close' : 'Waiting for requests to finish'
       return 'Going to sleep'
-    case 'cold': return 'Asleep'
+    case 'cold': return s.held ? 'Kept off' : 'Asleep'
     case 'failed': return 'Failed'
     case 'unknown': return 'Unknown'
     default: return 'Not managed'
@@ -58,6 +58,9 @@ export function can(s: ServiceView, a: Action): boolean {
   if (a === 'stop') return s.state === 'ready' || s.state === 'unknown' || s.state === 'failed'
   return s.state === 'ready'
 }
+
+/** Whether "Keep off" makes sense now: a stop that also holds, so an asleep service can take it too. */
+export const canHold = (s: ServiceView) => managed(s) && !s.held && (s.state === 'cold' || can(s, 'stop'))
 
 /** 45s, 4m 48s, 3h 12m. */
 export function dur(sec: number): string {

@@ -93,9 +93,10 @@ async def _control(
     action: ControlAction,
     force: bool,
     response: Response,
+    hold: bool = False,
 ) -> OperationResultView:
     try:
-        r = await rt.control(service_id, action, force)
+        r = await rt.control(service_id, action, force, hold)
     except UnknownServiceError:
         raise _unknown(service_id) from None
     except LifecycleError as e:
@@ -182,11 +183,32 @@ async def stop_service(
     force: bool = Query(
         False, description="Skip the wait for in-flight proxy requests."
     ),
+    hold: bool = Query(
+        False, description="Keep the service off until it is started or resumed."
+    ),
     rt: Runtime = Depends(get_runtime),
 ):
     """Waits for in-flight requests unless `force` is set. The next proxied request
-    can wake the service again."""
-    return await _control(rt, service_id, "stop", force, response)
+    can wake the service again, unless `hold` is set: requests then get 503 `held`
+    until a manual start or a resume. Restarting Hestia also ends a hold."""
+    return await _control(rt, service_id, "stop", force, response, hold)
+
+
+@router.post(
+    "/{service_id}/resume",
+    summary="Resume a held service",
+    response_model=ServiceView,
+    responses=errors(403, 404, 409, 415, 503),
+)
+async def resume_service(service_id: str, rt: Runtime = Depends(get_runtime)):
+    """Ends a hold without starting the service: the next proxied request can wake
+    it. Has no effect on a service that is not held."""
+    try:
+        return service_view(rt.resume(service_id))
+    except UnknownServiceError:
+        raise _unknown(service_id) from None
+    except LifecycleError as e:
+        raise ApiError(_LIFECYCLE_STATUS[e.kind], e.kind, e.message) from None
 
 
 @router.post(

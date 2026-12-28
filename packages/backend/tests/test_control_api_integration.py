@@ -478,3 +478,78 @@ async def test_starting_a_ready_service_is_ok_and_records_nothing(tmp_path):
         assert r.status_code == 200, r.text
         assert r.json()["ok"] and r.json()["service"]["state"] == "ready"
         assert await operations(c) == [] and m.starts == 0
+
+
+# --- keeping a service off (D34) ---
+
+
+async def test_a_held_service_refuses_requests_until_resumed(tmp_path):
+    m = Marker(tmp_path)
+    async with file_client(tmp_path, text(m)) as (c, app):
+        await settle_boot(app)
+        assert (await c.get("/services/cmd/")).status_code == 200
+        r = await jpost(c, "/api/v1/services/cmd/stop?hold=true")
+        assert r.json()["ok"] and r.json()["service"]["held"] is True
+        assert not m.up
+
+        await asyncio.sleep(0)  # the stop's own events are out
+        with app.state.runtime.events.subscribe() as sub:
+            r = await c.get("/services/cmd/")
+            assert r.status_code == 503 and r.json()["kind"] == "held"
+            # A client that keeps polling must not fill the event stream.
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(anext(sub), 0.1)
+        assert m.starts == 1
+
+        r = await jpost(c, "/api/v1/services/cmd/resume")
+        assert r.status_code == 200 and r.json()["held"] is False
+        assert r.json()["state"] == "cold" and m.starts == 1
+        assert (await c.get("/services/cmd/")).status_code == 200
+        assert m.starts == 2
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+async def test_a_manual_start_ends_a_hold(tmp_path, action):
+    m = Marker(tmp_path)
+    async with file_client(tmp_path, text(m)) as (c, app):
+        await settle_boot(app)
+        await jpost(c, "/api/v1/services/cmd/stop?hold=true")  # already cold
+        r = await jpost(c, f"/api/v1/services/cmd/{action}")
+        assert r.json()["ok"] and r.json()["service"]["held"] is False
+        assert (await c.get("/services/cmd/")).status_code == 200
+
+
+async def test_requests_are_refused_while_a_held_stop_runs(tmp_path):
+    m = Marker(tmp_path)
+    gate = tmp_path / "gate"
+    async with file_client(tmp_path, text(m, stop_gate=gate)) as (c, app):
+        await settle_boot(app)
+        await jpost(c, "/api/v1/services/cmd/start")
+        stop = asyncio.create_task(jpost(c, "/api/v1/services/cmd/stop?hold=true"))
+        await wait_for(lambda: m.stops == 1)
+        r = await asyncio.wait_for(c.get("/services/cmd/"), 1)
+        assert r.json()["kind"] == "held"
+        gate.touch()
+        assert (await stop).json()["ok"]
+
+
+async def test_a_config_edit_keeps_the_hold(tmp_path):
+    m = Marker(tmp_path)
+    async with file_client(tmp_path, text(m)) as (c, app):
+        await settle_boot(app)
+        await jpost(c, "/api/v1/services/cmd/stop?hold=true")
+        before = app.state.runtime.instance("cmd")
+        revision = (await c.get("/api/v1/config")).json()["revision"]
+        body = m.service(command_timeout_s=7, status=["test", "-f", str(m.path)])
+        r = await jput(c, "/api/v1/config/services/cmd", body, revision)
+        assert r.status_code == 200, r.text
+        after = app.state.runtime.instance("cmd")
+        assert after is not before and after.lifecycle.held
+
+
+async def test_only_a_managed_service_can_be_held(tmp_path):
+    async with file_client(tmp_path, text(Marker(tmp_path))) as (c, _app):
+        for path in ("plain/stop?hold=true", "plain/resume"):
+            r = await jpost(c, f"/api/v1/services/{path}")
+            assert r.status_code == 409 and r.json()["kind"] == "no_driver"
+        assert (await jpost(c, "/api/v1/services/nope/resume")).status_code == 404

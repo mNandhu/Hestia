@@ -232,3 +232,15 @@ async def test_nothing_waking_a_sleeping_service_says_so(make_client, tmp_path, 
         await until(lambda: app_state(app) == "cold")
         s = (await c.get("/_hestia/status/cmd")).json()
         assert s["waking"] is False  # the page loads itself again, which wakes it
+
+
+async def test_the_page_of_a_held_service_does_not_wake_it(make_client, tmp_path, web):
+    m = Marker(tmp_path)
+    services = {"services": {"cmd": m.service()}}
+    async with make_client(ok_upstream(), services, web_dir=web) as (c, app):
+        await app.state.runtime.instance("cmd").lifecycle.reconcile()
+        app.state.runtime.instance("cmd").lifecycle.hold()
+        assert (await c.get("/services/cmd/", headers=NAV)).status_code == 503
+        s = (await c.get("/_hestia/status/cmd")).json()
+        assert s["held"] is True and s["waking"] is False and s["state"] == "cold"
+        assert m.starts == 0

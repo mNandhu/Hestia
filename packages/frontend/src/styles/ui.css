@@ -162,6 +162,7 @@ body.stale .stale-note { display: flex; }
 .state.awake { color: var(--awake-t); } .state.change { color: var(--change-t); } .state.fail { color: var(--fail-t); }
 .state.sleep { color: var(--ink-2); } .state.unknown { color: var(--ink-2); } .state.unmanaged { color: var(--ink); }
 .note { display: block; color: var(--ink-3); font-size: 12.5px; margin-top: 2px; }
+.note.bad { color: var(--fail-t); } .segs + .note { margin-top: 5px; }
 
 .panel { background: var(--surface); border: 1px solid var(--line); }
 /* notched corners on every surface: same rule as buttons */

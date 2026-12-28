@@ -7,6 +7,8 @@ import type { Look } from './scene'
 export type WakeStatus = {
   id: string
   state: 'cold' | 'starting' | 'ready' | 'stopping' | 'failed' | 'unknown' | null
+  /** Kept off: requests don't start it (D34). */
+  held: boolean
   /** Seconds in this state. */
   for_s: number
   /** How long a good start usually takes (median of the recent ones), if any. */
@@ -52,12 +54,14 @@ export const STALLED_MS = 4000
 /** `tookS`: how long the start took, if this page saw it through. */
 export function view(s: WakeStatus, tookS: number | null = null): WakeView {
   const v = viewFor(s, tookS)
-  const stalled = !s.waking && (s.state === 'cold' || s.state === 'unknown')
+  const stalled = !s.waking && !s.held && (s.state === 'cold' || s.state === 'unknown')
   return stalled ? { ...v, reloadAfterMs: STALLED_MS } : v
 }
 
 function viewFor(s: WakeStatus, tookS: number | null): WakeView {
   const base = { progress: null, note: null, reloadAfterMs: null, retry: false }
+  if (s.held && (s.state === 'cold' || s.state === 'failed' || s.state === 'stopping'))
+    return { ...base, phase: 'wait', title: `${s.id} is kept off`, line: 'This service is kept off', note: 'It can be started or resumed from the dashboard.' }
   switch (s.state) {
     case 'ready':
     case null: // not managed: nothing to wait for

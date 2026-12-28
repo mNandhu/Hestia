@@ -1369,17 +1369,21 @@ IDLE = {"idle_command": ["free-it"], "idle_command_after_s": 60}
 async def test_idle_command_runs_once_per_idle_period():
     lc, driver, _ = await ready(**IDLE)
     start = time.monotonic()
+    assert lc.idle_command_state == "waiting"
     assert not await lc.run_idle_command_if_due(start + 30)
     assert await lc.run_idle_command_if_due(start + 61)
     await until(lambda: lc._idle_task is None)
     assert not await lc.run_idle_command_if_due(start + FAR)
     assert driver.idle_calls == 1
     assert lc.state is S.READY and lc.last_error is None
+    assert lc.idle_command_state == "done"
     # It didn't count as activity: the idle stop is still due.
     assert lc.idle_for(start + 61) > 60
 
     (await lc.acquire()).release()
+    assert lc.idle_command_state == "waiting"
     assert await lc.run_idle_command_if_due(time.monotonic() + 61)
+    assert lc.idle_command_state == "running"
     await until(lambda: driver.idle_calls == 2)
 
 
@@ -1422,6 +1426,7 @@ async def test_failed_idle_command_is_only_logged(error, caplog):
     assert await lc.run_idle_command_if_due(time.monotonic() + 61)
     await until(lambda: lc._idle_task is None)
     assert "idle command" in caplog.text
+    assert lc.idle_command_state == "failed"
     assert lc.state is S.READY and lc.last_error is None
     assert not await lc.run_idle_command_if_due(time.monotonic() + FAR)
 

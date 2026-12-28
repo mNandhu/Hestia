@@ -214,6 +214,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/services/{service_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume a held service
+         * @description Ends a hold without starting the service: the next proxied request can wake
+         *     it. Has no effect on a service that is not held.
+         */
+        post: operations["resume_service"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/services/{service_id}/start": {
         parameters: {
             query?: never;
@@ -247,7 +268,8 @@ export interface paths {
         /**
          * Stop a service
          * @description Waits for in-flight requests unless `force` is set. The next proxied request
-         *     can wake the service again.
+         *     can wake the service again, unless `hold` is set: requests then get 503 `held`
+         *     until a manual start or a resume. Restarting Hestia also ends a hold.
          */
         post: operations["stop_service"];
         delete?: never;
@@ -506,6 +528,23 @@ export interface components {
             status_code: number | null;
         };
         /**
+         * IdleCommandView
+         * @description The lighter step before the idle stop (D33), once per idle period.
+         */
+        IdleCommandView: {
+            /**
+             * After S
+             * @description Seconds of idle time before it runs.
+             */
+            after_s: number;
+            /**
+             * State
+             * @description `waiting` until it runs; its result lasts until the next activity.
+             * @enum {string}
+             */
+            state: "waiting" | "running" | "done" | "failed";
+        };
+        /**
          * LifecycleState
          * @enum {string}
          */
@@ -725,8 +764,11 @@ export interface components {
             driver: "none" | "command";
             /** Health Path */
             health_path: string | null;
+            /** Held */
+            held: boolean;
             /** Id */
             id: string;
+            idle_command: components["schemas"]["IdleCommandView"] | null;
             /** Idle S */
             idle_s: number;
             /** Idle Timeout S */
@@ -755,6 +797,7 @@ export interface components {
             state: components["schemas"]["LifecycleState"] | null;
             /** State Age S */
             state_age_s: number | null;
+            tunnel: components["schemas"]["TunnelView"] | null;
             /** Upstream */
             upstream: string;
             /** Waiting */
@@ -805,6 +848,27 @@ export interface components {
             services: components["schemas"]["ServiceView"][];
             /** V */
             v: number;
+        };
+        /**
+         * TunnelView
+         * @description The command that keeps a service's upstream reachable (D30).
+         */
+        TunnelView: {
+            /**
+             * Age S
+             * @description Seconds since it last came up or went down.
+             */
+            age_s: number;
+            /**
+             * Last Error
+             * @description Why it is down, without command output. Null while it is up and before its first failure.
+             */
+            last_error: string | null;
+            /**
+             * Up
+             * @description True while its local end accepts connections.
+             */
+            up: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -1737,6 +1801,100 @@ export interface operations {
             };
         };
     };
+    resume_service: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                service_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     start_service: {
         parameters: {
             query?: never;
@@ -1845,6 +2003,8 @@ export interface operations {
             query?: {
                 /** @description Skip the wait for in-flight proxy requests. */
                 force?: boolean;
+                /** @description Keep the service off until it is started or resumed. */
+                hold?: boolean;
             };
             header?: never;
             path: {

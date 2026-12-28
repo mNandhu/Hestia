@@ -76,7 +76,8 @@ def wants_wake_page(request: Request, inst: ServiceInstance) -> bool:
 
 def wake_page(rt: Runtime, inst: ServiceInstance) -> Response:
     """Start the service in the background and answer with the page."""
-    rt.wake_soon(inst)
+    if not inst.lifecycle.held:  # kept off (D34): the page says so
+        rt.wake_soon(inst)
     page = _page(rt.settings.web_dir)
     sid = html.escape(inst.service.id, quote=True)
     body = (
@@ -120,6 +121,7 @@ async def status(request: HTTPConnection) -> Response:
         {
             "id": sid,
             "state": lc.state.value if lc.manages_lifecycle else None,
+            "held": lc.held,
             "for_s": round(lc.state_for(), 1),
             "expected_s": round(statistics.median(starts), 1) if starts else None,
             "error": (

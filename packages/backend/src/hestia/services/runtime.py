@@ -284,14 +284,22 @@ class Runtime:
         return base + self.control_margin_s
 
     async def control(
-        self, service_id: str, action: ControlAction, force: bool = False
+        self,
+        service_id: str,
+        action: ControlAction,
+        force: bool = False,
+        hold: bool = False,
     ) -> ControlResult:
         """Run a control action as a runtime-owned task and wait for it, bounded
         by `control_bound_s`. The caller going away (client disconnect) never
         cancels the action. Raises UnknownServiceError, LifecycleError
         (`no_driver`, `state_unknown`, `closed`); an OperationError is a
-        result (`ok=False`), not an exception."""
+        result (`ok=False`), not an exception. `hold` (with `stop`) also keeps
+        the service off (D34), at once: requests arriving while it drains are
+        refused, and it stays held if the stop fails."""
         inst = self._managed(service_id)
+        if hold:
+            inst.lifecycle.hold()
         t0 = time.monotonic()
         # No await between the lookup, the reservation and the spawn: from
         # now until the action ends a config edit sees `inst` as busy.
@@ -314,6 +322,12 @@ class Runtime:
             current = self.instance(service_id) or inst
             return ControlResult(False, False, e, elapsed, current, action_id)
         return ControlResult(True, False, None, elapsed, inst, action_id)
+
+    def resume(self, service_id: str) -> ServiceInstance:
+        """End a hold (D34). Raises as `control` does."""
+        inst = self._managed(service_id)
+        inst.lifecycle.resume()
+        return inst
 
     def _managed(self, service_id: str) -> ServiceInstance:
         inst = self.instance(service_id)
@@ -352,6 +366,8 @@ class Runtime:
             if action in ("stop", "restart"):
                 restart = 1 if action == "restart" else 0
                 inst.restarting += restart
+                if restart:
+                    inst.lifecycle.resume()  # requests wait for the start
                 try:
                     await inst.lifecycle.stop(force)
                 finally:

@@ -23,7 +23,7 @@ import os
 import signal
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 
@@ -54,6 +54,7 @@ class Tunnel:
         cwd: Path,
         host: str,
         port: int,
+        on_change: Callable[[], None] | None = None,
     ) -> None:
         self.service_id = service_id
         self._argv = list(argv)
@@ -61,13 +62,36 @@ class Tunnel:
         self._cwd = cwd
         self._host = host
         self._port = port
+        self._on_change = on_change
         self._up = asyncio.Event()
-        # Why the last run ended (or couldn't start); None while it's up.
+        # When it last came up or went down (or was built).
+        self._since = time.monotonic()
+        # Why it isn't up; None while it is, and before the first failure. Shown
+        # in the service view, so never the command's output (D16): that's logged.
         self.last_error: str | None = None
 
     @property
     def up(self) -> bool:
         return self._up.is_set()
+
+    def age_s(self) -> float:
+        """Seconds since it last came up or went down."""
+        return time.monotonic() - self._since
+
+    def _set(self, up: bool, error: str | None) -> None:
+        """Report only what differs: a tunnel retrying with the same error
+        every few seconds isn't news."""
+        if up is self.up and error == self.last_error:
+            return
+        if up is not self.up:
+            self._since = time.monotonic()
+        self.last_error = error
+        if up:
+            self._up.set()
+        else:
+            self._up.clear()
+        if self._on_change is not None:
+            self._on_change()
 
     async def wait_up(self, timeout_s: float) -> bool:
         """Wait until the local end accepts, at most `timeout_s` (the caller
@@ -84,27 +108,32 @@ class Tunnel:
         backoff = _BACKOFF_MIN_S
         while True:
             started = time.monotonic()
+            output = ""
             try:
-                self.last_error = await self._run_once()
+                error, output = await self._run_once()
             except OperationError as e:
-                self.last_error = str(e) + (f" ({e.hint})" if e.hint else "")
-            finally:
-                self._up.clear()
+                error = str(e) + (f" ({e.hint})" if e.hint else "")
+            except BaseException:
+                self._up.clear()  # cancelled: nobody is told
+                raise
+            self._set(False, error)
             ran = time.monotonic() - started
             if ran >= _HEALTHY_S:
                 backoff = _BACKOFF_MIN_S
             log.warning(
-                "%s: tunnel ended after %.0f s: %s; again in %.0f s",
+                "%s: tunnel ended after %.0f s: %s%s; again in %.0f s",
                 self.service_id,
                 ran,
-                self.last_error,
+                error,
+                f": {output}" if output else "",
                 backoff,
             )
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, _BACKOFF_MAX_S)
 
-    async def _run_once(self) -> str:
-        """One run of the command. Returns why it ended."""
+    async def _run_once(self) -> tuple[str, str]:
+        """One run of the command. Returns why it ended and the last line it
+        wrote to stderr (for the log only)."""
         executable = _resolve_executable(self._argv[0], self._env, self._cwd)
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -146,7 +175,7 @@ class Tunnel:
             finally:
                 reader.cancel()
         lines = tail.decode(errors="replace").strip().splitlines()
-        return f"exit {code}" + (f": {lines[-1]}" if lines else "")
+        return f"exit {code}", lines[-1] if lines else ""
 
     async def _watch_up(self, proc: asyncio.subprocess.Process) -> None:
         """While the command runs: poll the local end until it accepts, then
@@ -160,15 +189,14 @@ class Tunnel:
                     log.warning(
                         "%s: tunnel's local end stopped accepting", self.service_id
                     )
-                self._up.clear()
+                    self._set(False, "its local end stopped accepting connections")
                 await asyncio.sleep(_POLL_S)
                 continue
             writer.close()
             with suppress(OSError):
                 await writer.wait_closed()
             if proc.returncode is None and not self._up.is_set():
-                self.last_error = None
-                self._up.set()
+                self._set(True, None)
                 log.info("%s: tunnel up", self.service_id)
             await asyncio.sleep(_RECHECK_S)
 

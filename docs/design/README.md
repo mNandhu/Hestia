@@ -215,7 +215,14 @@ typed out quickly (Enter finishes it, reduced motion shows it at once), a blinki
   restart is overridden as a restart): a confirm that says the sockets close
   and requests in flight may break ("Keep waiting" cancels), then the same
   action with `force=true`.
+- Keeping a busy service off: the same question as Stop.
 - Discarding config edits.
+
+"Keep off" on the service page stops the service and refuses requests until
+"Resume" (or Start). A held service that is down reads "Kept off", with the note
+"Requests do not start it". A tunnel that is down replaces the note under the
+state ("Tunnel down: exit 255") and gets an alert on the service page. The Idle
+column also counts down to the idle command, then says how it went.
 
 Esc or a click outside cancels.
 

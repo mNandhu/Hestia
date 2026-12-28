@@ -132,8 +132,10 @@ def build_upstream(
     *,
     cwd: Path,
     environ: Mapping[str, str],
+    on_change: Callable[[], None] | None = None,
 ) -> Upstream:
-    """No side effects: the tunnel runs once the runtime starts it."""
+    """`on_change` is called when the tunnel comes up, goes down or fails
+    differently. No side effects: the tunnel runs once the runtime starts it."""
     context = upstream_ssl(service.tls_ca) if service.tls_ca is not None else None
     tunnel = None
     if service.tunnel is not None:
@@ -146,6 +148,7 @@ def build_upstream(
             cwd=cwd,
             host=parts.hostname,
             port=parts.port or (443 if parts.scheme == "https" else 80),
+            on_change=on_change,
         )
     if context is None:
         return Upstream(client, tunnel=tunnel)
@@ -232,7 +235,9 @@ def build_instance(
         )
     ):
         problems += (Problem(error.kind, "tunnel", str(error), error.hint),)
-    upstream = build_upstream(service, client, cwd=cwd, environ=environ)
+    upstream = build_upstream(
+        service, client, cwd=cwd, environ=environ, on_change=reports.changed
+    )
     health = ServiceHealth(
         definition,
         upstream.client,

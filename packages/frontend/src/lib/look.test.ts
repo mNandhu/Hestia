@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { LiveService } from '../api/liveState'
 import { listed, labelFor } from '../components/useControl'
-import { asleepFor, reason } from './look'
-import { stateLabel } from './state'
+import { asleepFor, idleCommand, reason } from './look'
+import { canHold, stateLabel } from './state'
 
 const starting: LiveService = {
   id: 'svc',
@@ -18,6 +18,7 @@ const starting: LiveService = {
   waiting: 1,
   idle_s: 0,
   idle_timeout_s: null,
+  idle_command: null,
   start_timeout_s: 90,
   max_waiting: 7,
   readiness: 'command',
@@ -27,6 +28,8 @@ const starting: LiveService = {
   cooldown_s: 0,
   current_operation: 'start',
   problems: [],
+  held: false,
+  tunnel: null,
   at: 30_000,
 }
 
@@ -84,5 +87,55 @@ describe('reason', () => {
 
   it('keeps the server age when the last timer tick was before the view arrived', () => {
     expect(reason(starting, { now: starting.at - 1000 })).toBe('22s of 1m 30s')
+  })
+})
+
+describe('a service that is kept off', () => {
+  const cold: LiveService = { ...starting, state: 'cold', waiting: 0, current_operation: null, held: true }
+
+  it('reads as kept off once it is down', () => {
+    expect(stateLabel(cold)).toBe('Kept off')
+    expect(reason(cold, { now: 0 })).toBe('Requests do not start it')
+    expect(stateLabel({ ...cold, held: false })).toBe('Asleep')
+  })
+
+  it('can be kept off when up or asleep, not while changing or not managed', () => {
+    const free = { ...cold, held: false }
+    expect(canHold(free)).toBe(true)
+    expect(canHold({ ...free, state: 'ready' })).toBe(true)
+    expect(canHold({ ...free, state: 'starting' })).toBe(false)
+    expect(canHold({ ...free, driver: 'none', state: null })).toBe(false)
+    expect(canHold(cold)).toBe(false)
+  })
+})
+
+describe('a tunnel', () => {
+  const cold: LiveService = { ...starting, state: 'cold', waiting: 0, current_operation: null }
+  const tunnel = { up: false, age_s: 3, last_error: 'exit 255' }
+
+  it('shows when it is down, and not while it first connects', () => {
+    expect(reason({ ...cold, tunnel }, { now: 0 })).toBe('Tunnel down: exit 255')
+    expect(reason({ ...cold, tunnel: { ...tunnel, last_error: null } }, { now: 0 })).toBe('Wakes on the next request')
+    expect(reason({ ...cold, tunnel: { up: true, age_s: 3, last_error: null } }, { now: 0 })).toBe('Wakes on the next request')
+  })
+})
+
+describe('the idle command', () => {
+  const idle: LiveService = {
+    ...starting, state: 'ready', waiting: 0, current_operation: null, at: 0,
+    idle_s: 554, idle_timeout_s: 1800, idle_command: { after_s: 900, state: 'waiting' },
+  }
+
+  it('counts down, then tells how it went', () => {
+    expect(idleCommand(idle, 0)).toBe('Idle command in 5m 46s')
+    expect(idleCommand(idle, 46_000)).toBe('Idle command in 5m')
+    expect(idleCommand({ ...idle, idle_command: { after_s: 900, state: 'done' } }, 0)).toBe('Idle command completed')
+    expect(idleCommand({ ...idle, idle_command: { after_s: 900, state: 'failed' } }, 0)).toBe('Idle command failed')
+  })
+
+  it('is left out while the service is in use or down', () => {
+    expect(idleCommand({ ...idle, in_flight: 1 }, 0)).toBeNull()
+    expect(idleCommand({ ...idle, state: 'cold' }, 0)).toBeNull()
+    expect(idleCommand({ ...idle, idle_command: null }, 0)).toBeNull()
   })
 })

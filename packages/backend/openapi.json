@@ -432,6 +432,33 @@
         "title": "HealthView",
         "type": "object"
       },
+      "IdleCommandView": {
+        "description": "The lighter step before the idle stop (D33), once per idle period.",
+        "properties": {
+          "after_s": {
+            "description": "Seconds of idle time before it runs.",
+            "title": "After S",
+            "type": "number"
+          },
+          "state": {
+            "description": "`waiting` until it runs; its result lasts until the next activity.",
+            "enum": [
+              "waiting",
+              "running",
+              "done",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "after_s",
+          "state"
+        ],
+        "title": "IdleCommandView",
+        "type": "object"
+      },
       "LifecycleState": {
         "enum": [
           "cold",
@@ -965,9 +992,23 @@
             ],
             "title": "Health Path"
           },
+          "held": {
+            "title": "Held",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "idle_command": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IdleCommandView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "idle_s": {
             "title": "Idle S",
@@ -1087,6 +1128,16 @@
             ],
             "title": "State Age S"
           },
+          "tunnel": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TunnelView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "upstream": {
             "title": "Upstream",
             "type": "string"
@@ -1110,6 +1161,7 @@
           "waiting",
           "idle_s",
           "idle_timeout_s",
+          "idle_command",
           "start_timeout_s",
           "max_waiting",
           "readiness",
@@ -1118,6 +1170,8 @@
           "last_error",
           "cooldown_s",
           "current_operation",
+          "held",
+          "tunnel",
           "problems"
         ],
         "title": "ServiceView",
@@ -1223,6 +1277,40 @@
           "config_revision"
         ],
         "title": "SnapshotEvent",
+        "type": "object"
+      },
+      "TunnelView": {
+        "description": "The command that keeps a service's upstream reachable (D30).",
+        "properties": {
+          "age_s": {
+            "description": "Seconds since it last came up or went down.",
+            "title": "Age S",
+            "type": "number"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it is down, without command output. Null while it is up and before its first failure.",
+            "title": "Last Error"
+          },
+          "up": {
+            "description": "True while its local end accepts connections.",
+            "title": "Up",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "up",
+          "age_s",
+          "last_error"
+        ],
+        "title": "TunnelView",
         "type": "object"
       },
       "ValidationError": {
@@ -2549,6 +2637,124 @@
         ]
       }
     },
+    "/api/v1/services/{service_id}/resume": {
+      "post": {
+        "description": "Ends a hold without starting the service: the next proxied request can wake\nit. Has no effect on a service that is not held.",
+        "operationId": "resume_service",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Resume a held service",
+        "tags": [
+          "services"
+        ]
+      }
+    },
     "/api/v1/services/{service_id}/start": {
       "post": {
         "description": "Waits for readiness and joins any start already in progress. A manual start\nbypasses the cooldown after a failed attempt.",
@@ -2679,7 +2885,7 @@
     },
     "/api/v1/services/{service_id}/stop": {
       "post": {
-        "description": "Waits for in-flight requests unless `force` is set. The next proxied request\ncan wake the service again.",
+        "description": "Waits for in-flight requests unless `force` is set. The next proxied request\ncan wake the service again, unless `hold` is set: requests then get 503 `held`\nuntil a manual start or a resume. Restarting Hestia also ends a hold.",
         "operationId": "stop_service",
         "parameters": [
           {
@@ -2700,6 +2906,18 @@
               "default": false,
               "description": "Skip the wait for in-flight proxy requests.",
               "title": "Force",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Keep the service off until it is started or resumed.",
+            "in": "query",
+            "name": "hold",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Keep the service off until it is started or resumed.",
+              "title": "Hold",
               "type": "boolean"
             }
           }
