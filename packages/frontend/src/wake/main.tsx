@@ -1,6 +1,5 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { HerProvider } from '../pixel/Peek'
 import { applyStoredTheme } from '../shell/theme'
 import { Wake } from './Wake'
 import '../app.css'
@@ -13,8 +12,6 @@ const id = document.querySelector<HTMLMetaElement>('meta[name="hestia-service"]'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <HerProvider>
-      <Wake id={id} />
-    </HerProvider>
+    <Wake id={id} />
   </StrictMode>,
 )

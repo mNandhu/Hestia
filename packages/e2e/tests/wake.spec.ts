@@ -15,5 +15,5 @@ test('Opening a sleeping service in the browser shows it waking, then the app', 
 test("A start that fails says so, by kind and exit code", async ({ page, hestia }) => {
   await page.goto(hestia.proxyUrl + '/services/broken/')
   await expect(page.getByRole('heading', { name: "broken didn't start" })).toBeVisible({ timeout: 15_000 })
-  await expect(page.getByText('command_failed, exit 1.', { exact: false }).first()).toBeVisible()
+  await expect(page.getByText('Its start command failed (exit code 1).')).toBeVisible()
 })

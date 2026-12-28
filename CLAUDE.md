@@ -32,7 +32,7 @@ Vite alone, using `HESTIA_ADMIN_URL` or `HESTIA_ADMIN_PORT` from env or root `.e
   service's `tunnel:`; `service_instance.Upstream` is how an instance reaches its upstream
   (its client, pinned TLS context, tunnel): proxy, websocket and probes go through it.
   `api/wake.py` (D31): the "starting up" page for browser page loads of a sleeping service, and
-  `/_hestia/status/<id>`. The page is its own Vite build (`vite.wake.config.ts`, `src/wake/`) into `web/_hestia/`.
+  `/_hestia/status/<id>`. The page is its own Vite build (`vite.wake.config.ts`, `src/wake/`) into `web/_hestia/`; `scene.ts` draws it on one canvas.
   `api/service_port.py` (D32): a service's own port maps requests onto its `/services/<id>` route;
   `cli.PortListeners` runs those listeners next to the proxy and follows config writes.
 - `core/` — settings, logging.
@@ -64,7 +64,7 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
 - `lib/` — `state.ts` (tone, `stateLabel`, `can`, groups, `dur`, `own`), `history.ts` (the one place that merges stream and REST operations, dedupes, caps, decides `capped`, and feeds `strip.ts`; `HISTORY_MAX` / `SNAPSHOT_MAX` mirror the backend's limits and a test checks them; the stream cache in `live.tsx` goes through its `fromSnapshot` / `recordOperation`), `strip.ts` (6-hour strips),
   `changes.ts` (SSE state transitions), `look.ts` (reasons and counters), `clock.ts` (server time).
   Vitest (`pnpm --dir packages/frontend test`) covers next, configModel, configDraft, argv, duration, look, history (`lib/history.test.ts`), session, gate and strip.
-- `pixel/` — `wordmark.js`, `hestia.js` (ports of `docs/design/*.js`: keep in step), `Sprite`, `Loader`,
+- `pixel/` — `wordmark.js`, `hestia.js` (ports of `docs/design/*.js`: keep in step), `walker.js` (Hestia turned) and `serviceName.js` (pixel letters for ids; ports of `docs/design/effects/{walker,name}.js` on branch `design/effects`), `Sprite`, `Loader`,
   `Wordmark`, `EmptyState`, `usePeek.ts` (peek hooks), `cells.ts`. `ui/` — `useDialog` (pixel confirm box), `useToast` (hooks sit in `dialogContext.ts` / `toastContext.ts`: Oxlint's `react/only-export-components` keeps component files to components), `Icon`,
   `motion.ts` (live reduced-motion preference).
 - `styles/ui.css` is the prototype's CSS with its class names: port a view's markup from the prototype

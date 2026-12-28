@@ -1,20 +1,28 @@
-// The "starting up" page (P5.5), served by the proxy listener in place of a sleeping service's page: Hestia
-// peeks over a panel while the service wakes, and the page reloads into the app once it's ready.
-import { use, useEffect, useRef, useState } from 'react'
-import { SpeechBubble } from '../pixel/Peek'
-import { peekTop } from '../pixel/hestia'
-import { Loader, Sprite } from '../pixel/sprites'
-import { HerContext, usePeek } from '../pixel/usePeek'
+// The "starting up" page (P5.5), served by the proxy listener in place of a sleeping service's page: Hestia winds the
+// service awake, its name fills up as it starts, and the page reloads into the app once it's ready.
+import { useEffect, useRef, useState } from 'react'
 import { Wordmark } from '../pixel/Wordmark'
+import { useReducedMotion } from '../ui/motion'
 import { STALLED_MS, view, type WakeStatus } from './model'
+import { playScene, type Look } from './scene'
 
 const POLL_MS = 1000
-const CELLS = 24
-// Bigger than on the dashboard's empty states: she's the page.
-const SCALE = 3
+/** How often the seconds on the page are looked at; they count on between polls. */
+const CLOCK_MS = 200
+
+/** A status and when its state began, on this page's clock. */
+type Seen = { status: WakeStatus; since: number; tookS: number | null }
+
+function follow(prev: Seen | null, status: WakeStatus): Seen {
+  const since = performance.now() - status.for_s * 1000
+  // the same stay in the same state: keep the earlier estimate, so the seconds never run backwards
+  if (prev && prev.status.state === status.state && since - prev.since < 2000) return { status, since: Math.min(prev.since, since), tookS: prev.tookS }
+  return { status, since, tookS: prev?.status.state === 'starting' && status.state === 'ready' ? (since - prev.since) / 1000 : null }
+}
 
 export function Wake({ id }: { id: string }) {
-  const [status, setStatus] = useState<WakeStatus | null>(null)
+  const [seen, setSeen] = useState<Seen | null>(null)
+  const [now, setNow] = useState(() => performance.now())
   const [lost, setLost] = useState(false)
 
   useEffect(() => {
@@ -30,7 +38,9 @@ export function Wake({ id }: { id: string }) {
         }
         if (!r.ok) throw new Error(String(r.status))
         if (!stopped) {
-          setStatus((await r.json()) as WakeStatus)
+          const status = (await r.json()) as WakeStatus
+          setSeen(prev => follow(prev, status))
+          setNow(performance.now())
           setLost(false)
         }
       } catch {
@@ -45,47 +55,47 @@ export function Wake({ id }: { id: string }) {
     }
   }, [id])
 
-  const v = status ? view(status) : null
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(performance.now()), CLOCK_MS)
+    return () => clearInterval(timer)
+  }, [])
+
+  const v = seen ? view({ ...seen.status, for_s: Math.max(0, now - seen.since) / 1000 }, seen.tookS) : null
   const reloadAfter = v?.reloadAfterMs ?? null
   useEffect(() => {
     if (reloadAfter == null) return
     const t = window.setTimeout(() => location.reload(), reloadAfter)
     return () => clearTimeout(t)
   }, [reloadAfter])
+  const title = v?.title ?? `Waking ${id}`
   useEffect(() => {
-    document.title = v ? `${v.title} · Hestia` : `Waking ${id} · Hestia`
-  }, [v, id])
+    document.title = `${title} · Hestia`
+  }, [title])
 
-  const back = useRef<HTMLDivElement>(null), front = useRef<HTMLDivElement>(null)
-  const { claim } = use(HerContext)
-  useEffect(claim, [claim])
-  usePeek(back, front, v?.mood ?? 'busy', SCALE)
-  const top = peekTop(SCALE)
-  const filled = v?.progress != null ? Math.round(v.progress * CELLS) : 0
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const look = useRef<Look>({ phase: 'wait', progress: null })
+  const phase = v?.phase ?? 'wait', progress = v?.progress ?? null
+  useEffect(() => {
+    look.current = { phase, progress }
+  }, [phase, progress])
+  const still = useReducedMotion()
+  useEffect(() => (canvas.current ? playScene(canvas.current, id, () => look.current, still) : undefined), [id, still])
 
   return (
     <main className="wake">
       <Wordmark height={40} className="wake-mark" />
-      <div className="empty-wrap with-bubble wake-wrap">
-        <SpeechBubble className="empty-bubble">{lost ? "Can't reach Hestia. Retrying." : (v?.speech ?? `Waking ${id}.`)}</SpeechBubble>
-        <div className="pk" ref={back} style={{ top }} aria-hidden="true" />
-        <section className="panel empty wake-panel">
-          <div className="wake-sprite">
-            {!v || v.sprite === 'loader' ? <Loader cell={10} color="var(--change)" /> : <Sprite name={v.sprite} size={42} />}
-          </div>
-          <h1 className={`state ${v?.tone ?? 'change'}`} aria-live="polite">{v?.title ?? `Waking ${id}`}</h1>
-          <p>{v?.line ?? 'Asking Hestia how it is going.'}</p>
-          {v?.progress != null && (
-            <div className="wake-strip" role="progressbar" aria-label="Start progress against the last start" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(v.progress * 100)}>
-              {Array.from({ length: CELLS }, (_, i) => <i key={i} className={i < filled ? 'on' : ''} />)}
-            </div>
-          )}
-          {v?.retry && (
-            <button className="btn ink notch" onClick={() => location.reload()}>Try again</button>
-          )}
-        </section>
-        <div className="pk front" ref={front} style={{ top }} aria-hidden="true" />
+      <h1 className="sr-only" aria-live="polite">{title}</h1>
+      <div className="wake-scene" aria-hidden="true">
+        <canvas ref={canvas} />
       </div>
+      {progress != null && (
+        <div className="sr-only" role="progressbar" aria-label="Start progress against how long it usually takes" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)} />
+      )}
+      <p className="wake-line">{lost ? "Can't reach Hestia. Retrying." : (v?.line ?? "Checking if it's already running")}</p>
+      {v?.note && !lost && <p className="wake-note">{v.note}</p>}
+      {v?.retry && !lost && (
+        <button className="btn ink notch" onClick={() => location.reload()}>Try again</button>
+      )}
       <p className="wake-foot mono">{location.host}{location.pathname}</p>
     </main>
   )

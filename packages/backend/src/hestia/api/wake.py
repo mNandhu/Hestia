@@ -13,14 +13,15 @@ which browsers send only on navigations, that accepts `text/html`). API calls, w
 waiting for the start as before. `wake_page: false` turns it off per service.
 
 The status is unauthenticated, like the proxy port itself. It shows any
-service's state, how long it has been in it, how long the last good start
-took and a failed start's kind and exit code (never command output, D16):
+service's state, how long it has been in it, how long a good start
+usually takes and a failed start's kind and exit code (never command output, D16):
 timing the dashboard shows too, and nothing a request couldn't already
 trigger. It answers for `none` services and `wake_page: false` too.
 """
 
 import html
 import logging
+import statistics
 from pathlib import Path
 
 from starlette.requests import HTTPConnection, Request
@@ -40,6 +41,8 @@ _META = '<meta name="hestia-service" content="" />'
 _ASSET_CACHE = "public, max-age=31536000, immutable"
 # The page polls once a second; a client honouring Retry-After comes back soon.
 _RETRY_AFTER_S = 2
+# "Usually takes" is the median of this many recent good starts.
+_USUAL_STARTS = 5
 
 # Shown when the dashboard (and so the page) isn't built: plain, and it reloads.
 _FALLBACK = """<!doctype html>
@@ -109,14 +112,16 @@ async def status(request: HTTPConnection) -> Response:
     lc = inst.lifecycle
     error = lc.last_error
     starts = [
-        r for r in rt.history.operations(sid) if r.kind == "start" and r.outcome == "ok"
-    ]
+        r.duration_s
+        for r in rt.history.operations(sid)
+        if r.kind == "start" and r.outcome == "ok"
+    ][-_USUAL_STARTS:]
     return JSONResponse(
         {
             "id": sid,
             "state": lc.state.value if lc.manages_lifecycle else None,
             "for_s": round(lc.state_for(), 1),
-            "expected_s": round(starts[-1].duration_s, 1) if starts else None,
+            "expected_s": round(statistics.median(starts), 1) if starts else None,
             "error": (
                 {"kind": error.kind, "exit_code": error.exit_code}
                 if error is not None and lc.state is LifecycleState.FAILED

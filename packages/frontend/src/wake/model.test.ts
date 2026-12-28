@@ -1,40 +1,49 @@
 import { describe, expect, it } from 'vitest'
-import { READY_MS, STALLED_MS, view, type WakeStatus } from './model'
+import { READY_MS, STALLED_MS, span, view, type WakeStatus } from './model'
+import { layoutName } from './nameLayout'
 
 const s = (over: Partial<WakeStatus>): WakeStatus => ({ id: 'comfyui', state: 'cold', for_s: 0, expected_s: null, error: null, retry_in_s: 0, waking: true, ...over })
 
 describe('wake view', () => {
-  it('measures a start against the last one', () => {
-    const v = view(s({ state: 'starting', for_s: 30, expected_s: 60 }))
+  it('measures a start against how long it usually takes', () => {
+    const v = view(s({ state: 'starting', for_s: 4.6, expected_s: 5.1 }))
     expect(v.title).toBe('Waking comfyui')
-    expect(v.line).toBe('0:30 so far. Last time it took 1:00.')
-    expect(v.progress).toBe(0.5)
-    expect(v.mood).toBe('busy')
+    expect(v.line).toBe('4s elapsed so far, usually takes 5s')
+    expect(v.phase).toBe('wind')
+    expect(view(s({ state: 'starting', for_s: 30, expected_s: 60 })).progress).toBe(0.5)
     expect(v.reloadAfterMs).toBeNull()
+    expect(view(s({ expected_s: 90 })).line).toBe('Just started, usually takes 1m 30s')
+  })
+
+  it('writes durations plainly, dropping seconds from ten minutes up', () => {
+    expect([0, 59.9, 60, 65, 599, 600, 755, 3599, 3600, 3900].map(span)).toEqual(['0s', '59s', '1m', '1m 05s', '9m 59s', '10m', '12m', '59m', '1h', '1h 05m'])
   })
 
   it('never shows a start as done before it is', () => {
     expect(view(s({ state: 'starting', for_s: 600, expected_s: 60 })).progress).toBe(0.97)
-    expect(view(s({ state: 'starting', for_s: 600, expected_s: 60 })).speech).toContain('slower than last time')
   })
 
-  it('has no bar without a past start', () => {
+  it('only counts up without a past start', () => {
     const v = view(s({ state: 'starting', for_s: 5 }))
     expect(v.progress).toBeNull()
-    expect(v.line).toBe("0:05 so far. This page opens it when it's ready.")
+    expect(v.line).toBe('5s elapsed so far')
   })
 
   it('reloads once ready, or for a service it does not manage', () => {
     expect(view(s({ state: 'ready' })).reloadAfterMs).toBe(READY_MS)
     expect(view(s({ state: null })).reloadAfterMs).toBe(READY_MS)
+    expect(view(s({ state: 'ready' })).line).toBe('Opening it now.')
+    expect(view(s({ state: 'ready' }), 65).line).toBe('Took 1m 05s. Opening it now.')
   })
 
-  it('names a failure by kind and exit code, and offers a retry once the backoff ends', () => {
+  it('says why a start failed, and offers a retry once the backoff ends', () => {
     const waiting = view(s({ state: 'failed', error: { kind: 'command_failed', exit_code: 1 }, retry_in_s: 42 }))
-    expect(waiting.line).toBe('command_failed, exit 1. Trying again is possible in 42s.')
+    expect(waiting.line).toBe('Its start command failed (exit code 1).')
+    expect(waiting.note).toBe('You can try again in 42s.')
     expect(waiting.retry).toBe(false)
-    expect(waiting.mood).toBe('alarmed')
+    expect(waiting.phase).toBe('fail')
     expect(view(s({ state: 'failed', error: { kind: 'start_timeout', exit_code: null } })).retry).toBe(true)
+    expect(view(s({ state: 'failed', error: { kind: 'constructor', exit_code: null } })).line).toBe("It didn't start: constructor.")
   })
 
   it('loads the page again when nothing is waking it, which wakes it', () => {
@@ -42,5 +51,14 @@ describe('wake view', () => {
     expect(view(s({ state: 'unknown', waking: false })).reloadAfterMs).toBe(STALLED_MS)
     expect(view(s({ state: 'starting', waking: false })).reloadAfterMs).toBeNull()
     expect(view(s({ state: 'failed', waking: false })).reloadAfterMs).toBeNull()
+  })
+})
+
+describe('the name on the page', () => {
+  it('is big when it fits, smaller when long, and wraps at its dashes', () => {
+    expect(layoutName('comfyui', 160)).toMatchObject({ z: 2, lines: [{}] })
+    expect(layoutName('stable-diffusion-webui', 160)).toMatchObject({ z: 1, lines: [{}] })
+    expect(layoutName('stable-diffusion-webui', 115).lines).toHaveLength(2)
+    for (const l of layoutName('a'.repeat(63), 115).lines) expect(l.w).toBeLessThanOrEqual(107)
   })
 })

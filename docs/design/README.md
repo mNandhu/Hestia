@@ -132,12 +132,20 @@ holds one frame.
   bubble gathers them. It stays current while open.
 - **Empty states.** She peeks over the empty panel's top edge, looking around. Only
   one Hestia on screen at a time: the status-line one hides meanwhile.
-- **Starting-up page** (the proxy's page for a sleeping service, D31). The wordmark,
-  then her over a panel at 3× (bigger than the empty states: she is the page), her
-  bubble always open. Busy while it wakes (amber loader, "Waking comfyui",
-  elapsed against the last start and a 24-cell amber strip that stops short of
-  full), alarmed on a failed start (red x, kind and exit code, "Try again" once the
-  backoff ends), the sun for a beat before the page reloads into the app.
+- **Starting-up page** (the proxy's page for a sleeping service, D31). No panel and no
+  bar. Under the wordmark, Hestia stands three-quarters to a little machine on a
+  workbench that fades into the page, winding its key with her whole weight. Each
+  push clicks and lights a lamp; the machine's eyes open as it wakes. Under the
+  bench the service's name, in pixel letters of the wordmark's make, is the loader:
+  grey asleep, ink soaking through it with progress and stopping short of full, a
+  hop along the letters on each click. With no past start to measure against, one
+  lamp and the ink run through on repeat. Below it one plain line: "4s elapsed so
+  far, usually takes 5s" ("1m 05s" from a minute, no seconds from ten minutes).
+  Ready: green lamps and a cheer before the page reloads into the app. Failed: the
+  spring jumps out, she starts back, then worries; the name turns red and slumps,
+  with the reason and "Try again" once the backoff ends. Reduced motion shows stills.
+  Code: `src/wake/scene.ts`; prototype: `docs/design/effects` on branch
+  `design/effects` (`windup`).
 - **Login.** Waist-up behind the sign-in form's top-left corner, clear of the
   letters (the form's top edge crosses her below the waist ribbon; 72 px between
   wordmark and form). She cups a light at her chest, raises her hand, and a gold

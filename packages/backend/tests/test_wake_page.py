@@ -6,6 +6,9 @@ from pathlib import Path
 import httpx
 import pytest
 
+from hestia.services.history import OperationRecord
+from hestia.services.lifecycle_service import LifecycleState
+
 from command_service import Marker
 from fake_upstream import FakeUpstream
 
@@ -186,6 +189,39 @@ def test_the_built_page_has_the_tag_the_proxy_fills_in():
 
     page = Path(__file__).parents[2] / "frontend" / "wake.html"
     assert page.read_text().count(_META) == 1
+
+
+async def test_the_usual_start_is_the_median_of_recent_good_ones(
+    make_client, tmp_path, web
+):
+    m = Marker(tmp_path)
+    async with make_client(
+        ok_upstream(), {"services": {"cmd": m.service()}}, web_dir=web
+    ) as (c, app):
+        history = app.state.runtime.history
+
+        def add(duration_s, kind="start", outcome="ok"):
+            history.add_operation(
+                OperationRecord(
+                    service_id="cmd",
+                    kind=kind,
+                    trigger="request",
+                    started_at=0.0,
+                    duration_s=duration_s,
+                    outcome=outcome,
+                    final_state=LifecycleState.COLD,
+                )
+            )
+
+        async def usual():
+            return (await c.get("/_hestia/status/cmd")).json()["expected_s"]
+
+        add(1.0, kind="stop")
+        add(1.0, outcome="error")
+        assert await usual() is None
+        for d in (100.0, 100.0, 5.0, 6.0, 90.0, 4.0, 5.5):  # the last five count
+            add(d)
+        assert await usual() == 5.5
 
 
 async def test_nothing_waking_a_sleeping_service_says_so(make_client, tmp_path, web):

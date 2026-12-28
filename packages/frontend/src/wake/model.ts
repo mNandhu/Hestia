@@ -1,8 +1,7 @@
 // The "starting up" page (P5.5): what to show for one look at `/_hestia/status/<id>`. Pure, so it's tested
 // without a browser (model.test.ts).
-import type { Mood } from '../pixel/hestia'
-import type { SpriteName } from '../pixel/sprites'
-import { dur } from '../lib/state'
+import { own } from '../lib/state'
+import type { Look } from './scene'
 
 /** `GET /_hestia/status/<id>` on the proxy listener. */
 export type WakeStatus = {
@@ -10,7 +9,7 @@ export type WakeStatus = {
   state: 'cold' | 'starting' | 'ready' | 'stopping' | 'failed' | 'unknown' | null
   /** Seconds in this state. */
   for_s: number
-  /** How long the last good start took, if any. */
+  /** How long a good start usually takes (median of the recent ones), if any. */
   expected_s: number | null
   /** Why the last start failed: kind and exit code only (never command output). */
   error: { kind: string; exit_code: number | null } | null
@@ -20,16 +19,12 @@ export type WakeStatus = {
   waking: boolean
 }
 
-export type WakeView = {
+export type WakeView = Look & {
+  /** The heading for screen readers and the tab; on screen the picture and the big name say it. */
   title: string
   line: string
-  /** What she says above the panel. */
-  speech: string
-  mood: Mood
-  sprite: SpriteName | 'loader'
-  tone: 'change' | 'awake' | 'fail' | 'sleep'
-  /** 0..1 against the last start's time; null when there's nothing to measure against. */
-  progress: number | null
+  /** A second, quieter line. */
+  note: string | null
   /** Reload the page after this long: into the app once it's ready, or to wake it again when nothing is
    * waking it (it was stopped meanwhile, or the wake was refused). */
   reloadAfterMs: number | null
@@ -37,64 +32,74 @@ export type WakeView = {
   retry: boolean
 }
 
-const clock = (s: number) => {
-  const t = Math.max(0, Math.floor(s))
-  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`
+const two = (n: number) => String(n).padStart(2, '0')
+
+/** 45s, 1m 05s, 12m, 1h 05m: from ten minutes up, seconds are noise. */
+export function span(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 10) return s % 60 ? `${m}m ${two(s % 60)}s` : `${m}m`
+  if (m < 60) return `${m}m`
+  return m % 60 ? `${Math.floor(m / 60)}h ${two(m % 60)}m` : `${Math.floor(m / 60)}h`
 }
 
-/** Long enough to see the sun. */
+/** Long enough to see it wake. */
 export const READY_MS = 700
 /** Nothing is waking it: load the page again (which wakes it), at most this often. */
 export const STALLED_MS = 4000
 
-export function view(s: WakeStatus): WakeView {
-  const v = viewFor(s)
+/** `tookS`: how long the start took, if this page saw it through. */
+export function view(s: WakeStatus, tookS: number | null = null): WakeView {
+  const v = viewFor(s, tookS)
   const stalled = !s.waking && (s.state === 'cold' || s.state === 'unknown')
   return stalled ? { ...v, reloadAfterMs: STALLED_MS } : v
 }
 
-function viewFor(s: WakeStatus): WakeView {
-  const base = { reloadAfterMs: null, retry: false, progress: null }
+function viewFor(s: WakeStatus, tookS: number | null): WakeView {
+  const base = { progress: null, note: null, reloadAfterMs: null, retry: false }
   switch (s.state) {
     case 'ready':
     case null: // not managed: nothing to wait for
-      return { ...base, title: `${s.id} is awake`, line: 'Opening it now.', speech: `${s.id} is up. In you go.`, mood: 'quiet', sprite: 'sun', tone: 'awake', reloadAfterMs: READY_MS }
+      return { ...base, phase: 'ready', title: `${s.id} is awake`, line: tookS != null && tookS >= 1 ? `Took ${span(tookS)}. Opening it now.` : 'Opening it now.', reloadAfterMs: READY_MS }
     case 'failed':
       return {
         ...base,
+        phase: 'fail',
         title: `${s.id} didn't start`,
-        line: `${s.error ? errorText(s.error) : 'The start failed.'}${s.retry_in_s > 0 ? ` Trying again is possible in ${dur(Math.ceil(s.retry_in_s))}.` : ''}`,
-        speech: `${s.id} won't start${s.error ? `: ${errorText(s.error)}` : '.'}`,
-        mood: 'alarmed',
-        sprite: 'x',
-        tone: 'fail',
+        line: s.error ? errorText(s.error) : "It didn't start.",
+        note: s.retry_in_s > 0 ? `You can try again in ${span(Math.ceil(s.retry_in_s))}.` : null,
         retry: s.retry_in_s <= 0,
       }
     case 'stopping':
-      return { ...base, title: `${s.id} is going to sleep`, line: 'It wakes again as soon as it has stopped.', speech: `Letting ${s.id} settle first, then waking it.`, mood: 'busy', sprite: 'loader', tone: 'change' }
+      return { ...base, phase: 'wait', title: `${s.id} is going to sleep`, line: 'Going to sleep first, then waking up again' }
     case 'unknown':
-      return { ...base, title: `Checking ${s.id}`, line: 'Looking whether it is already running.', speech: `Is ${s.id} up? Checking.`, mood: 'busy', sprite: 'loader', tone: 'change' }
+      return { ...base, phase: 'wait', title: `Checking ${s.id}`, line: "Checking if it's already running" }
     case 'cold':
     case 'starting': {
-      const took = s.expected_s
       const elapsed = s.state === 'starting' ? s.for_s : 0
-      const line = took
-        ? `${clock(elapsed)} so far. Last time it took ${clock(took)}.`
-        : `${clock(elapsed)} so far. This page opens it when it's ready.`
+      const usual = s.expected_s
+      const soFar = elapsed < 1 ? 'Just started' : `${span(elapsed)} elapsed so far`
       return {
         ...base,
+        phase: 'wind',
         title: `Waking ${s.id}`,
-        line,
-        speech: elapsed > (took ?? Infinity) * 1.5 ? `${s.id} is slower than last time. Still waiting.` : `Waking ${s.id}. Hang on.`,
-        mood: 'busy',
-        sprite: 'loader',
-        tone: 'change',
-        progress: took ? Math.min(0.97, elapsed / took) : null,
+        line: usual ? `${soFar}, usually takes ${span(Math.max(1, Math.round(usual)))}` : soFar,
+        // short of full until it really is up
+        progress: usual ? Math.min(0.97, elapsed / usual) : null,
       }
     }
   }
 }
 
+const ERRORS: Record<string, string> = {
+  exec_failed: "Its start command couldn't be run",
+  command_failed: 'Its start command failed',
+  command_timeout: 'Its start command took too long',
+  start_timeout: "It started, but wasn't ready in time",
+}
+
 function errorText(e: { kind: string; exit_code: number | null }) {
-  return e.exit_code != null ? `${e.kind}, exit ${e.exit_code}.` : `${e.kind}.`
+  const text = own(ERRORS, e.kind) ?? `It didn't start: ${e.kind}`
+  return e.exit_code != null ? `${text} (exit code ${e.exit_code}).` : `${text}.`
 }
