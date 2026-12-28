@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from hestia.services.driver_base import (
     Assessment,
+    DriverDefaults,
     Observation,
     ObserveResult,
     OperationError,
@@ -76,7 +77,7 @@ class FakeHealth:
         return self._result(self.confirm or self.observation)
 
 
-class FakeDriver:
+class FakeDriver(DriverDefaults):
     def __init__(self, health: FakeHealth | None = None, *, manages: bool = True):
         # Linked health follows the driver: a successful start makes it
         # observe `running`, a successful stop `stopped`.

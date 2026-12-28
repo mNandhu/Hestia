@@ -100,6 +100,11 @@ const ERRORS: Record<string, string> = {
   exec_failed: "Its start command couldn't be run",
   command_failed: 'Its start command failed',
   command_timeout: 'Its start command took too long',
+  request_failed: 'The request to start it failed',
+  request_timeout: 'The request to start it got no answer in time',
+  container_not_found: 'Its container does not exist',
+  process_exited: 'It ended while starting',
+  machine_unreachable: 'Its machine did not wake up',
   start_timeout: "It started, but wasn't ready in time",
 }
 

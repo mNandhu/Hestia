@@ -25,6 +25,7 @@ from starlette.requests import HTTPConnection
 from hestia.core.config import Settings
 from hestia.services.command_runner import KILL_GRACE_S, CommandRunner
 from hestia.services.driver_base import OperationError
+from hestia.services.driver_process import ProcessTable
 from hestia.services.events import ActionRecord, ControlAction, EventBus
 from hestia.services.history import History
 from hestia.services.instance_set import InstanceSet
@@ -85,6 +86,8 @@ class Runtime:
         # Set in the app lifespan (`open`); None outside it.
         self.client: httpx.AsyncClient | None = None
         self.runner: CommandRunner | None = None
+        # `driver: process` children being ended (D36).
+        self.processes = ProcessTable()
         self.events = EventBus()
         # Set on every registry swap (a config write); the per-service
         # listeners (D32) clear it and follow the new `port:` fields.
@@ -181,6 +184,7 @@ class Runtime:
             self.runner,
             cwd=self.settings.config_path.parent,
             environ=self._environ,
+            processes=self.processes,
             reports=reports,
         )
 
@@ -214,8 +218,9 @@ class Runtime:
             )
 
     def _release(self, inst: ServiceInstance) -> None:
-        """An instance left the set and is done: end its tunnel, close its
-        own client."""
+        """An instance left the set and is done: end its tunnel and the
+        process it owns (`driver: process`), close its own client."""
+        self._spawn(inst.driver.aclose(), name=f"hestia:{inst.service.id}:close-driver")
         task = self._tunnels.pop(inst, None)
         if task is not None:
             task.cancel()
@@ -420,6 +425,10 @@ class Runtime:
         for inst, r in zip(instances, results, strict=True):
             if isinstance(r, Exception):
                 log.error("%s: shutdown failed: %r", inst.service.id, r)
+        # After the operations: a cancelled start may have left a process.
+        await asyncio.gather(
+            *(i.driver.aclose() for i in instances), return_exceptions=True
+        )
         self._tunnels.clear()  # their tasks were cancelled above
         closing, self._released = [*instances, *self._released], set()
         await asyncio.gather(

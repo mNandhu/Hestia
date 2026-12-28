@@ -656,6 +656,22 @@ class ServiceLifecycle:
             self._idle_task = None
             self._changed()
 
+    async def look_after_exit(self, error: OperationError) -> None:
+        """The driver saw the service's process end by itself (D36). While it
+        is `ready` that settles the state now (a look finds it down), so the
+        next request starts it again."""
+        while True:
+            async with self._lock:
+                if self._closed or self._driver.exited() is not error:
+                    return  # started again since
+                op = self._op
+                if op is None:
+                    if self._state is LifecycleState.READY:
+                        self._last_error = error
+                        self._begin("observe", self._run_observe)
+                    return
+            await op.done.wait()  # it may not have noticed
+
     async def recheck_if_due(
         self, idle_timeout_s: float, now: float | None = None
     ) -> bool:
@@ -883,7 +899,8 @@ class ServiceLifecycle:
         if not ready.ok:
             await self._start_failed(
                 op,
-                OperationError(
+                ready.error
+                or OperationError(
                     "start_timeout",
                     f"not ready within {self.service.start_timeout_s:g}s "
                     f"({self.service.readiness_mode} readiness)",
@@ -1094,7 +1111,7 @@ def _may_have_launched(error: OperationError) -> bool:
     and readiness ran out. Not one that never ran or exited with an error."""
     if error.spawned is False:
         return False
-    if error.kind in ("command_timeout", "start_timeout"):
+    if error.kind in ("command_timeout", "request_timeout", "start_timeout"):
         return True
     return (
         error.kind == "command_failed"

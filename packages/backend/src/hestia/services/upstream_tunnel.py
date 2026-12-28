@@ -17,16 +17,13 @@ their connect timeout (`wait_up`).
 """
 
 import asyncio
-import ctypes
 import logging
-import os
-import signal
-import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 
+from hestia.services.child_process import die_with_parent, end_group
 from hestia.services.command_runner import _resolve_executable
 from hestia.services.driver_base import OperationError
 
@@ -41,7 +38,6 @@ _BACKOFF_MAX_S = 30.0
 _HEALTHY_S = 60.0
 _KILL_GRACE_S = 3.0
 _TAIL_BYTES = 2048
-_PR_SET_PDEATHSIG = 1
 
 
 class Tunnel:
@@ -146,7 +142,7 @@ class Tunnel:
                 cwd=self._cwd,
                 # Its own process group: a cancel ends whatever it started too.
                 start_new_session=True,
-                preexec_fn=_die_with_parent if _prctl is not None else None,
+                preexec_fn=die_with_parent,
             )
         except OSError as e:
             raise OperationError(
@@ -168,7 +164,7 @@ class Tunnel:
             watcher.cancel()
             try:
                 # Also after a normal exit: what it started may linger in its group.
-                await _end_group(proc)
+                await end_group(proc, _KILL_GRACE_S)
                 # A grandchild (ProxyJump's ssh) may hold stderr open: don't wait
                 # long, and never swallow a cancel here (it would loop again).
                 await asyncio.wait({reader}, timeout=0.5)
@@ -199,48 +195,3 @@ class Tunnel:
                 self._set(True, None)
                 log.info("%s: tunnel up", self.service_id)
             await asyncio.sleep(_RECHECK_S)
-
-
-async def _end_group(proc: asyncio.subprocess.Process) -> None:
-    """SIGTERM the command's process group, then SIGKILL after a grace, or at
-    once if this is cancelled meanwhile (shutdown): never leave it running."""
-    if proc.returncode is not None:
-        _signal_group(proc.pid, signal.SIGKILL)  # leftovers of an exited leader
-        return
-    _signal_group(proc.pid, signal.SIGTERM)
-    try:
-        async with asyncio.timeout(_KILL_GRACE_S):
-            await proc.wait()
-    except TimeoutError:
-        _signal_group(proc.pid, signal.SIGKILL)
-        await proc.wait()
-    except asyncio.CancelledError:
-        _signal_group(proc.pid, signal.SIGKILL)
-        raise
-
-
-def _signal_group(pgid: int, sig: int) -> None:
-    with suppress(ProcessLookupError, PermissionError):
-        os.killpg(pgid, sig)
-
-
-def _find_prctl():
-    # Looked up here, in the parent: the forked child (other threads may hold
-    # the loader's lock) must only call it.
-    if sys.platform != "linux":
-        return None
-    try:
-        return ctypes.CDLL(None, use_errno=True).prctl
-    except (OSError, AttributeError):
-        return None
-
-
-_prctl = _find_prctl()
-
-
-def _die_with_parent() -> None:
-    """In the child, before exec: a Hestia that crashes takes its tunnel's
-    leader with it (Linux; the event loop's thread is the parent), so a
-    restart doesn't find its port still taken. Cleared by a setuid exec."""
-    if _prctl is not None:
-        _prctl(_PR_SET_PDEATHSIG, signal.SIGTERM)

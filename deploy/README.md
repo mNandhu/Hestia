@@ -246,12 +246,36 @@ when it exits and ends it with the service; the upstream names its local end.
 - **Apps that check `Origin` against `Host`** (ComfyUI refuses a browser's POSTs
   and websockets when `Host` is a loopback name and `Origin` differs): set
   `rewrite_origin: true`. Only requests whose `Origin` is Hestia's own are
-  rewritten; another site's still reaches the app unchanged and is refused. One
-  gap: Hestia doesn't check its own `Host`, so a DNS-rebinding page (a name
-  pointed at Hestia's address) gets through, as it could reach any proxied
-  service through Hestia anyway.
+  rewritten; another site's still reaches the app unchanged and is refused. Set
+  `HESTIA_PUBLIC_HOSTS` as well: without it, a DNS-rebinding page (a name pointed at
+  Hestia's address) counts as Hestia's own.
 - `readiness: tcp` is refused with a tunnel (its local port accepts while the far
   end is down): give the service a `health_path` or a `status` command.
+
+### Docker, local processes and sleeping machines
+
+- **`driver: docker` needs a Docker Engine, and access to one is root on its host.**
+  Hestia and everyone who can edit its config (`HESTIA_CONFIG_EDITS=exec`) get that
+  access. Options, safest first:
+  - keep `driver: command` with a pinned SSH key (above): only the containers you list;
+  - put a Docker socket proxy that allows only container inspect, start and stop in
+    front of the Engine, and set `docker_host: tcp://<proxy>:2375`. Keep that port on a
+    private network: plain TCP has no authentication;
+  - mount `/var/run/docker.sock` into the `hestia` service and add the socket's group
+    with `group_add`.
+
+  Hestia never creates containers: run `docker compose create` or `docker create` first.
+  Set their restart policy to `no` or `unless-stopped`, so that Docker leaves a stopped
+  one alone.
+- **`driver: process` runs inside the Hestia container here**, with only what the image
+  has, and ends whenever Hestia restarts. It is meant for Hestia installed directly on
+  the machine. The process's output is in Hestia's log with `HESTIA_LOG_LEVEL=DEBUG`.
+- **`wake_on_lan` doesn't work from this Compose setup.** The packet is a LAN broadcast,
+  and the sidecar's network (or a tailnet) doesn't carry it. Run Hestia on a host on that
+  LAN, or let a machine there send it: `start: [ssh, <lan-host>, wakeonlan, <mac>]`.
+- With a `status` command over ssh, a sleeping machine makes ssh exit 255, which reads as
+  unknown. Leave `status` out, or add 255 to `stopped_exit_codes` and accept that any
+  failed ssh connection then counts as stopped.
 
 ### A service on its own port
 

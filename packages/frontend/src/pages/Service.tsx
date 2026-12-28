@@ -122,7 +122,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
       {s.last_error && (
         <div className="alert" role="alert">
           <div>
-            <b>Last {failedOp?.kind === 'stop' ? 'stop' : 'start'} failed: {s.last_error.kind}{s.last_error.exit_code != null && ` (exit ${s.last_error.exit_code})`}</b>
+            <b>{s.last_error.kind === 'process_exited' && s.state === 'cold' ? 'The process ended by itself' : `Last ${failedOp?.kind === 'stop' ? 'stop' : 'start'} failed: ${s.last_error.kind}`}{s.last_error.exit_code != null && ` (exit ${s.last_error.exit_code})`}</b>
             <p>{s.last_error.message}{s.last_error.hint && ` ${s.last_error.hint}`}</p>
             {cooldown > 0 && <p>Backing off for {dur(cooldown)}: requests get 503 until then. Starting it here skips the wait.</p>}
           </div>

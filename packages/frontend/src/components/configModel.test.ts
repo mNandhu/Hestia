@@ -172,3 +172,21 @@ describe('the summary', () => {
     expect(notInForm({ upstream: 'http://u', timeouts: { read_s: 1 }, tunnel: ['ssh'], tls_ca: null, rewrite_origin: true })).toEqual(['tunnel', 'rewrite_origin'])
   })
 })
+
+describe('drivers', () => {
+  const command: Definition = { upstream: 'http://a', driver: 'command', start: ['a'], stop: ['b'], stopped_exit_codes: [1], idle_timeout_s: 60, wake_on_lan: { mac: 'x' } }
+
+  it('writes only what applies to the new driver', () => {
+    const { body, errors } = buildDefinition(command, { driver: 'docker', container: 'web', start: 'typed before' })
+    expect(errors).toEqual({})
+    expect(body).toEqual({ upstream: 'http://a', driver: 'docker', container: 'web', idle_timeout_s: 60, wake_on_lan: { mac: 'x' } })
+    expect(buildDefinition(command, { driver: 'process', run: 'srv --port 1' }).body)
+      .toEqual({ upstream: 'http://a', driver: 'process', run: ['srv', '--port', '1'], idle_timeout_s: 60 })
+  })
+
+  it('keeps settings of an http service it has no control for', () => {
+    const http: Definition = { upstream: 'http://a', driver: 'http', start_request: { url: 'http://x' }, stop_request: { url: 'http://y' } }
+    expect(buildDefinition(http, { idle_timeout_s: '30' }).body).toEqual({ ...http, idle_timeout_s: 30 })
+    expect(notInForm(http)).toEqual(['start_request', 'stop_request'])
+  })
+})

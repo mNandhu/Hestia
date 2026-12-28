@@ -18,6 +18,7 @@ proxied requests) goes through its one `ReportChannel`, which `relinquish`
 cuts.
 """
 
+import asyncio
 import os
 import ssl
 from collections.abc import Callable, Mapping
@@ -29,8 +30,12 @@ import httpx
 
 from hestia.core.http import upstream_client
 from hestia.services.command_runner import CommandRunner, find_missing_executable
-from hestia.services.driver_base import Driver, NoneDriver
+from hestia.services.driver_base import Driver, NoneDriver, OperationError
 from hestia.services.driver_command import CommandDriver, command_env
+from hestia.services.driver_docker import DockerDriver
+from hestia.services.driver_http import HttpDriver
+from hestia.services.driver_process import ProcessDriver, ProcessTable
+from hestia.services.driver_waking import WakingDriver
 from hestia.services.health_check import ServiceHealth
 from hestia.services.history import OperationRecord
 from hestia.services.lifecycle_service import ServiceLifecycle
@@ -91,7 +96,7 @@ class Problem:
     command's executable missing from PATH."""
 
     kind: str
-    purpose: str  # start / stop / status / idle / tunnel
+    purpose: str  # start / stop / status / idle / run / tunnel
     message: str
     hint: str | None = None
 
@@ -207,6 +212,7 @@ def build_instance(
     *,
     cwd: Path,
     environ: Mapping[str, str] = os.environ,
+    processes: ProcessTable | None = None,
     reports: ReportChannel | None = None,
 ) -> ServiceInstance:
     """The lifecycle reports through `reports`: state, counter and operation
@@ -223,10 +229,34 @@ def build_instance(
 
     driver: Driver
     problems: tuple[Problem, ...] = ()
-    if service.driver == "command":
-        command = CommandDriver(definition, runner, cwd=cwd, environ=environ)
-        problems = command_problems(command)
-        driver = command
+    if service.has_driver:
+        # Every driver runs the service's commands (`idle_command`, for one).
+        commands = CommandDriver(definition, runner, cwd=cwd, environ=environ)
+        problems = command_problems(commands)
+        driver = commands
+        if service.driver == "docker":
+            driver = DockerDriver(definition, commands)
+        elif service.driver == "http":
+            driver = HttpDriver(definition, commands, environ=environ)
+        elif service.driver == "process":
+
+            def exited(error: OperationError) -> None:
+                assert inst is not None  # nothing runs before the build returns
+                look = asyncio.ensure_future(inst.lifecycle.look_after_exit(error))
+                looks.add(look)
+                look.add_done_callback(looks.discard)
+
+            looks: set[asyncio.Future] = set()
+            driver = ProcessDriver(
+                definition,
+                commands,
+                processes or ProcessTable(),
+                cwd=cwd,
+                environ=environ,
+                on_exit=exited,
+            )
+        if service.wake_on_lan is not None:
+            driver = WakingDriver(definition, driver)
     else:
         driver = NoneDriver()
     if service.tunnel is not None and (

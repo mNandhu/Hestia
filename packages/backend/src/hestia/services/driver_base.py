@@ -7,6 +7,8 @@ The lifecycle (`lifecycle_service.py`) only talks to these two interfaces:
   confirms a stop (D11).
 
 Implementations: `NoneDriver` here; `CommandDriver` in `driver_command.py`;
+`DockerDriver`, `ProcessDriver` and `HttpDriver` in their own `driver_*.py`;
+`WakingDriver` (wake-on-LAN, around any of them) in `driver_waking.py`;
 `ServiceHealth` in `health_check.py`. Tests use in-memory fakes of both.
 """
 
@@ -36,6 +38,9 @@ class ObserveResult:
     status_code: int | None = None
     exit_code: int | None = None
     latency_ms: float | None = None
+    # `unknown` because nothing answered at all (a timeout, no route to the
+    # host): what a machine that is asleep looks like (D38).
+    no_answer: bool = False
     at: float = field(default_factory=time.monotonic)
 
 
@@ -45,6 +50,14 @@ OperationErrorKind = Literal[
     "exec_failed",
     "command_failed",
     "command_timeout",
+    # docker and http drivers (D36, D37)
+    "request_failed",  # refused, or answered with an error
+    "request_timeout",  # sent, but no answer in time
+    "container_not_found",
+    # process driver (D36)
+    "process_exited",  # ended by itself
+    # wake-on-LAN (D38)
+    "machine_unreachable",
     # lifecycle
     "start_timeout",  # readiness didn't pass within start_timeout_s
     "stop_unconfirmed",  # stop exited 0 but `stopped` wasn't observed (D11)
@@ -105,6 +118,16 @@ class Driver(Protocol):
         Never raises: failures to run it are an `unknown` observation."""
         ...
 
+    def exited(self) -> OperationError | None:
+        """Why the service just started is certainly down again, if the driver
+        knows: a start then fails at once instead of waiting for readiness."""
+        ...
+
+    async def aclose(self) -> None:
+        """The instance is done (removed, replaced or shutdown). Only a driver
+        that owns the service's process ends it. Idempotent."""
+        ...
+
 
 @dataclass(frozen=True)
 class Assessment:
@@ -128,6 +151,8 @@ class ReadyResult:
     assumed: bool = False
     # The last observation made while waiting (None for mode `none`).
     last: ObserveResult | None = None
+    # The driver saw it end meanwhile (`Driver.exited`).
+    error: OperationError | None = None
 
 
 class HealthCheck(Protocol):
@@ -153,7 +178,24 @@ class HealthCheck(Protocol):
         ...
 
 
-class NoneDriver:
+def remaining(deadline: float) -> float:
+    """Seconds until a `time.monotonic()` deadline, at least 0."""
+    return max(0.0, deadline - time.monotonic())
+
+
+class DriverDefaults:
+    """For drivers that don't own the service's process."""
+
+    manages_lifecycle = True
+
+    def exited(self) -> OperationError | None:
+        return None
+
+    async def aclose(self) -> None:
+        pass
+
+
+class NoneDriver(DriverDefaults):
     """`driver: none` — proxy only. Hestia never starts or stops it (D7)."""
 
     manages_lifecycle = False

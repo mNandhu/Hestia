@@ -33,7 +33,7 @@ services:
   #   idle_command_after_s: 600          # idle seconds before it; must be less than idle_timeout_s
   #   max_waiting: 100                   # requests waiting for admission; more get 503 queue_full (default 100)
 
-  # A Docker container on another host. Give it a `status` if the firewall drops
+  # A Docker container on another host, over ssh. Give it a `status` if the firewall drops
   # connections to a stopped port or several services share the port. TCP alone
   # cannot confirm that the service stopped in either case.
   # whoami:
@@ -69,3 +69,45 @@ services:
   #   status: [ssh, gpu-box, tmux, has-session, -t, comfyui]
   #   stopped_exit_codes: [1]
   #   start_timeout_s: 300               # conda + custom nodes take minutes
+
+  # A container on an Engine Hestia can reach directly (D36). It must exist
+  # already. Access to the Engine is root on its host: see deploy/README.md.
+  # whoami-local:
+  #   upstream: http://127.0.0.1:18080
+  #   driver: docker
+  #   container: whoami
+  #   docker_host: unix:///var/run/docker.sock   # default; or tcp://host:2375
+
+  # A program Hestia runs itself, on its own machine (D36). It must stay in the
+  # foreground; it ends when idle and when Hestia stops.
+  # llama:
+  #   upstream: http://127.0.0.1:9001
+  #   health_path: /health
+  #   driver: process
+  #   run: [llama-server, --port, "9001", -m, /models/small.gguf]
+
+  # Started and stopped by requests (D37). ${NAME} comes from Hestia's
+  # environment and must be listed in env; never write a token here.
+  # vm-app:
+  #   upstream: http://vm-app:8000
+  #   driver: http
+  #   env: [PVE_TOKEN]
+  #   start_request:
+  #     url: https://pve:8006/api2/json/nodes/pve/qemu/101/status/start
+  #     headers: {Authorization: "PVEAPIToken=${PVE_TOKEN}"}
+  #     # method: POST (default), body: "...", tls_ca: | (as above)
+  #   stop_request:
+  #     url: https://pve:8006/api2/json/nodes/pve/qemu/101/status/shutdown
+  #     headers: {Authorization: "PVEAPIToken=${PVE_TOKEN}"}
+
+  # On a machine that sleeps (D38): woken first, suspended by the stop command.
+  # Hestia must be on the machine's LAN.
+  # desktop-ollama:
+  #   upstream: http://desktop:11434
+  #   driver: command
+  #   wake_on_lan:
+  #     mac: "00:11:22:33:44:55"
+  #     broadcast: 192.168.1.255         # default 255.255.255.255
+  #     wait_for: desktop:22             # up once this accepts connections
+  #   start: [ssh, desktop, systemctl, --user, start, ollama]   # optional if it starts at boot
+  #   stop:  [ssh, desktop, sudo, systemctl, suspend]

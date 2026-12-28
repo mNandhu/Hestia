@@ -601,7 +601,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "executable_not_found" | "exec_failed" | "command_failed" | "command_timeout" | "start_timeout" | "stop_unconfirmed";
+            kind: "executable_not_found" | "exec_failed" | "command_failed" | "command_timeout" | "request_failed" | "request_timeout" | "container_not_found" | "process_exited" | "machine_unreachable" | "start_timeout" | "stop_unconfirmed";
             /** Message */
             message: string;
         };
@@ -765,7 +765,7 @@ export interface components {
              * Driver
              * @enum {string}
              */
-            driver: "none" | "command";
+            driver: "none" | "command" | "docker" | "process" | "http";
             /** Health Path */
             health_path: string | null;
             /** Held */

@@ -2,7 +2,8 @@
 
 On-demand service gateway for home labs. One stable address on the tailnet in front
 of any HTTP service: Hestia proxies requests to it, starts it when a request
-arrives (via a command — SSH, systemd, docker, Ansible), and stops it when idle.
+arrives (a command over SSH, a Docker container, a local process or an HTTP
+request, waking its machine first if needed), and stops it when idle.
 
 ```
 client ──► hestia:8080/services/ollama/api/chat ──► http://<ollama-host>:11434/api/chat

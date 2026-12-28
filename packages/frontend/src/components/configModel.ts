@@ -21,6 +21,8 @@ export type Field = {
    * isn't a choice of its own, unlike `idle_timeout_s: null` = never sleep). */
   unset?: boolean
   driverOnly?: boolean
+  /** Of the drivers, the ones that use it (all of them when left out). */
+  drivers?: string[]
   /** Also used by a `tunnel:` command (D30), so it applies with driver none when the service has one. */
   tunnelToo?: boolean
   mono?: boolean
@@ -47,9 +49,12 @@ export const sections: Section[] = [
     title: 'Lifecycle',
     fields: [
       { key: 'driver', tier: 'exec', label: 'Management' },
-      { key: 'start', tier: 'exec', label: 'Start command', kind: 'argv', nullable: true, unset: true, driverOnly: true, hint: 'Must exit once the service has been launched.' },
-      { key: 'stop', tier: 'exec', label: 'Stop command', kind: 'argv', nullable: true, unset: true, driverOnly: true },
-      { key: 'status', tier: 'exec', label: 'Status command', kind: 'argv', nullable: true, unset: true, driverOnly: true, empty: 'None', hint: 'Optional. Exit code 0 indicates that the service is running.' },
+      { key: 'start', tier: 'exec', label: 'Start command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['command'], hint: 'Must exit once the service has been launched.' },
+      { key: 'stop', tier: 'exec', label: 'Stop command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['command'] },
+      { key: 'status', tier: 'exec', label: 'Status command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['command', 'http'], empty: 'None', hint: 'Optional. Exit code 0 indicates that the service is running.' },
+      { key: 'container', tier: 'exec', label: 'Container', nullable: true, unset: true, driverOnly: true, drivers: ['docker'], mono: true, hint: 'Name or ID of an existing container.' },
+      { key: 'docker_host', tier: 'exec', label: 'Docker host', driverOnly: true, drivers: ['docker'], mono: true, hint: 'Docker Engine address: unix:///path/to/socket or tcp://host:port.' },
+      { key: 'run', tier: 'exec', label: 'Command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['process'], hint: 'Runs in the foreground on the gateway host and ends with the gateway.' },
     ],
   },
   {
@@ -91,7 +96,7 @@ export const advanced: Section = {
     { key: 'command_timeout_s', tier: 'tuning', label: 'Command timeout', kind: 'duration', driverOnly: true, hint: 'Maximum duration of a command before it is terminated.' },
     { key: 'stop_confirm_s', tier: 'tuning', label: 'Stop confirmation timeout', kind: 'duration', driverOnly: true, hint: 'Maximum time to confirm that the service has stopped.' },
     { key: 'health_ok_status', tier: 'tuning', label: 'Healthy status codes', kind: 'codes', nullable: true, unset: true, empty: 'Any 2xx', hint: 'HTTP status codes that indicate readiness, for example 200, 401.' },
-    { key: 'stopped_exit_codes', tier: 'tuning', label: 'Stopped exit codes', kind: 'codes', driverOnly: true, hint: 'Status command exit codes that indicate that the service is stopped.' },
+    { key: 'stopped_exit_codes', tier: 'tuning', label: 'Stopped exit codes', kind: 'codes', driverOnly: true, drivers: ['command', 'http'], hint: 'Status command exit codes that indicate that the service is stopped.' },
     { key: 'env', tier: 'exec', label: 'Environment variables', kind: 'env', driverOnly: true, tunnelToo: true, empty: 'None', hint: 'Names of the variables passed to commands, for example HOMELAB_TOKEN. Values are read from the gateway environment.' },
     { key: 'ssh_agent', tier: 'exec', label: 'SSH agent access', driverOnly: true, tunnelToo: true, options: { false: 'Disabled', true: 'Enabled' }, hint: 'Allows commands to use the SSH agent of the gateway.' },
   ],
@@ -113,13 +118,22 @@ export const fieldTier = (field: Field, tiers: ConfigView['tiers']): Tier => {
 /** A driver-only field that doesn't apply under `driver`. `env` and `ssh_agent` still do on a service with a
  * tunnel. */
 export const needsDriver = (field: Field, driver: string, definition: Definition) =>
-  !!field.driverOnly && driver === 'none' && !(field.tunnelToo && definition.tunnel != null)
+  !!field.driverOnly && (driver === 'none'
+    ? !(field.tunnelToo && definition.tunnel != null)
+    : field.drivers != null && !field.drivers.includes(driver))
 
-export function dropDriverEdits(edits: Values, definition: Definition) {
+/** Edits to fields that don't apply under `driver` go with the choice of it. */
+export function dropDriverEdits(edits: Values, definition: Definition, driver: string) {
   for (const field of fields) {
-    if (needsDriver(field, 'none', definition)) delete edits[field.key]
+    if (needsDriver(field, driver, definition)) delete edits[field.key]
   }
 }
+
+/** Driver settings only hestia.yml can hold, with the drivers that use them. */
+const fileOnly: Record<string, string[]> = {
+  start_request: ['http'], stop_request: ['http'], wake_on_lan: ['command', 'docker', 'http'],
+}
+
 const tierOrder = ['off', 'tuning', 'routing', 'exec']
 
 export const tierAllowed = (tier: Tier, level: ConfigView['edit_level']) =>
@@ -220,9 +234,13 @@ export function buildDefinition(base: Definition, edits: Values, allowed: (field
   const body = { ...base }
   const errors: Values = {}
   const driver = edits.driver ?? base.driver ?? 'none'
+  const changing = edits.driver !== undefined
+  for (const [key, drivers] of Object.entries(fileOnly)) {
+    if (changing && !drivers.includes(driver)) delete body[key]
+  }
   for (const field of fields) {
     const [key, child] = field.key.split('.')
-    if (needsDriver(field, driver, base) && edits.driver === 'none') {
+    if (needsDriver(field, driver, base) && changing) {
       delete body[key]
       continue
     }

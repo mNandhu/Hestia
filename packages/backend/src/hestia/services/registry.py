@@ -31,9 +31,13 @@ from pydantic_core import to_jsonable_python
 SERVICE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _UPSTREAM_USERINFO = re.compile(r"https?:[/\\]*[^/\\?#]*@", re.IGNORECASE)
+CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+MAC_ADDRESS = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
+# `${NAME}` in a request's url, headers or body (D37).
+ENV_PLACEHOLDER = re.compile(r"\$\{([^}]*)\}")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
-DriverKind = Literal["none", "command"]
+DriverKind = Literal["none", "command", "docker", "process", "http"]
 ReadinessMode = Literal["http", "tcp", "command", "none"]
 Argv = list[str]
 
@@ -55,9 +59,30 @@ DRIVER_OPTIONS = frozenset(
         "stop_confirm_s",
         "max_waiting",
         "wake_page",
+        "container",
+        "docker_host",
+        "run",
+        "start_request",
+        "stop_request",
+        "wake_on_lan",
     }
 )
 
+# Of those, the ones only some drivers use.
+ONLY_WITH_DRIVER: dict[str, tuple[DriverKind, ...]] = {
+    "start": ("command",),
+    "stop": ("command",),
+    # docker and process know the state themselves.
+    "status": ("command", "http"),
+    "stopped_exit_codes": ("command", "http"),
+    "container": ("docker",),
+    "docker_host": ("docker",),
+    "run": ("process",),
+    "start_request": ("http",),
+    "stop_request": ("http",),
+    # A process runs on Hestia's own machine.
+    "wake_on_lan": ("command", "docker", "http"),
+}
 
 # Of those, the ones a `tunnel` command on a `driver: none` service uses too.
 TUNNEL_OPTIONS = frozenset({"env", "ssh_agent"})
@@ -104,6 +129,13 @@ FIELD_TIERS: dict[str, EditTier] = {
     "env": "exec",
     "ssh_agent": "exec",
     "tunnel": "exec",
+    "run": "exec",
+    # Hestia's own credentials and network position reach these.
+    "container": "exec",
+    "docker_host": "exec",
+    "start_request": "exec",
+    "stop_request": "exec",
+    "wake_on_lan": "exec",
 }
 
 
@@ -159,6 +191,87 @@ def _argv(v: Argv | None) -> Argv | None:
     return v
 
 
+class HttpCall(BaseModel):
+    """A request that starts or stops a service (D37). `${NAME}` in the url,
+    a header value or the body is replaced by that variable of Hestia's
+    environment, which the service must list in `env`: secrets never go into
+    the file."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    url: str
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"] = "POST"
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: str | None = None
+    # As the service's `tls_ca`, for this request.
+    tls_ca: str | None = None
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, v: str) -> str:
+        # Never echo it: it can hold a webhook's secret.
+        parts = urlsplit(ENV_PLACEHOLDER.sub("x", v))
+        try:
+            ok = (
+                parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+            )
+        except ValueError:
+            ok = False
+        if not ok or _CONTROL_CHARS.search(v) or " " in v:
+            raise ValueError("must be an http or https URL")
+        if "@" in parts.netloc:
+            raise ValueError("must not include credentials (URL userinfo)")
+        return v
+
+    @field_validator("tls_ca")
+    @classmethod
+    def _tls_ca(cls, v: str | None) -> str | None:
+        return _pem(v)
+
+    def env_names(self) -> set[str]:
+        texts = [self.url, *self.headers.values(), self.body or ""]
+        return {n for text in texts for n in ENV_PLACEHOLDER.findall(text)}
+
+
+class WakeOnLan(BaseModel):
+    """Wake the machine a service runs on before starting it (D38)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mac: str
+    # Where the magic packet goes: the broadcast address of the machine's LAN.
+    # Hestia's host must be on that LAN.
+    broadcast: str = "255.255.255.255"
+    port: int = Field(default=9, ge=1, le=65535)
+    # `host:port` that accepts connections once the machine is up, e.g. its
+    # ssh port. The start command or request waits for it.
+    wait_for: str | None = None
+
+    @field_validator("mac")
+    @classmethod
+    def _mac(cls, v: str) -> str:
+        if not MAC_ADDRESS.fullmatch(v):
+            raise ValueError("must be a MAC address such as 00:11:22:33:44:55")
+        return v
+
+    @field_validator("broadcast")
+    @classmethod
+    def _broadcast(cls, v: str) -> str:
+        try:
+            return str(ipaddress.IPv4Address(v))
+        except ValueError:
+            raise ValueError("must be an IPv4 address") from None
+
+    @field_validator("wait_for")
+    @classmethod
+    def _wait_for(cls, v: str | None) -> str | None:
+        if v is not None:
+            host, _, port = v.rpartition(":")
+            if not host or not port.isdecimal() or not 1 <= int(port) <= 65535:
+                raise ValueError("must be host:port")
+        return v
+
+
 class Service(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -203,6 +316,19 @@ class Service(BaseModel):
     # Per command run (a start also ends at start_timeout_s); then SIGTERM
     # the process group, 5 s grace, SIGKILL.
     command_timeout_s: float = Field(default=60.0, gt=0)
+    # `driver: docker` (D36): the container's name or id, and the Docker Engine
+    # that has it (`unix://<socket>` or `tcp://<host>:<port>`).
+    container: str | None = None
+    docker_host: str = "unix:///var/run/docker.sock"
+    # `driver: process` (D36): a command that stays in the foreground, run as
+    # Hestia's own child and ended with SIGTERM (then SIGKILL).
+    run: Argv | None = None
+    # `driver: http` (D37): the requests that start and stop it.
+    start_request: HttpCall | None = None
+    stop_request: HttpCall | None = None
+    # Wake the service's machine first (D38). With `driver: command`, `start`
+    # may then be left out: what the machine starts by itself is enough.
+    wake_on_lan: WakeOnLan | None = None
     # Names of env vars passed through to commands (values from Hestia's env).
     env: list[str] = Field(default_factory=list)
     # Pass SSH_AUTH_SOCK to commands (D16).
@@ -248,7 +374,7 @@ class Service(BaseModel):
             raise ValueError("must not contain control characters")
         return v if v.startswith("/") else "/" + v
 
-    @field_validator("start", "stop", "status", "idle_command", "tunnel")
+    @field_validator("start", "stop", "status", "idle_command", "tunnel", "run")
     @classmethod
     def _nonempty_argv(cls, v: Argv | None) -> Argv | None:
         return _argv(v)
@@ -256,14 +382,32 @@ class Service(BaseModel):
     @field_validator("tls_ca")
     @classmethod
     def _tls_ca(cls, v: str | None) -> str | None:
-        if v is not None:
-            # Never echo it: the message reaches API responses.
-            try:
-                upstream_ssl(v)
-            except (ssl.SSLError, ValueError) as e:
-                raise ValueError(
-                    "must be one or more PEM certificates (-----BEGIN CERTIFICATE-----)"
-                ) from e
+        return _pem(v)
+
+    @field_validator("container")
+    @classmethod
+    def _container(cls, v: str | None) -> str | None:
+        if v is not None and not CONTAINER_NAME.fullmatch(v):
+            raise ValueError("must be a container name or id")
+        return v
+
+    @field_validator("docker_host")
+    @classmethod
+    def _docker_host(cls, v: str) -> str:
+        parts = urlsplit(v)
+        try:
+            ok = (
+                parts.path.startswith("/") and not parts.netloc
+                if parts.scheme == "unix"
+                else parts.scheme == "tcp"
+                and parts.hostname
+                and parts.port
+                and parts.path in ("", "/")
+            )
+        except ValueError:
+            ok = False
+        if not ok or "@" in v:
+            raise ValueError("must be unix:///path/to/socket or tcp://host:port")
         return v
 
     @field_validator("health_ok_status")
@@ -300,10 +444,29 @@ class Service(BaseModel):
                 raise ValueError(
                     f"{', '.join(stray)} only apply with a driver (driver is 'none')"
                 )
-        elif self.driver == "command":
-            missing = [f for f in ("start", "stop") if getattr(self, f) is None]
+        else:
+            for name, drivers in ONLY_WITH_DRIVER.items():
+                default = (
+                    type(self).model_fields[name].get_default(call_default_factory=True)
+                )
+                if self.driver not in drivers and getattr(self, name) != default:
+                    raise ValueError(
+                        f"{name} only applies with driver {' or '.join(map(repr, drivers))}"
+                    )
+            needed: dict[str, tuple[str, ...]] = {
+                "command": ("start", "stop"),
+                "docker": ("container",),
+                "process": ("run",),
+                "http": ("start_request", "stop_request"),
+            }
+            missing = [f for f in needed[self.driver] if getattr(self, f) is None]
+            if self.wake_on_lan is not None and "start" in missing:
+                missing.remove("start")
             if missing:
-                raise ValueError(f"driver 'command' needs {' and '.join(missing)}")
+                raise ValueError(
+                    f"driver {self.driver!r} needs {' and '.join(missing)}"
+                )
+            self._requests_and_waking()
         if (self.idle_command is None) != (self.idle_command_after_s is None):
             raise ValueError("idle_command and idle_command_after_s go together")
         if (
@@ -335,6 +498,22 @@ class Service(BaseModel):
                 )
         return self
 
+    def _requests_and_waking(self) -> None:
+        for name in ("start_request", "stop_request"):
+            call: HttpCall | None = getattr(self, name)
+            unlisted = sorted(call.env_names() - set(self.env)) if call else []
+            if unlisted:
+                raise ValueError(
+                    f"{name} uses ${{...}} names that are not listed in env"
+                )
+        wol = self.wake_on_lan
+        starts = self.driver != "command" or self.start is not None
+        if wol is not None and wol.wait_for is None and starts:
+            raise ValueError(
+                "wake_on_lan needs wait_for (host:port, e.g. the machine's ssh"
+                " port): the start has to wait until the machine is up"
+            )
+
     @property
     def readiness_mode(self) -> ReadinessMode:
         if self.readiness is not None:
@@ -345,6 +524,12 @@ class Service(BaseModel):
     def has_driver(self) -> bool:
         """True if Hestia can start/stop this service (wake + idle stop)."""
         return self.driver != "none"
+
+    @property
+    def has_status(self) -> bool:
+        """Its driver can say whether it's running: from a `status` command,
+        or because Docker or Hestia itself knows."""
+        return self.status is not None or self.driver in ("docker", "process")
 
     def lifecycle_key(self) -> tuple:
         """Fields whose change makes a running instance stale (D19): a change
@@ -363,6 +548,12 @@ class Service(BaseModel):
             self.readiness_mode,
             None if self.tunnel is None else tuple(self.tunnel),
             self.tls_ca,
+            self.container,
+            self.docker_host,
+            self.run,
+            self.start_request,
+            self.stop_request,
+            self.wake_on_lan,
         )
 
     def changed_fields(self, other: "Service") -> list[str]:
@@ -387,6 +578,18 @@ def upstream_ssl(pem: str) -> ssl.SSLContext:
     ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
     ctx.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
     return ctx
+
+
+def _pem(v: str | None) -> str | None:
+    if v is not None:
+        # Never echo it: the message reaches API responses.
+        try:
+            upstream_ssl(v)
+        except (ssl.SSLError, ValueError) as e:
+            raise ValueError(
+                "must be one or more PEM certificates (-----BEGIN CERTIFICATE-----)"
+            ) from e
+    return v
 
 
 def _is_loopback(host: str | None) -> bool:

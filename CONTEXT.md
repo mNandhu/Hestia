@@ -83,10 +83,19 @@ registry. Owner: `core/config.py`.
 **Driver** — how a Service is started/stopped. A driver only *initiates*
 start/stop; readiness is Hestia's call (health check). `none`: proxy only, with
 an on-demand health check. `command`: runs argv lists (`start`, `stop`, optional
-`status`) — SSH, systemd, docker CLI, tmux, `ansible-playbook`. Later:
-`docker`, `http`. Only Services with a real driver can be woken or put to sleep.
-Owner: `services/driver_base.py` (`Driver`, `NoneDriver`),
-`services/driver_command.py` (`CommandDriver`).
+`status`) — SSH, systemd, docker CLI, tmux, `ansible-playbook`. `docker`: an
+existing container, through the Docker Engine API. `process`: a child process of
+Hestia's own (D36). `http`: a **start request** and a **stop request** (D37).
+Only Services with a real driver can be woken or put to sleep.
+Owner: `services/driver_base.py` (`Driver`, `NoneDriver`) and
+`services/driver_<kind>.py`.
+
+**Exact state** — what the `docker` and `process` drivers report without a
+`status` command. It outranks a readiness check that something else answered.
+
+**Wake-on-LAN** — waking a Service's machine before its start (`wake_on_lan`,
+D38). Putting the machine to sleep is the Service's own stop.
+Owner: `services/driver_waking.py` (`WakingDriver`), around the real driver.
 
 **Start / stop / status command** — argv lists run without a shell, bounded by
 `command_timeout_s` after a slot opens under the global `max_commands` cap. Exit
@@ -109,7 +118,8 @@ or is `none`. Liveness uses `status` if configured, otherwise TCP. TCP reports
 `stopped` when all addresses refuse the connection. For `status`, 0 means
 `running` and an exit in `stopped_exit_codes` (default `[3]`) means
 `stopped`. Timeouts, other status exits and non-matching HTTP readiness
-responses give `unknown` for that look. Use a `status` command when several
+responses give `unknown` for that look; with `wake_on_lan`, no answer from the
+address means `stopped` (the machine is asleep). Use a `status` command when several
 services share a port, so stop confirmation can identify the service.
 Owner: `services/health_check.py`.
 

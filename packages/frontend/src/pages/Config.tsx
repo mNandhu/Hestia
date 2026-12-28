@@ -209,7 +209,7 @@ function Editor({ selected, config, query, issues, setIssues }: {
   async function remove() {
     if (!selected || !canRemove) return
     if (!await ask({
-      text: `Remove *${selected}* from hestia.yml? A running service will keep running and in-flight requests can finish.${dirty ? ' Your unsaved edits will be discarded.' : ''}`,
+      text: `Remove *${selected}* from hestia.yml? ${definition.driver === 'process' ? 'Its process ends once in-flight requests have finished.' : 'A running service will keep running and in-flight requests can finish.'}${dirty ? ' Your unsaved edits will be discarded.' : ''}`,
       buttons: [{ label: 'Cancel', value: false }, { label: 'Remove service', value: true, primary: true }],
     })) return
     await write({ id: selected, revision: base.revision }, '/config')

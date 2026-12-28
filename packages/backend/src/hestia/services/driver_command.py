@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Literal
 
 from hestia.services.command_runner import CommandRunner, find_missing_executable
-from hestia.services.driver_base import Observation, ObserveResult, OperationError
+from hestia.services.driver_base import (
+    DriverDefaults,
+    Observation,
+    ObserveResult,
+    OperationError,
+)
 from hestia.services.registry import Service
 
 
@@ -25,13 +30,11 @@ def command_env(service: Service, environ: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
-class CommandDriver:
+class CommandDriver(DriverDefaults):
     """`definition()` is the instance's current Service (D19), read whenever a
     command runs, so a tuning edit (e.g. `command_timeout_s`) applies to the
     next command. The argv, `env:` grants and `ssh_agent` are lifecycle-key
     fields: an edit to them builds a new instance, so `env` is fixed here."""
-
-    manages_lifecycle = True
 
     def __init__(
         self,
@@ -67,9 +70,11 @@ class CommandDriver:
             "stop": service.stop,
             "idle": service.idle_command,
         }[purpose]
-        # start and stop: required by the registry for command drivers. idle:
-        # the lifecycle only asks for it when it is set.
-        assert argv is not None
+        if argv is None:
+            # Only `start` can be missing, with `wake_on_lan` (D38): waking the
+            # machine was all. The lifecycle asks for `idle` only if it's set.
+            assert purpose == "start"
+            return
         result = await self._runner.run(
             argv,
             env=self._env,
@@ -133,6 +138,7 @@ class CommandDriver:
             ("stop", service.stop),
             ("status", service.status),
             ("idle", service.idle_command),
+            ("run", service.run),
         ):
             if argv is not None and (
                 error := find_missing_executable(argv, self._env, self._cwd)

@@ -12,6 +12,7 @@ import logging
 import socket
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 import httpx
@@ -191,13 +192,14 @@ async def observe_tcp(
         async with asyncio.timeout(timeout_s):
             await _connect_any(host, port)
     except TimeoutError:
-        return _tcp_unknown(start, "timeout")
+        return _tcp_unknown(start, "timeout", no_answer=True)
     except _AllRefused:
         return ObserveResult(
             Observation.STOPPED, "tcp", "connection refused", latency_ms=_ms(start)
         )
     except OSError as e:  # DNS, unreachable, reset...: uncertain
-        return _tcp_unknown(start, _describe(e))
+        no_route = e.errno in (errno.EHOSTUNREACH, errno.EHOSTDOWN)
+        return _tcp_unknown(start, _describe(e), no_answer=no_route)
     except Exception as e:
         # Never raise, but a bug must not pass silently as uncertainty.
         _report(errors, service, "TCP", e)
@@ -253,8 +255,16 @@ async def _connect_any(host: str, port: int) -> None:
     raise next(e for e in errors if not isinstance(e, ConnectionRefusedError))
 
 
-def _tcp_unknown(start: float, detail: str) -> ObserveResult:
-    return ObserveResult(Observation.UNKNOWN, "tcp", detail, latency_ms=_ms(start))
+def _tcp_unknown(
+    start: float, detail: str, *, no_answer: bool = False
+) -> ObserveResult:
+    return ObserveResult(
+        Observation.UNKNOWN,
+        "tcp",
+        detail,
+        latency_ms=_ms(start),
+        no_answer=no_answer,
+    )
 
 
 async def observe_endpoint(
@@ -342,13 +352,17 @@ class ServiceHealth:
     ) -> ObserveResult:
         # `status` wins when there is one: it sees what a probe can't (tmux).
         # It bounds itself (command_timeout_s, `deadline`) and never raises.
-        status = await self._driver.status(deadline)
-        if status is not None:
-            return status
-        return await observe_tcp(self._service, timeout_s, self.errors)
+        seen = await self._driver.status(deadline)
+        if seen is None:
+            seen = await observe_tcp(self._service, timeout_s, self.errors)
+        if seen.no_answer and self._service.wake_on_lan is not None:
+            # Its machine sleeps when it isn't used (D38): no answer at all is
+            # what "stopped" looks like, and a start wakes it.
+            return replace(seen, state=Observation.STOPPED)
+        return seen
 
     def _liveness_source(self) -> ObservationSource:
-        return "status" if self._service.status is not None else "tcp"
+        return "status" if self._service.has_status else "tcp"
 
     # --- readiness ---
 
@@ -416,6 +430,12 @@ class ServiceHealth:
         if self._service.readiness_mode == "none":
             alive = await self._liveness(left(), deadline)
             return Assessment(alive.state is Observation.RUNNING, alive, assumed=True)
+        if self._service.driver in ("docker", "process"):
+            # They know the state exactly: whatever answers at the upstream of
+            # a container or process that is down isn't this service.
+            alive = await self._liveness(left(), deadline)
+            if alive.state is Observation.STOPPED:
+                return Assessment(False, alive)
         ready = await self._readiness(left(), deadline)
         if ready.state is Observation.RUNNING:
             return Assessment(True, ready)
@@ -429,6 +449,8 @@ class ServiceHealth:
                 # The start command ran past the budget: a timed-out start,
                 # which an assessment settles, not an assumption.
                 return ReadyResult(ok=False)
+            if (error := self._driver.exited()) is not None:
+                return ReadyResult(ok=False, error=error)
             return ReadyResult(ok=True, assumed=True)
         last: ObserveResult | None = None
         while True:
@@ -447,6 +469,8 @@ class ServiceHealth:
                 return ReadyResult(ok=False, last=last)
             if last.state is Observation.RUNNING:
                 return ReadyResult(ok=True, last=last)
+            if (error := self._driver.exited()) is not None:
+                return ReadyResult(ok=False, last=last, error=error)
             await _sleep_until(deadline, self._poll_interval_s)
 
     async def confirm_stopped(self, timeout_s: float) -> ObserveResult:

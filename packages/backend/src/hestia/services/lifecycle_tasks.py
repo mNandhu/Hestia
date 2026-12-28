@@ -56,7 +56,7 @@ async def reconcile_at_boot(inst: ServiceInstance) -> None:
         service = inst.service
         # Only when a look goes through the tunnel: an HTTP readiness look,
         # or a TCP liveness look (no status command).
-        if service.readiness_mode == "http" or service.status is None:
+        if service.readiness_mode == "http" or not service.has_status:
             await inst.upstream.ready(TUNNEL_WAIT_S)
         obs = await inst.lifecycle.reconcile()
     except Exception:

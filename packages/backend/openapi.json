@@ -621,6 +621,11 @@
               "exec_failed",
               "command_failed",
               "command_timeout",
+              "request_failed",
+              "request_timeout",
+              "container_not_found",
+              "process_exited",
+              "machine_unreachable",
               "start_timeout",
               "stop_unconfirmed"
             ],
@@ -1000,7 +1005,10 @@
           "driver": {
             "enum": [
               "none",
-              "command"
+              "command",
+              "docker",
+              "process",
+              "http"
             ],
             "title": "Driver",
             "type": "string"

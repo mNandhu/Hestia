@@ -1,8 +1,8 @@
 # Hestia
 
 On-demand service gateway for home labs. Proxies `/services/<id>/...` to HTTP
-services on the tailnet. Drivers are `none` (proxy only) and `command` (wake on
-request, stop when idle). Ollama/ComfyUI are test references.
+services on the tailnet. Drivers: `none` (proxy only); `command`, `docker`,
+`process` and `http` (wake on request, stop when idle). Ollama/ComfyUI are test references.
 Glossary: `CONTEXT.md`. Plan: `docs/redesign-plan.md`. Work items:
 `docs/TRACKER.md` — tick the item (with commit hash) in the same commit as the work.
 Previous implementations: `Hestia-Legacy-v2` on GitHub, older generation cloned at `../Hestia-Legacy` (archives — don't port code from it
@@ -36,6 +36,8 @@ Vite alone, using `HESTIA_ADMIN_URL` or `HESTIA_ADMIN_PORT` from env or root `.e
   `api/service_port.py` (D32): a service's own port maps requests onto its `/services/<id>` route;
   `cli.PortListeners` runs those listeners next to the proxy and follows config writes.
   `api/hosts.py` (D35): the host allowlist and `<id>.<domain>` names, as ASGI middleware.
+  `driver_<kind>.py` (D36–D38): `runtime.py` builds them; `driver_waking.py` wraps one for `wake_on_lan`;
+  `child_process.py` is shared by `driver_process.py` and `upstream_tunnel.py`. A driver-only field goes in `ONLY_WITH_DRIVER` (`registry.py`).
 - `core/` — settings, logging.
 - `main.py` — `create_app(settings, registry, transport)` returns the proxy app (owns the
   lifespan); the management app (`/api`, own port, API key) is `app.state.admin`, same `Runtime`.

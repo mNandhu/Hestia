@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from hestia.services.driver_base import (
+    DriverDefaults,
     NoneDriver,
     Observation,
     ObserveResult,
@@ -39,7 +40,7 @@ def svc(port: int | None = None, host: str = "127.0.0.1", **kw) -> Service:
     )
 
 
-class FakeDriver:
+class FakeDriver(DriverDefaults):
     manages_lifecycle = True
 
     def __init__(self, result: ObserveResult | None = None):

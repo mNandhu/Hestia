@@ -77,8 +77,11 @@ function DurationInput({ props, value, label, disabled, empty, change }: {
 
 const drivers = [
   { value: 'none', title: 'Proxy only', text: 'Requests are forwarded. The service is managed externally.' },
-  { value: 'command', title: 'On demand', text: 'The service is started on request and stopped when idle.' },
+  { value: 'command', title: 'Commands', text: 'Start and stop commands run on request and when idle.' },
+  { value: 'docker', title: 'Docker container', text: 'An existing container is started on request and stopped when idle.' },
+  { value: 'process', title: 'Local process', text: 'A command runs on the gateway host while the service is in use.' },
 ]
+const httpDriver = { value: 'http', title: 'HTTP requests', text: 'Configured requests start and stop the service. The requests are defined in hestia.yml.' }
 
 function DriverChoice({ props, value, disabled, change }: {
   props: ControlProps
@@ -88,7 +91,7 @@ function DriverChoice({ props, value, disabled, change }: {
 }) {
   return (
     <div className="choices">
-      {drivers.map(driver => (
+      {(value === 'http' ? [...drivers, httpDriver] : drivers).map(driver => (
         <label className="choice" key={driver.value}>
           <input type="radio" name="config-driver" value={driver.value} checked={value === driver.value} disabled={disabled}
             aria-invalid={props['aria-invalid']} aria-describedby={`${props.id}-${driver.value}`} onChange={() => change(driver.value)} />
@@ -198,10 +201,10 @@ export function ConfigFields({ config, base, edits, id, setId, errors, disabled,
             {section.id === 'address' && extra.length > 0 && (
               <p className="config-extra">Additional settings in hestia.yml: {extra.map((key, index) => <span key={key}>{index > 0 && ', '}<span className="mono">{key}</span></span>)}. These are preserved when saving.</p>
             )}
-            {section.id === 'run' && edits.driver === 'none' && (
-              <p className="config-extra">Saving removes the commands and idle settings of this service.</p>
+            {section.id === 'run' && edits.driver !== undefined && base.driver != null && base.driver !== 'none' && (
+              <p className="config-extra">Saving removes the settings of this service that do not apply to the selected option.</p>
             )}
-            {section.id === 'run' && driver !== 'none' && (
+            {section.id === 'run' && (driver === 'command' || driver === 'process') && (
               <p className="config-extra">Commands run without a shell. Variables, pipes and <span className="mono">&amp;&amp;</span> require a quoted <span className="mono">ssh</span> or <span className="mono">sh -c</span> argument.</p>
             )}
           </section>

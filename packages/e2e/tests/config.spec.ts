@@ -30,7 +30,7 @@ test('shows lifecycle settings only for a service Hestia runs', async ({ page, s
   const idle = page.getByLabel('Idle timeout', { exact: true })
   await expect(page.getByRole('radio', { name: /Proxy only/ })).toBeChecked()
   await expect(idle).toHaveCount(0)
-  await page.getByRole('radio', { name: /On demand/ }).check()
+  await page.getByRole('radio', { name: /^Commands/ }).check()
   await expect(idle).toHaveValue('15')
   await expect(page.getByText(/It stops after 15 minutes without requests/)).toBeVisible()
   await expect(page.getByLabel('Idle command delay', { exact: true })).toHaveCount(0)
