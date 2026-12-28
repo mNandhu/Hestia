@@ -1,6 +1,6 @@
 // The one-line reasons and counters next to a service's state, shared by the Services list, the service
 // page and Activity. Counters tick between stream updates from `at` (when the view arrived).
-import { idleNow, type LiveService } from '../api/liveState'
+import { idleNow, serving, type LiveService } from '../api/liveState'
 import type { OperationRecord, ServiceView } from '../api/client'
 import { dur, plural, secs } from './state'
 
@@ -13,13 +13,13 @@ const stateAgeNow = (s: LiveService, now: number) =>
 
 /** Seconds until it goes to sleep, or null when it won't (busy or requests queued, never sleeps, not awake). */
 export function sleepsIn(s: LiveService, now: number): number | null {
-  if (s.state !== 'ready' || s.in_flight > 0 || s.waiting > 0 || s.idle_timeout_s == null) return null
+  if (s.state !== 'ready' || serving(s, now) > 0 || s.waiting > 0 || s.idle_timeout_s == null) return null
   return Math.max(0, s.idle_timeout_s - idleNow(s, now))
 }
 
 /** The idle command (D33) of a service that is awake and unused: when it runs, or how it went. */
 export function idleCommand(s: LiveService, now: number): string | null {
-  if (!s.idle_command || s.state !== 'ready' || s.in_flight > 0 || s.waiting > 0) return null
+  if (!s.idle_command || s.state !== 'ready' || serving(s, now) > 0 || s.waiting > 0) return null
   switch (s.idle_command.state) {
     case 'running': return 'Idle command running'
     case 'done': return 'Idle command completed'
@@ -47,7 +47,7 @@ export function reason(s: LiveService, { now }: ReasonCtx): string | null {
   switch (s.state) {
     case 'ready':
       if (s.ready_assumed) return '*No readiness check, so assumed awake'
-      return s.in_flight ? `Serving ${s.in_flight}` : `Idle ${dur(idleNow(s, now))}`
+      return serving(s, now) ? `Serving ${serving(s, now)}` : `Idle ${dur(idleNow(s, now))}`
     case 'starting': {
       if (s.start_timeout_s == null) return null
       const age = stateAgeNow(s, now)

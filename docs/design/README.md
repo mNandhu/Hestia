@@ -174,6 +174,9 @@ instead of the sparkle.
   table: sprite and name with upstream, state label and a one-line reason, the
   6-hour strip, in flight, queued (zeros faded), idle countdown, start / stop /
   restart icons (disabled when not possible).
+- A request count stays up for 2 s after the last request ends, on every page, so
+  a client polling with short requests reads as steady "Serving 1" rather than
+  flickering with "Idle 0s". Stop and restart dialogs use the exact count.
 - Keyboard on Services: ↑/↓ (or j/k) move a selection shown as pixel corner
   brackets, Enter opens, s / x / r start, stop, restart. On a service page the same
   keys act on it and Esc goes back. Moving the mouse hides the brackets.

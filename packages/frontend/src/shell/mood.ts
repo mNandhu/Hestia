@@ -1,6 +1,6 @@
 // Hestia's mood in the status line follows the fleet, and what she says when hovered gathers the facts
 // behind it (all of them are on the page anyway). Spec: docs/design/README.md, "Hestia".
-import { idleNow, type Connection, type LiveService } from '../api/liveState'
+import { idleNow, serving, type Connection, type LiveService } from '../api/liveState'
 import type { Mood } from '../pixel/hestia'
 import { errorLine } from '../lib/look'
 import { dur, groups, managed, plural } from '../lib/state'
@@ -45,10 +45,10 @@ export function herSays(services: LiveService[], conn: Connection, now: number):
       if (!services.length) return ['No services yet.']
       const left = (s: LiveService) => (s.idle_timeout_s ?? 0) - idleNow(s, now)
       const next = services
-        .filter(s => s.state === 'ready' && s.idle_timeout_s && !s.in_flight)
+        .filter(s => s.state === 'ready' && s.idle_timeout_s && !serving(s, now))
         .sort((a, b) => left(a) - left(b))[0]
-      const serving = services.reduce((n, s) => n + s.in_flight, 0)
-      const head = `All quiet: ${services.filter(groups.awake).length} awake, ${services.filter(groups.asleep).length} asleep${serving ? `, ${plural(serving, 'request')} in flight` : ''}.`
+      const requests = services.reduce((n, s) => n + serving(s, now), 0)
+      const head = `All quiet: ${services.filter(groups.awake).length} awake, ${services.filter(groups.asleep).length} asleep${requests ? `, ${plural(requests, 'request')} in flight` : ''}.`
       return next ? [`${head} `, next.id, ` goes to sleep in ${dur(left(next))}.`] : [head]
     }
   }

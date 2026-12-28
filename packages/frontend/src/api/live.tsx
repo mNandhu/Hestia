@@ -8,7 +8,7 @@ import { forgetState, resetStates, trackStates } from '../lib/changes'
 import { fromSnapshot, recordOperation } from '../lib/history'
 import { useToast } from '../ui/toastContext'
 import type { OperationRecord, Schemas } from './client'
-import { LiveContext, type Connection, type LiveService, type OperationsById } from './liveState'
+import { LiveContext, received, type Connection, type LiveService, type OperationsById } from './liveState'
 import { keys, queryClient } from './query'
 
 /** Forget full histories (`keys.history(id)`), in-flight reads included. */
@@ -45,7 +45,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         // Histories of services gone while we were away: the id may come back as a different service.
         const ids = new Set(s.services.map(v => v.id))
         dropHistories(q => !ids.has(String(q.queryKey[1])))
-        queryClient.setQueryData<LiveService[]>(keys.services, s.services.map(v => ({ ...v, at })))
+        queryClient.setQueryData<LiveService[]>(keys.services, s.services.map(v => received(v, at)))
         // The snapshot lists each service's operations oldest first; the cache keeps newest first.
         queryClient.setQueryData<OperationsById>(keys.operations, byId(Object.entries(s.operations).map(([id, ops]) => [id, fromSnapshot(ops)])))
         queryClient.setQueryData(keys.configRevision, s.config_revision)
@@ -61,9 +61,10 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         setConn('live')
       })
       es.addEventListener('service.updated', e => {
-        const v = { ...data<Schemas['ServiceUpdatedEvent']>(e).service, at: Date.now() }
-        trackStates([v], v.at, false)
-        setServices(list => (list.some(x => x.id === v.id) ? list.map(x => (x.id === v.id ? v : x)) : [...list, v]))
+        const v = data<Schemas['ServiceUpdatedEvent']>(e).service, at = Date.now()
+        trackStates([v], at, false)
+        setServices(list =>
+          list.some(x => x.id === v.id) ? list.map(x => (x.id === v.id ? received(v, at, x) : x)) : [...list, received(v, at)])
       })
       es.addEventListener('service.removed', e => {
         const id = data<Schemas['ServiceRemovedEvent']>(e).service_id

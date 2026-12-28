@@ -6,7 +6,7 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../api/client'
 import { useHistory, useServerStart } from '../api/history'
 import { opKey } from '../lib/history'
-import { idleNow, useConnection, useNow, useService, type LiveService } from '../api/liveState'
+import { idleNow, serving, useConnection, useNow, useService, type LiveService } from '../api/liveState'
 import { healthQuery, useConfig, useMetrics } from '../api/queries'
 import { ACTIONS, useControl } from '../components/useControl'
 import { ActionIcon } from '../components/ActionIcon'
@@ -62,7 +62,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
 
   const idleStat =
     left != null ? dur(left)
-      : s.in_flight ? 'Busy'
+      : serving(s, now) ? 'Busy'
         : s.state === 'ready' || s.state === null ? dur(idleNow(s, now))
           : s.state === 'unknown' ? 'Unknown' : 'Not running'
 
@@ -71,7 +71,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
       <Link className="back" to="/services"><Icon name="back" />Services</Link>
       <section className="panel">
         <div className="dhead">
-          <div><StateSprite s={s} size={42} loaderCell={12} /></div>
+          <div><StateSprite s={s} now={now} size={42} loaderCell={12} /></div>
           <div>
             <h1>{s.id}</h1>
             <div className="meta">
@@ -148,7 +148,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
       ))}
 
       <div className="panel stats">
-        <div className="stat"><div className="k">In flight</div><div className="v">{s.in_flight}</div></div>
+        <div className="stat"><div className="k">In flight</div><div className="v">{serving(s, now)}</div></div>
         <div className="stat">
           <div className="k">Queued</div>
           <div className="v" style={s.waiting ? { color: 'var(--change-t)' } : undefined}>

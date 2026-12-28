@@ -47,7 +47,7 @@ export default function Activity() {
       <section className="panel lanes">
         {list.map(s => (
           <div className="lane" key={s.id}>
-            <StateSprite s={s} size={14} loaderCell={3} />
+            <StateSprite s={s} now={now} size={14} loaderCell={3} />
             <b>{s.id}</b>
             <Strip s={s} history={own(histories, s.id) ?? EMPTY_HISTORY} now={now} since={since} />
           </div>

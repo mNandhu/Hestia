@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { LiveService } from '../api/liveState'
+import { received, serving, type LiveService } from '../api/liveState'
 import { listed, labelFor } from '../components/useControl'
-import { asleepFor, idleCommand, reason } from './look'
+import { asleepFor, idleCommand, reason, sleepsIn } from './look'
 import { canHold, stateLabel } from './state'
 
 const starting: LiveService = {
@@ -35,6 +35,7 @@ const starting: LiveService = {
   node: null,
   node_locked: false,
   at: 30_000,
+  served: 0,
 }
 
 describe('reason while a stop waits', () => {
@@ -141,5 +142,36 @@ describe('the idle command', () => {
     expect(idleCommand({ ...idle, in_flight: 1 }, 0)).toBeNull()
     expect(idleCommand({ ...idle, state: 'cold' }, 0)).toBeNull()
     expect(idleCommand({ ...idle, idle_command: null }, 0)).toBeNull()
+  })
+})
+
+describe('serving', () => {
+  const { at: _at, served: _served, ...view } = starting
+  const idle = { ...view, state: 'ready' as const, waiting: 0, current_operation: null, idle_timeout_s: 1800 }
+  const busy = { ...idle, in_flight: 1 }
+
+  it('stays steady while a client polls with short requests', () => {
+    let s = received(busy, 0)
+    for (let at = 0; at < 5000; at += 280) {
+      s = received(busy, at, s)
+      expect(reason(s, { now: at })).toBe('Serving 1')
+      s = received(idle, at + 70, s)
+      expect(reason(s, { now: at + 70 })).toBe('Serving 1')
+      expect(sleepsIn(s, at + 279)).toBeNull()
+    }
+  })
+
+  it('gives way to the idle count, which includes the held seconds', () => {
+    const s = received(idle, 70, received(busy, 0))
+    expect(reason(s, { now: 2000 })).toBe('Serving 1')
+    expect(reason(s, { now: 2070 })).toBe('Idle 2s')
+    expect(sleepsIn(s, 2070)).toBe(1798)
+    // A later update without a request doesn't bring the old count back.
+    expect(serving(received(idle, 60_000, s), 60_000)).toBe(0)
+  })
+
+  it('shows nothing that was not seen, and nothing once the service leaves ready', () => {
+    expect(reason(received(idle, 0), { now: 0 })).toBe('Idle 0s')
+    expect(serving(received({ ...idle, state: 'cold' }, 70, received(busy, 0)), 70)).toBe(0)
   })
 })

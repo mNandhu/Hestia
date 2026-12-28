@@ -3,7 +3,7 @@
 import { memo } from 'react'
 import type { OperationRecord, ServiceView } from '../api/client'
 import { serverTime } from '../lib/clock'
-import type { LiveService } from '../api/liveState'
+import { serving, type LiveService } from '../api/liveState'
 import { transition } from '../lib/changes'
 import { asleepFor, eventText, idleCommand, segments, sleepsIn } from '../lib/look'
 import { dur, spriteFor } from '../lib/state'
@@ -12,13 +12,13 @@ import type { Cell } from '../lib/strip'
 import { Loader, Sprite } from '../pixel/sprites'
 
 /** The state sprite (a loader while waking or going to sleep), `size` px; plays the wake/sleep transition. */
-export function StateSprite({ s, size = 21, loaderCell }: { s: ServiceView; size?: number; loaderCell?: number }) {
+export function StateSprite({ s, now, size = 21, loaderCell }: { s: LiveService; now: number; size?: number; loaderCell?: number }) {
   const fx = transition(s)
   const cell = loaderCell ?? Math.round((size * 2) / 7)
   const inner =
     s.state === 'starting' ? <Loader cell={cell} color="var(--change)" />
       : s.state === 'stopping' ? <Loader cell={cell} reverse color="var(--change)" />
-        : <Sprite name={spriteFor(s)} size={size} busy={s.state === 'ready' && s.in_flight > 0} />
+        : <Sprite name={spriteFor(s)} size={size} busy={s.state === 'ready' && serving(s, now) > 0} />
   return <span className={`sp ${fx.cls}`} style={fx.style}>{inner}</span>
 }
 
@@ -58,7 +58,7 @@ export function Idle({ s, now }: { s: LiveService; now: number }) {
     return t != null ? <span className="muted">Asleep {dur(t)}</span> : null
   }
   if (s.state !== 'ready') return null
-  if (s.in_flight || s.waiting) return <span>Busy</span> // queued requests keep it awake too
+  if (serving(s, now) || s.waiting) return <span>Busy</span> // queued requests keep it awake too
   const command = idleCommand(s, now)
   const note = command && <span className={`note${s.idle_command?.state === 'failed' ? ' bad' : ''}`}>{command}</span>
   if (s.idle_timeout_s == null) return <><span>Never sleeps</span>{note}</>

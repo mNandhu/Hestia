@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { useHistories, useServerStart } from '../api/history'
 import { EMPTY_HISTORY, type History } from '../lib/history'
-import { useNow, useServices, type LiveService } from '../api/liveState'
+import { serving, useNow, useServices, type LiveService } from '../api/liveState'
 import { useConfig } from '../api/queries'
 import { ACTIONS, useControl } from '../components/useControl'
 import { ActionIcon } from '../components/ActionIcon'
@@ -146,7 +146,7 @@ function Row({ s, selected, history, now, since, proxyPort, domain, control, ope
     <tr className={selected ? 'sel' : ''} onClick={open} aria-selected={selected}>
       <td>
         <div className="svc">
-          <StateSprite s={s} />
+          <StateSprite s={s} now={now} />
           <div>
             <Link to={`/services/${encodeURIComponent(s.id)}`} onClick={e => e.stopPropagation()} style={{ textDecoration: 'none' }}>
               <b>{s.id}</b>
@@ -162,7 +162,7 @@ function Row({ s, selected, history, now, since, proxyPort, domain, control, ope
       <td className="c-strip">
         <Strip s={s} history={history} now={now} since={since} />
       </td>
-      <td className={`c-traffic num${s.in_flight ? '' : ' zero'}`}>{s.in_flight}</td>
+      <td className={`c-traffic num${serving(s, now) ? '' : ' zero'}`}>{serving(s, now)}</td>
       <td className={`c-traffic num${s.waiting ? ' warn' : ' zero'}`}>{s.waiting}</td>
       <td className="c-idle"><Idle s={s} now={now} /></td>
       <td>

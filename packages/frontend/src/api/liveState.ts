@@ -8,8 +8,9 @@ import type { OperationRecord, ServiceView } from './client'
 import { keys } from './query'
 
 /** A service as last received, with `at`: when it arrived (ms, `Date.now()`), so counters like `idle_s`
- * can tick between updates (see `idleNow`). */
-export type LiveService = ServiceView & { at: number }
+ * can tick between updates (see `idleNow`), and `served`: the requests in flight, or the last count
+ * above zero while `serving` still holds it. */
+export type LiveService = ServiceView & { at: number; served: number }
 /** Recent operations per service id, newest first: the snapshot's last `SNAPSHOT_MAX`, plus every one finished
  * since (capped at `HISTORY_MAX`; both in lib/history.ts, which also keeps this list sorted and unique). Pages
  * read the merged result from `useHistory` / `useHistories` (api/history.ts), which adds the full history
@@ -52,6 +53,19 @@ export const useConfigRevision = () =>
 /** `idle_s` advanced to `now` (ms) while nothing is in flight; the server's value otherwise. */
 export const idleNow = (s: LiveService, now: number) =>
   s.in_flight > 0 ? s.idle_s : s.idle_s + Math.max(0, now - s.at) / 1000
+
+/** How long (s) a service still shows as serving after its last request ended. A client that polls with short
+ * requests would otherwise flip the page between "Serving 1" and "Idle 0s" several times a second. */
+const SERVING_HOLD_S = 2
+
+/** The requests in flight to show, steady across short gaps (`SERVING_HOLD_S`). For display only: actions
+ * and their dialogs go by `in_flight`. */
+export const serving = (s: LiveService, now: number) =>
+  s.in_flight || (s.state === 'ready' && idleNow(s, now) < SERVING_HOLD_S ? s.served : 0)
+
+/** A view as received at `at` (ms), following `prev`, the last one of the same service. */
+export const received = (v: ServiceView, at: number, prev?: LiveService): LiveService =>
+  ({ ...v, at, served: v.in_flight || (prev ? serving(prev, at) : 0) })
 
 /** `Date.now()`, re-rendering every `ms`. For countdowns and "x ago". */
 export function useNow(ms = 1000) {
