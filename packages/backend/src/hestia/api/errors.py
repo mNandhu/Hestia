@@ -73,9 +73,14 @@ _STATUS_KINDS = {
 }
 
 
+# FastAPI falls back to `http.HTTPStatus` phrases, and Python 3.13 renamed this
+# one ("Unprocessable Content"): fix it so `openapi.json` is the same everywhere.
+_DESCRIPTIONS = {422: {"description": "Unprocessable Entity"}}
+
+
 def errors(*statuses: int) -> dict[int | str, dict[str, Any]]:
     """`responses=` for a route: these statuses answer with `ErrorBody`."""
-    return {s: {"model": ErrorBody} for s in statuses}
+    return {s: {"model": ErrorBody, **_DESCRIPTIONS.get(s, {})} for s in statuses}
 
 
 def install(app: FastAPI) -> None:
