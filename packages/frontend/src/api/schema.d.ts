@@ -173,6 +173,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/services/{service_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a service's log
+         * @description Runs the service's `logs` command and returns what it printed, up to the last
+         *     128 KiB. Leaves sleeping services asleep. A failed command returns 200 with
+         *     `error` set. A service without the command gets 404 `no_logs`.
+         */
+        get: operations["service_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/services/{service_id}/operations": {
         parameters: {
             query?: never;
@@ -553,6 +575,26 @@ export interface components {
          * @enum {string}
          */
         LifecycleState: "cold" | "starting" | "ready" | "stopping" | "failed" | "unknown";
+        /**
+         * LogsView
+         * @description Recent lines of a service's own log (D39).
+         */
+        LogsView: {
+            /** Duration S */
+            duration_s: number;
+            /** @description Why the command failed. `output` may still hold what it printed. */
+            error: components["schemas"]["OperationErrorView"] | null;
+            /**
+             * Output
+             * @description Plain text, oldest line first.
+             */
+            output: string;
+            /**
+             * Truncated
+             * @description True if older output was left out.
+             */
+            truncated: boolean;
+        };
         /** MetricsView */
         MetricsView: {
             /** Services */
@@ -766,6 +808,8 @@ export interface components {
              * @enum {string}
              */
             driver: "none" | "command" | "docker" | "process" | "http";
+            /** Has Logs */
+            has_logs: boolean;
             /** Health Path */
             health_path: string | null;
             /** Held */
@@ -1583,6 +1627,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthView"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    service_logs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                service_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogsView"];
                 };
             };
             /** @description Unauthorized */

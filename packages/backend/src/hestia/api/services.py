@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from hestia.api.errors import ApiError, errors
 from hestia.api.views import (
     HealthView,
+    LogsView,
     OperationErrorView,
     OperationRecordView,
     ServiceView,
@@ -34,6 +35,7 @@ from hestia.services.health_check import PROBE_TIMEOUT_S, observe_endpoint
 from hestia.services.lifecycle_service import LifecycleError
 from hestia.services.runtime import (
     ControlAction,
+    NoLogsError,
     Runtime,
     UnknownServiceError,
     get_runtime,
@@ -152,6 +154,35 @@ async def service_health(service_id: str, rt: Runtime = Depends(get_runtime)):
         status_code=observation.status_code,
         latency_ms=observation.latency_ms,
         error=None if ok else observation.detail,
+    )
+
+
+@router.get(
+    "/{service_id}/logs",
+    summary="Read a service's log",
+    response_model=LogsView,
+    responses=errors(404),
+)
+async def service_logs(
+    service_id: str, response: Response, rt: Runtime = Depends(get_runtime)
+):
+    """Runs the service's `logs` command and returns what it printed, up to the last
+    128 KiB. Leaves sleeping services asleep. A failed command returns 200 with
+    `error` set. A service without the command gets 404 `no_logs`."""
+    try:
+        r = await rt.read_logs(service_id)
+    except UnknownServiceError:
+        raise _unknown(service_id) from None
+    except NoLogsError:
+        raise ApiError(
+            404, "no_logs", f"service {service_id!r} has no logs command"
+        ) from None
+    response.headers["Cache-Control"] = "no-store"
+    return LogsView(
+        output=r.output,
+        truncated=r.truncated,
+        error=error_view(r.error),
+        duration_s=round(r.duration_s, 3),
     )
 
 

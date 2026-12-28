@@ -20,6 +20,8 @@ export const keys = {
   /** Start, stop and restart runs (mutations, not queries). */
   control: ['control'] as const,
   health: (id: string) => ['health', id] as const,
+  /** A service's own log, while its panel is open. */
+  logs: (id: string) => ['logs', id] as const,
 }
 
 /** Which session this is: bumped whenever one ends. An action that outlives a session (a confirm dialog

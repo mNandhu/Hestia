@@ -66,3 +66,30 @@ test('a service that is kept off refuses requests until it is resumed', async ({
   expect((await request.get(`${hestia.proxyUrl}/services/sleeper/`)).status()).toBe(200)
   await expect(page.getByText('Awake', { exact: true })).toBeVisible()
 })
+
+test('shows the log of a sleeping service without waking it, and holds still while scrolled up', async ({ page, signIn }) => {
+  await signIn('/services/passthrough')
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Logs' })).toHaveCount(0) // no `logs` command
+
+  let reads = 0
+  page.on('request', request => { if (request.url().endsWith('/sleeper/logs')) reads++ })
+  await page.goto('/services/sleeper')
+  await expect(page.getByRole('button', { name: 'Show logs' })).toBeVisible()
+  expect(reads).toBe(0)
+  await page.getByRole('button', { name: 'Show logs' }).click()
+  const log = page.getByLabel('Log of sleeper')
+  await expect(log).toContainText('line 400')
+  await expect.poll(() => log.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeLessThan(2)
+  await expect(page.getByText('Refreshes every 5 seconds')).toBeVisible()
+
+  await log.evaluate(e => { e.scrollTop = 0 })
+  await expect(page.getByText('Paused while scrolled up')).toBeVisible()
+  await page.getByRole('button', { name: 'Go to latest' }).click()
+  await expect(page.getByText('Refreshes every 5 seconds')).toBeVisible()
+  await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThan(1)
+  await expect(page.getByText('Asleep', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Hide logs' }).click()
+  await expect(log).toHaveCount(0)
+})

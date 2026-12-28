@@ -270,6 +270,11 @@ td.num.warn { color: var(--change-t); }
 .kv dt { color: var(--ink-3); padding-right: 16px; }
 .kv dd { text-align: right; }
 .kv > :nth-last-child(-n+2) { border-bottom: 0; }
+.logs { margin-top: 12px; }
+.logs pre { margin: 0; padding: 14px 20px; max-height: 420px; overflow: auto; font: 12px/1.55 var(--mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; overscroll-behavior: contain; }
+.logs pre:focus-visible { outline-offset: -2px; }
+.logs-note { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 20px; color: var(--ink-3); }
+.logs-note.bad { color: var(--fail-t); font-weight: 600; }
 .hrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); color: var(--ink-2); }
 
 /* ---------------- config ---------------- */

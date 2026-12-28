@@ -30,6 +30,7 @@ const starting: LiveService = {
   problems: [],
   held: false,
   tunnel: null,
+  has_logs: false,
   at: 30_000,
 }
 

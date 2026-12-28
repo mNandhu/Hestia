@@ -12,6 +12,7 @@ import { ACTIONS, useControl } from '../components/useControl'
 import { ActionIcon } from '../components/ActionIcon'
 import { CopyServiceUrl } from '../components/CopyServiceUrl'
 import { actionForKey, useKeys } from '../components/keys'
+import { ServiceLogs } from '../components/ServiceLogs'
 import { Axis, Event, Loading, StateSprite, Strip } from '../components/pieces'
 import { cooldownNow, idleCommand, lastStart, reason, sleepsIn, tunnelDown } from '../lib/look'
 import { can, dur, managed, own, plural, secs, stateLabel, tone } from '../lib/state'
@@ -187,6 +188,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
           <HealthCheck key={s.id} id={s.id} />
         </section>
       </div>
+      {s.has_logs && <ServiceLogs key={s.id} id={s.id} />}
     </>
   )
 }

@@ -162,6 +162,7 @@ services:
   sleeper:
     upstream: ${upstreamUrl}
 ${commandService(marker, 'sleep 1.5; touch "$1"')}
+    logs: [seq, -f, 'line %g', '1', '400']
     idle_timeout_s: 300  # Keep awake while the dashboard is under test
   broken:
     upstream: ${upstreamUrl}

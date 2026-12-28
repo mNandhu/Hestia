@@ -25,6 +25,7 @@ from starlette.requests import HTTPConnection
 from hestia.core.config import Settings
 from hestia.services.command_runner import KILL_GRACE_S, CommandRunner
 from hestia.services.driver_base import OperationError
+from hestia.services.driver_command import command_env
 from hestia.services.driver_process import ProcessTable
 from hestia.services.events import ActionRecord, ControlAction, EventBus
 from hestia.services.history import History
@@ -37,6 +38,12 @@ from hestia.services.service_instance import (
     ReportChannel,
     ServiceInstance,
     build_instance,
+)
+from hestia.services.service_logs import (
+    LOG_TAIL_BYTES,
+    LOG_TIMEOUT_S,
+    LogRead,
+    readable,
 )
 
 log = logging.getLogger(__name__)
@@ -57,6 +64,14 @@ class UnknownServiceError(LookupError):
         super().__init__(f"unknown service {service_id!r}")
         self.service_id = service_id
 
+
+class NoLogsError(LookupError):
+    """The service has no `logs` command."""
+
+
+# Concurrent `logs` commands, plus the one slot the runner keeps for stops.
+# They have a runner of their own: reading a log never delays a start.
+LOG_COMMANDS = 4
 
 # How long a released instance's own upstream client (`tls_ca`) stays open.
 RELEASED_CLIENT_GRACE_S = 60.0
@@ -86,6 +101,7 @@ class Runtime:
         # Set in the app lifespan (`open`); None outside it.
         self.client: httpx.AsyncClient | None = None
         self.runner: CommandRunner | None = None
+        self.log_runner: CommandRunner | None = None
         # `driver: process` children being ended (D36).
         self.processes = ProcessTable()
         self.events = EventBus()
@@ -123,6 +139,9 @@ class Runtime:
         self._released: set[ServiceInstance] = set()
         # Background wakes for the "starting up" page (D31), one per instance.
         self._waking: dict[ServiceInstance, asyncio.Task] = {}
+        # Running `logs` commands (D39), by the definition's binding.
+        self._log_reads: dict[object, asyncio.Task[LogRead]] = {}
+        self.log_timeout_s = LOG_TIMEOUT_S
 
     @property
     def registry(self) -> Registry:
@@ -193,6 +212,7 @@ class Runtime:
         in the background: a hung `status` (ssh) must not delay serving."""
         self.client = client
         self.runner = CommandRunner(self.settings.max_commands)
+        self.log_runner = CommandRunner(LOG_COMMANDS + 1)
         # First: a definition that fails to build leaves no task running.
         self.instance_set.load()
         # Reads the live map on every pass: config edits replace it.
@@ -260,6 +280,57 @@ class Runtime:
 
     def waking(self, inst: ServiceInstance) -> bool:
         return inst in self._waking
+
+    async def read_logs(self, service_id: str) -> LogRead:
+        """The service's recent log (D39), whatever its state: this neither
+        wakes it nor counts as activity. Readers that come while its command
+        runs share the answer. Raises UnknownServiceError, NoLogsError; a
+        command that fails is a result."""
+        inst = self.instance(service_id)
+        if inst is None:
+            raise UnknownServiceError(service_id)
+        if inst.service.logs is None:
+            raise NoLogsError(service_id)
+        key = inst.binding
+        task = self._log_reads.get(key)
+        if task is None:
+            task = self._spawn(
+                self._run_logs(inst.service, inst.service.logs),
+                name=f"hestia:{service_id}:logs",
+            )
+            self._log_reads[key] = task
+            task.add_done_callback(lambda _: self._log_reads.pop(key, None))
+        # A reader that goes away leaves it to the others (it is bounded).
+        return await asyncio.shield(task)
+
+    async def _run_logs(self, service: Service, argv: list[str]) -> LogRead:
+        assert self.log_runner is not None
+        started = time.monotonic()
+        error: OperationError | None = None
+        try:
+            result = await self.log_runner.run(
+                argv,
+                env=command_env(service, self._environ),
+                cwd=self.settings.config_path.parent,
+                timeout_s=self.log_timeout_s,
+                purpose="logs",
+                deadline=started + self.log_timeout_s,
+                tail_bytes=LOG_TAIL_BYTES,
+            )
+            output, truncated = result.output_tail, result.truncated
+            if result.exit_code != 0:
+                error = OperationError(
+                    "command_failed",
+                    "The log command failed",
+                    exit_code=result.exit_code,
+                )
+        except OperationError as e:
+            error, output, truncated = e, e.output_tail or "", False
+            if e.kind == "command_timeout" and e.spawned:
+                e.hint = "the command must print the log and exit, not follow it"
+        return LogRead(
+            readable(output, truncated), truncated, error, time.monotonic() - started
+        )
 
     async def _prune_retired(self) -> None:
         while True:
@@ -437,6 +508,8 @@ class Runtime:
         self.events.close()
         if self.runner is not None:
             self.runner.close()
+        if self.log_runner is not None:
+            self.log_runner.close()
         self.client = None
 
 

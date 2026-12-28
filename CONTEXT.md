@@ -129,6 +129,11 @@ runs once per idle period on a `ready`, unused Service, which stays `ready` and
 keeps serving. It is not activity and not an operation; a failure is only logged.
 Owner: `services/lifecycle_service.py` (`run_idle_command_if_due`).
 
+**Logs command** — an optional command on any Service (`logs`, D39) that prints
+its recent log lines and exits. It runs only when a management client asks, never
+wakes the Service and is not activity.
+Owner: `services/runtime.py` (`read_logs`), text cleanup in `services/service_logs.py`.
+
 **Hold** — "Keep off" in the dashboard (D34): requests get 503 `held` instead of
 starting the Service, until it is resumed or started by hand. In memory only.
 Owner: `services/lifecycle_service.py` (`hold`, `resume`).

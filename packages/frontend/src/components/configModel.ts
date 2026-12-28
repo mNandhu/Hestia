@@ -23,7 +23,8 @@ export type Field = {
   driverOnly?: boolean
   /** Of the drivers, the ones that use it (all of them when left out). */
   drivers?: string[]
-  /** Also used by a `tunnel:` command (D30), so it applies with driver none when the service has one. */
+  /** Also used by a `tunnel:` (D30) or `logs:` (D39) command, so it applies with driver none when the service
+   * has one. */
   tunnelToo?: boolean
   mono?: boolean
   hint?: string
@@ -55,6 +56,7 @@ export const sections: Section[] = [
       { key: 'container', tier: 'exec', label: 'Container', nullable: true, unset: true, driverOnly: true, drivers: ['docker'], mono: true, hint: 'Name or ID of an existing container.' },
       { key: 'docker_host', tier: 'exec', label: 'Docker host', driverOnly: true, drivers: ['docker'], mono: true, hint: 'Docker Engine address: unix:///path/to/socket or tcp://host:port.' },
       { key: 'run', tier: 'exec', label: 'Command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['process'], hint: 'Runs in the foreground on the gateway host and ends with the gateway.' },
+      { key: 'logs', tier: 'exec', label: 'Log command', kind: 'argv', nullable: true, unset: true, empty: 'None', hint: 'Optional. Prints recent log lines and exits, for example journalctl -u app -n 500. The output is shown on the service page.' },
     ],
   },
   {
@@ -116,10 +118,10 @@ export const fieldTier = (field: Field, tiers: ConfigView['tiers']): Tier => {
 }
 
 /** A driver-only field that doesn't apply under `driver`. `env` and `ssh_agent` still do on a service with a
- * tunnel. */
+ * tunnel or a log command. */
 export const needsDriver = (field: Field, driver: string, definition: Definition) =>
   !!field.driverOnly && (driver === 'none'
-    ? !(field.tunnelToo && definition.tunnel != null)
+    ? !(field.tunnelToo && (definition.tunnel != null || definition.logs != null))
     : field.drivers != null && !field.drivers.includes(driver))
 
 /** Edits to fields that don't apply under `driver` go with the choice of it. */

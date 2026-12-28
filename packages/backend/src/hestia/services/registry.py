@@ -84,8 +84,9 @@ ONLY_WITH_DRIVER: dict[str, tuple[DriverKind, ...]] = {
     "wake_on_lan": ("command", "docker", "http"),
 }
 
-# Of those, the ones a `tunnel` command on a `driver: none` service uses too.
-TUNNEL_OPTIONS = frozenset({"env", "ssh_agent"})
+# Of those, the ones a `tunnel` or `logs` command on a `driver: none` service
+# uses too.
+COMMAND_OPTIONS = frozenset({"env", "ssh_agent"})
 
 
 # Edit tiers (D27): how dangerous changing a field through the API is.
@@ -129,6 +130,7 @@ FIELD_TIERS: dict[str, EditTier] = {
     "env": "exec",
     "ssh_agent": "exec",
     "tunnel": "exec",
+    "logs": "exec",
     "run": "exec",
     # Hestia's own credentials and network position reach these.
     "container": "exec",
@@ -292,6 +294,11 @@ class Service(BaseModel):
     # upstream then names its local end, which must be a loopback address.
     # Restarted when it exits; uses `env` and `ssh_agent` like commands.
     tunnel: Argv | None = None
+    # Prints the service's recent log lines and exits, e.g.
+    # `[ssh, box, journalctl, -u, app, -n, "500"]`; run when the dashboard shows
+    # them (D39). Works with any driver and never wakes the service. Uses `env`
+    # and `ssh_agent` like commands.
+    logs: Argv | None = None
     # PEM certificate(s) the upstream's TLS chain must end in, instead of the
     # system CAs: a self-signed upstream. Only with an https upstream.
     tls_ca: str | None = None
@@ -374,7 +381,7 @@ class Service(BaseModel):
             raise ValueError("must not contain control characters")
         return v if v.startswith("/") else "/" + v
 
-    @field_validator("start", "stop", "status", "idle_command", "tunnel", "run")
+    @field_validator("start", "stop", "status", "idle_command", "tunnel", "logs", "run")
     @classmethod
     def _nonempty_argv(cls, v: Argv | None) -> Argv | None:
         return _argv(v)
@@ -437,8 +444,9 @@ class Service(BaseModel):
     @model_validator(mode="after")
     def _driver_options(self) -> Self:
         if self.driver == "none":
-            # A tunnel runs a command too: it may use env and ssh_agent.
-            allowed = TUNNEL_OPTIONS if self.tunnel is not None else frozenset()
+            # These are commands too: they may use env and ssh_agent.
+            runs = self.tunnel is not None or self.logs is not None
+            allowed = COMMAND_OPTIONS if runs else frozenset()
             stray = sorted((DRIVER_OPTIONS - allowed) & self.model_fields_set)
             if stray:
                 raise ValueError(

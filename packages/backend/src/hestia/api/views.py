@@ -118,7 +118,20 @@ class ServiceView(BaseModel):
     # Kept off (D34): requests don't start it until it's started or resumed.
     held: bool
     tunnel: TunnelView | None
+    # It has a `logs` command (D39): `GET .../logs` answers.
+    has_logs: bool
     problems: list[ServiceProblemView]
+
+
+class LogsView(BaseModel):
+    """Recent lines of a service's own log (D39)."""
+
+    output: str = Field(description="Plain text, oldest line first.")
+    truncated: bool = Field(description="True if older output was left out.")
+    error: OperationErrorView | None = Field(
+        description="Why the command failed. `output` may still hold what it printed."
+    )
+    duration_s: float
 
 
 class HealthView(BaseModel):
@@ -192,6 +205,7 @@ def service_view(inst: ServiceInstance) -> ServiceView:
         current_operation=lc.current_operation,
         held=lc.held,
         tunnel=tunnel_view(inst.upstream.tunnel),
+        has_logs=s.logs is not None,
         problems=[
             ServiceProblemView(
                 kind=p.kind, purpose=p.purpose, message=p.message, hint=p.hint

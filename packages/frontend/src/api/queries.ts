@@ -31,6 +31,18 @@ export const healthQuery = (id: string) =>
     networkMode: 'always',
   })
 
+/** How long after one read of an open log the next one starts. */
+export const LOGS_REFRESH_S = 5
+
+/** `GET .../logs`: runs the service's `logs` command. Dropped as soon as nothing shows it. */
+export const logsQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.logs(id),
+    queryFn: ({ signal }) => unwrap(api.GET('/api/v1/services/{service_id}/logs', { params: { path: { service_id: id } }, signal })),
+    retry: false,
+    gcTime: 0,
+  })
+
 /** `GET /api/v1/metrics`: uptime and per-service counters (requests, wakes, stops). */
 export const metricsQuery = queryOptions({
   queryKey: keys.metrics,

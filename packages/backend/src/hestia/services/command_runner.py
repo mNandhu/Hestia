@@ -14,7 +14,7 @@ from typing import BinaryIO, Literal
 
 from hestia.services.driver_base import OperationError
 
-CommandPurpose = Literal["start", "stop", "status", "idle"]
+CommandPurpose = Literal["start", "stop", "status", "idle", "logs"]
 
 _TAIL_BYTES = 16 * 1024
 _DRAIN_S = 0.5
@@ -33,6 +33,8 @@ class CommandResult:
     exit_code: int
     output_tail: str
     duration_ms: float
+    # The command printed more than the tail holds.
+    truncated: bool = False
 
 
 def _missing(executable: str) -> OperationError:
@@ -89,7 +91,9 @@ def find_missing_executable(
 
 
 class _OutputTail(asyncio.Protocol):
-    def __init__(self) -> None:
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self.truncated = False
         self._data = bytearray()
         self._closed = asyncio.Event()
 
@@ -98,9 +102,10 @@ class _OutputTail(asyncio.Protocol):
         return self._closed.is_set()
 
     def data_received(self, data: bytes) -> None:
-        data = data[-_TAIL_BYTES:]
-        del self._data[: max(0, len(self._data) + len(data) - _TAIL_BYTES)]
-        self._data.extend(data)
+        self._data.extend(data[-self._limit :])
+        dropped = len(data) > self._limit or len(self._data) > self._limit
+        self.truncated = self.truncated or dropped
+        del self._data[: max(0, len(self._data) - self._limit)]
 
     on_lost: Callable[[], None] | None = None
 
@@ -148,6 +153,7 @@ class CommandRunner:
         timeout_s: float,
         purpose: CommandPurpose,
         deadline: float | None = None,
+        tail_bytes: int = _TAIL_BYTES,
     ) -> CommandResult:
         """Run `argv` once a command slot is free, for at most `timeout_s`
         from getting the slot.
@@ -176,17 +182,22 @@ class CommandRunner:
             end = time.monotonic() + timeout_s
             if deadline is not None:
                 end = min(end, deadline)
-            return await self._run(argv, env, cwd, end)
+            return await self._run(argv, env, cwd, end, tail_bytes)
 
     async def _run(
-        self, argv: Sequence[str], env: dict[str, str], cwd: Path, end: float
+        self,
+        argv: Sequence[str],
+        env: dict[str, str],
+        cwd: Path,
+        end: float,
+        tail_bytes: int,
     ) -> CommandResult:
         started = time.monotonic()
         _check_time_left(end)
         executable = _resolve_executable(argv[0], env, cwd)
         # asyncio's subprocess wait can wait for its output pipes to close.
         # Own the pipe separately so descendants cannot delay command exit.
-        output = _OutputTail()
+        output = _OutputTail(tail_bytes)
         transport: asyncio.ReadTransport | None = None
         try:
             read_fd, write_fd = os.pipe()
@@ -207,7 +218,8 @@ class CommandRunner:
             raise OperationError(
                 "exec_failed", f"cannot execute {argv[0]!r}", spawned=False
             ) from exc
-        return CommandResult(exit_code, tail, (time.monotonic() - started) * 1000)
+        duration_ms = (time.monotonic() - started) * 1000
+        return CommandResult(exit_code, tail, duration_ms, output.truncated)
 
     def _release_pipe(
         self,

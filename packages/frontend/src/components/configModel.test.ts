@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ConfigSnapshot } from '../api/queries'
-import { buildDefinition, definitionForWrite, describeService, fieldValue, findField, isSet, notInForm, serializeDefinition, type Definition, type Field } from './configModel'
+import { buildDefinition, definitionForWrite, describeService, fieldValue, findField, isSet, needsDriver, notInForm, serializeDefinition, type Definition, type Field } from './configModel'
 
 const field = (key: string) => {
   const f = findField(key)
@@ -116,6 +116,15 @@ describe('parsing a field', () => {
     const base = { driver: 'command', start: ['x'], env: ['TOKEN'], ssh_agent: true, tunnel: ['ssh', '-N'], upstream: 'http://localhost:1' }
     const { body } = build({ driver: 'none' }, base)
     expect(body).toEqual({ driver: 'none', env: ['TOKEN'], ssh_agent: true, tunnel: ['ssh', '-N'], upstream: 'http://localhost:1' })
+  })
+
+  it('offers a log command, env and the agent without a driver', () => {
+    const base = { upstream: 'http://a', logs: ['x'] }
+    expect(needsDriver(findField('logs'), 'none', { upstream: 'http://a' })).toBe(false)
+    expect(needsDriver(findField('env'), 'none', base)).toBe(false)
+    expect(needsDriver(findField('env'), 'none', { upstream: 'http://a' })).toBe(true)
+    expect(buildDefinition(base, { logs: 'ssh box "tail -n 500 app.log"' }).body.logs).toEqual(['ssh', 'box', 'tail -n 500 app.log'])
+    expect(buildDefinition(base, { logs: '' }).body).toEqual({ upstream: 'http://a' })
   })
 
   it('leaves out edits to fields it is told are locked', () => {

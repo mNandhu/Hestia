@@ -495,6 +495,44 @@
         "title": "LifecycleState",
         "type": "string"
       },
+      "LogsView": {
+        "description": "Recent lines of a service's own log (D39).",
+        "properties": {
+          "duration_s": {
+            "title": "Duration S",
+            "type": "number"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationErrorView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the command failed. `output` may still hold what it printed."
+          },
+          "output": {
+            "description": "Plain text, oldest line first.",
+            "title": "Output",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "True if older output was left out.",
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "output",
+          "truncated",
+          "error",
+          "duration_s"
+        ],
+        "title": "LogsView",
+        "type": "object"
+      },
       "MetricsView": {
         "properties": {
           "services": {
@@ -1013,6 +1051,10 @@
             "title": "Driver",
             "type": "string"
           },
+          "has_logs": {
+            "title": "Has Logs",
+            "type": "boolean"
+          },
           "health_path": {
             "anyOf": [
               {
@@ -1204,6 +1246,7 @@
           "current_operation",
           "held",
           "tunnel",
+          "has_logs",
           "problems"
         ],
         "title": "ServiceView",
@@ -2432,6 +2475,94 @@
           }
         ],
         "summary": "Probe a service",
+        "tags": [
+          "services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}/logs": {
+      "get": {
+        "description": "Runs the service's `logs` command and returns what it printed, up to the last\n128 KiB. Leaves sleeping services asleep. A failed command returns 200 with\n`error` set. A service without the command gets 404 `no_logs`.",
+        "operationId": "service_logs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Read a service's log",
         "tags": [
           "services"
         ]
