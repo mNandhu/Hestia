@@ -58,11 +58,11 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
   first-read errors go to `SessionError.tsx` or `SetupError.tsx` via `setupError`.
 - `pages/` — one component per route (`router.tsx`), with config styles in `config.css`.
   `components/` — `configModel` (form data and errors), `configDraft` (the Config page's draft policy: reducer,
-  selectors, write body, 4xx mapping; 422 `issues` → field keys), `ConfigFields`, `CopyServiceUrl`,
+  selectors, write body, 4xx mapping; 422 `issues` → field keys), `argv` (commands as one quoted line) and `duration` (seconds ↔ number and unit), `ConfigFields`, `CopyServiceUrl`,
   `useControl.ts` (actions, drain dialog, toasts), `ActionIcon`, `useKeys` / `actionForKey`, shared pieces (`Loading`, sprites, strips).
 - `lib/` — `state.ts` (tone, `stateLabel`, `can`, groups, `dur`, `own`), `history.ts` (the one place that merges stream and REST operations, dedupes, caps, decides `capped`, and feeds `strip.ts`; `HISTORY_MAX` / `SNAPSHOT_MAX` mirror the backend's limits and a test checks them; the stream cache in `live.tsx` goes through its `fromSnapshot` / `recordOperation`), `strip.ts` (6-hour strips),
   `changes.ts` (SSE state transitions), `look.ts` (reasons and counters), `clock.ts` (server time).
-  Vitest (`pnpm --dir packages/frontend test`) covers next, configModel, configDraft, look, history (`lib/history.test.ts`), session, gate and strip.
+  Vitest (`pnpm --dir packages/frontend test`) covers next, configModel, configDraft, argv, duration, look, history (`lib/history.test.ts`), session, gate and strip.
 - `pixel/` — `wordmark.js`, `hestia.js` (ports of `docs/design/*.js`: keep in step), `Sprite`, `Loader`,
   `Wordmark`, `EmptyState`, `usePeek.ts` (peek hooks), `cells.ts`. `ui/` — `useDialog` (pixel confirm box), `useToast` (hooks sit in `dialogContext.ts` / `toastContext.ts`: Oxlint's `react/only-export-components` keeps component files to components), `Icon`,
   `motion.ts` (live reduced-motion preference).

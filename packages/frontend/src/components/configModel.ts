@@ -1,5 +1,7 @@
 import type { Schemas } from '../api/client'
 import type { ConfigSnapshot } from '../api/queries'
+import { formatArgv, parseArgv } from './argv'
+import { spokenSeconds } from './duration'
 
 export type ConfigView = Schemas['ConfigView']
 export type Definition = ConfigView['services'][string]
@@ -9,8 +11,11 @@ export type Values = Record<string, string>
 export type Issues = { fields: Values; service: string[] }
 export type Field = {
   key: string
+  /** Edit tier when the server doesn't list the key. */
+  tier: Tier
   label: string
-  kind?: 'number' | 'integer' | 'argv' | 'codes' | 'env'
+  /** `duration`: seconds in hestia.yml, a number and a unit in the form. */
+  kind?: 'duration' | 'integer' | 'argv' | 'codes' | 'env'
   fallback?: string
   nullable?: boolean
   /** Empty means the same as leaving the key out: remove it rather than write `null` (only fields whose null
@@ -19,74 +24,91 @@ export type Field = {
   driverOnly?: boolean
   /** Also used by a `tunnel:` command (D30), so it applies with driver none when the service has one. */
   tunnelToo?: boolean
-  wide?: 's2' | 's3'
   mono?: boolean
   hint?: string
+  /** What an empty field means, shown in it. */
+  empty?: string
   options?: Record<string, string>
 }
 
-export const sections: { tier: Tier; title: string; description: string; fields: Field[] }[] = [
+export type Section = { id: string; title: string; description?: string; fields: Field[] }
+
+/** Grouped by what the user is deciding, not by edit tier (the server's concern: `fieldTier`). */
+export const sections: Section[] = [
   {
-    tier: 'tuning',
-    title: 'Sleep and limits',
-    description: 'Changes here apply to the running service right away. Disabling HTTP probing can change readiness.',
+    id: 'address',
+    title: 'Address',
     fields: [
-      { key: 'idle_timeout_s', label: 'Sleep after idle (s)', kind: 'number', fallback: '900', nullable: true, driverOnly: true, hint: 'Leave empty to never sleep.' },
-      { key: 'idle_command_after_s', label: 'Idle command after (s)', kind: 'number', nullable: true, unset: true, driverOnly: true, hint: 'Runs the idle command once after this long idle. Must be shorter than the sleep time.' },
-      { key: 'start_timeout_s', label: 'Start timeout (s)', kind: 'number', fallback: '120', driverOnly: true },
-      { key: 'max_waiting', label: 'Queue limit', kind: 'integer', fallback: '100', driverOnly: true },
-      { key: 'health_path', label: 'Health path', fallback: '/', nullable: true, mono: true, hint: 'Leave empty to disable HTTP probing.' },
-      { key: 'health_ok_status', label: 'Healthy status codes', kind: 'codes', nullable: true, unset: true, hint: 'A JSON list such as [200, 204]. Leave empty for any 2xx.' },
-      { key: 'timeouts.read_s', label: 'Read timeout (s)', kind: 'number', fallback: '600', nullable: true, hint: 'Leave empty for no read timeout.' },
-      { key: 'timeouts.connect_s', label: 'Connect timeout (s)', kind: 'number', fallback: '10' },
-      { key: 'command_timeout_s', label: 'Command timeout (s)', kind: 'number', fallback: '60', driverOnly: true },
-      { key: 'stop_confirm_s', label: 'Stop confirmation (s)', kind: 'number', fallback: '15', driverOnly: true },
-      { key: 'stopped_exit_codes', label: 'Stopped exit codes', kind: 'codes', fallback: '[3]', driverOnly: true, hint: 'A JSON list of status command exit codes.' },
+      { key: 'upstream', tier: 'routing', label: 'Upstream', mono: true, empty: 'http://host:8080', hint: 'Base URL of the service.' },
+      { key: 'port', tier: 'routing', label: 'Dedicated port', kind: 'integer', nullable: true, unset: true, empty: 'None', hint: 'Serves the application at the root of a separate port, for applications that do not support the /services/<id>/ path.' },
     ],
   },
   {
-    tier: 'routing',
-    title: 'Routing',
-    description: "Hestia won't change these while the service is busy.",
+    id: 'run',
+    title: 'Lifecycle',
     fields: [
-      { key: 'upstream', label: 'Upstream', mono: true, wide: 's2' },
-      { key: 'port', label: 'Own port', kind: 'integer', nullable: true, unset: true, hint: 'Also serve it at the root of this port on Hestia, for apps that break under /services/<id>/. Leave empty for none.' },
+      { key: 'driver', tier: 'exec', label: 'Management', fallback: 'none' },
+      { key: 'start', tier: 'exec', label: 'Start command', kind: 'argv', nullable: true, unset: true, driverOnly: true, hint: 'Must exit once the service has been launched.' },
+      { key: 'stop', tier: 'exec', label: 'Stop command', kind: 'argv', nullable: true, unset: true, driverOnly: true },
+      { key: 'status', tier: 'exec', label: 'Status command', kind: 'argv', nullable: true, unset: true, driverOnly: true, empty: 'None', hint: 'Optional. Exit code 0 indicates that the service is running.' },
+    ],
+  },
+  {
+    id: 'sleep',
+    title: 'Idle policy',
+    fields: [
+      { key: 'idle_timeout_s', tier: 'tuning', label: 'Idle timeout', kind: 'duration', fallback: '900', nullable: true, driverOnly: true, empty: 'Disabled', hint: 'Time without requests before the service is stopped. Leave empty to disable.' },
+      { key: 'idle_command', tier: 'exec', label: 'Idle command', kind: 'argv', nullable: true, unset: true, driverOnly: true, empty: 'None', hint: 'Optional. Runs once before the idle timeout, for example to release GPU memory.' },
+      { key: 'idle_command_after_s', tier: 'tuning', label: 'Idle command delay', kind: 'duration', nullable: true, unset: true, driverOnly: true, empty: 'Not set', hint: 'Time without requests before the idle command runs. Must be shorter than the idle timeout.' },
+    ],
+  },
+  {
+    id: 'ready',
+    title: 'Readiness',
+    fields: [
+      { key: 'health_path', tier: 'tuning', label: 'Health path', fallback: '/', nullable: true, mono: true, empty: 'Disabled', hint: 'Path that responds when the service is available. Leave empty to disable.' },
       {
-        key: 'readiness', label: 'Ready when', nullable: true, unset: true,
+        key: 'readiness', tier: 'routing', label: 'Readiness check', nullable: true, unset: true,
         options: {
-          '': 'Automatic', http: 'Health path answers', tcp: 'Port accepts connections',
-          command: 'Status command exits 0', none: 'Start command exits 0',
+          '': 'Automatic', http: 'HTTP response from the health path', tcp: 'TCP connection',
+          command: 'Exit code 0 from the status command', none: 'Exit code 0 from the start command',
         },
-        hint: 'Automatic uses HTTP with a health path and TCP without one.',
+        hint: 'Automatic uses the health path if set, otherwise a TCP connection.',
       },
-    ],
-  },
-  {
-    tier: 'exec',
-    title: 'Commands',
-    description: 'Hestia passes each item in a command list as a separate argument.',
-    fields: [
-      { key: 'driver', label: 'Driver', fallback: 'none', options: { none: 'none', command: 'command' } },
-      { key: 'env', label: 'Environment passed', kind: 'env', fallback: '[]', driverOnly: true, tunnelToo: true, wide: 's2', hint: 'A JSON list of variable names, such as ["PATH"].' },
-      { key: 'start', label: 'Start', kind: 'argv', nullable: true, unset: true, driverOnly: true, wide: 's3', hint: 'A JSON list such as ["systemctl", "start", "my-service"].' },
-      { key: 'stop', label: 'Stop', kind: 'argv', nullable: true, unset: true, driverOnly: true, wide: 's3' },
-      { key: 'status', label: 'Status', kind: 'argv', nullable: true, unset: true, driverOnly: true, wide: 's3', hint: 'Leave empty for no status command.' },
-      { key: 'idle_command', label: 'Idle command', kind: 'argv', nullable: true, unset: true, driverOnly: true, wide: 's3', hint: 'A lighter step before sleep, such as freeing GPU memory. Set its delay under Sleep and limits.' },
-      { key: 'ssh_agent', label: 'Pass SSH agent', fallback: 'false', driverOnly: true, tunnelToo: true, options: { false: 'No', true: 'Yes' } },
+      { key: 'start_timeout_s', tier: 'tuning', label: 'Start timeout', kind: 'duration', fallback: '120', driverOnly: true, hint: 'Maximum time from the first request until the service is ready.' },
     ],
   },
 ]
 
-const fields = sections.flatMap(section => section.fields)
+/** Folded away: the defaults suit most services. */
+export const advanced: Section = {
+  id: 'advanced',
+  title: 'Advanced',
+  description: 'Timeouts, limits and exit codes',
+  fields: [
+    { key: 'timeouts.connect_s', tier: 'tuning', label: 'Connect timeout', kind: 'duration', fallback: '10', hint: 'Maximum time to establish a connection to the upstream.' },
+    { key: 'timeouts.read_s', tier: 'tuning', label: 'Read timeout', kind: 'duration', fallback: '600', nullable: true, empty: 'Disabled', hint: 'Maximum time without data from the upstream. Leave empty to disable.' },
+    { key: 'max_waiting', tier: 'tuning', label: 'Queue limit', kind: 'integer', fallback: '100', driverOnly: true, hint: 'Maximum number of requests waiting for the service to start. Further requests are rejected.' },
+    { key: 'command_timeout_s', tier: 'tuning', label: 'Command timeout', kind: 'duration', fallback: '60', driverOnly: true, hint: 'Maximum duration of a command before it is terminated.' },
+    { key: 'stop_confirm_s', tier: 'tuning', label: 'Stop confirmation timeout', kind: 'duration', fallback: '15', driverOnly: true, hint: 'Maximum time to confirm that the service has stopped.' },
+    { key: 'health_ok_status', tier: 'tuning', label: 'Healthy status codes', kind: 'codes', nullable: true, unset: true, empty: 'Any 2xx', hint: 'HTTP status codes that indicate readiness, for example 200, 401.' },
+    { key: 'stopped_exit_codes', tier: 'tuning', label: 'Stopped exit codes', kind: 'codes', fallback: '3', driverOnly: true, hint: 'Status command exit codes that indicate that the service is stopped.' },
+    { key: 'env', tier: 'exec', label: 'Environment variables', kind: 'env', fallback: '', driverOnly: true, tunnelToo: true, empty: 'None', hint: 'Names of the variables passed to commands, for example HOMELAB_TOKEN. Values are read from the gateway environment.' },
+    { key: 'ssh_agent', tier: 'exec', label: 'SSH agent access', fallback: 'false', driverOnly: true, tunnelToo: true, options: { false: 'Disabled', true: 'Enabled' }, hint: 'Allows commands to use the SSH agent of the gateway.' },
+  ],
+}
+
+const fields = [...sections, advanced].flatMap(section => section.fields)
+
+export const findField = (key: string) => fields.find(field => field.key === key)!
 
 /** True if `key` (`timeouts.read_s`) is a form field. */
 export const isFieldKey = (key: string) => fields.some(field => field.key === key)
-const sectionTier = new Map(sections.flatMap(section => section.fields.map(field => [field.key, section.tier] as const)))
 
-/** The field's edit tier: the server's per-key tier, else its section's. */
+/** The field's edit tier: the server's per-key tier, else its own. */
 export const fieldTier = (field: Field, tiers: ConfigView['tiers']): Tier => {
   const key = field.key.split('.')[0]
-  return (Object.hasOwn(tiers, key) ? tiers[key] : undefined) ?? sectionTier.get(field.key) ?? 'exec'
+  return (Object.hasOwn(tiers, key) ? tiers[key] : undefined) ?? field.tier
 }
 
 /** A driver-only field that doesn't apply under `driver`. `env` and `ssh_agent` still do on a service with a
@@ -118,14 +140,44 @@ export function fieldValue(definition: Definition, field: Field): string {
   if (raw === undefined) return field.fallback ?? ''
   if (raw === null && field.nullable) return ''
   if (field.key === 'health_path' && raw === '') return '/'
-  if (field.kind === 'argv') return JSON.stringify(raw, null, 2)
+  // A hand-written file can hold anything: what doesn't fit the field's format is shown as JSON.
+  if (Array.isArray(raw)) {
+    if (field.kind === 'argv' && raw.every(item => typeof item === 'string')) return formatArgv(raw)
+    if (field.kind === 'codes' || field.kind === 'env') return raw.join(', ')
+  }
   return typeof raw === 'string' ? raw : JSON.stringify(raw)
 }
+
+/** True if `value` differs from what Hestia uses when the key is left out. */
+export const isSet = (field: Field, value: string) => value !== fieldValue({}, field)
+
+const formKeys = new Set(['id', ...fields.map(field => field.key.split('.')[0])])
+
+/** What the definition sets that the form has no control for (`tunnel`, `tls_ca`, ...). */
+export const notInForm = (definition: Definition) =>
+  Object.keys(definition).filter(key => !formKeys.has(key) && definition[key] != null)
+
+/** The lifecycle the settings amount to, in a sentence or two; null for a service managed elsewhere. */
+export function describeService(value: (field: Field) => string, driver: string): string | null {
+  if (driver === 'none') return null
+  const get = (key: string) => value(findField(key))
+  const start = spokenSeconds(get('start_timeout_s'))
+  const stop = spokenSeconds(get('idle_timeout_s'))
+  const idle = get('idle_command').trim() ? spokenSeconds(get('idle_command_after_s')) : null
+  const starts = `The service starts on request${start ? `, with a timeout of ${start}` : ''}.`
+  const step = idle && `The idle command runs after ${idle} without requests`
+  if (get('idle_timeout_s').trim() === '') return `${starts} ${step ? step + '. ' : ''}Automatic stop is disabled.`
+  if (!stop) return starts
+  return `${starts} ${step ? `${step}, and the service stops after ${stop}` : `It stops after ${stop} without requests`}.`
+}
+
+/** Items separated by commas or spaces; brackets and quotes from a pasted list are ignored. */
+const listItems = (value: string) => value.replace(/^\s*\[|\]\s*$|["']/g, '').split(/[\s,]+/).filter(Boolean)
 
 function parseValue(field: Field, value: string): unknown {
   if (field.nullable && value === '') return null
   switch (field.kind) {
-    case 'number':
+    case 'duration':
     case 'integer': {
       const number = Number(value)
       if (!value.trim() || !Number.isFinite(number) || (field.kind === 'integer' && !Number.isSafeInteger(number))) {
@@ -133,22 +185,23 @@ function parseValue(field: Field, value: string): unknown {
       }
       return number
     }
-    case 'argv':
-    case 'codes':
+    case 'argv': {
+      const argv = parseArgv(value)
+      if (!argv.length) throw new Error('Enter a command.')
+      if (argv.includes('')) throw new Error('Empty arguments are not allowed.')
+      return argv
+    }
+    case 'codes': {
+      const codes = listItems(value).map(Number)
+      if (!codes.length || !codes.every(Number.isSafeInteger)) throw new Error('Enter whole numbers, separated by commas.')
+      return codes
+    }
     case 'env': {
-      let list: unknown
-      try {
-        list = JSON.parse(value)
-      } catch {
-        throw new Error('Enter a valid JSON list.')
+      const names = listItems(value)
+      if (!names.every(name => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name))) {
+        throw new Error('Enter variable names only, without values.')
       }
-      if (!Array.isArray(list)) throw new Error('Enter a JSON list.')
-      if (field.kind === 'codes' && !list.every(Number.isSafeInteger)) throw new Error('Enter a list of whole numbers.')
-      if (field.kind === 'argv' && !list.every(item => typeof item === 'string')) throw new Error('Enter each argument as a quoted string.')
-      if (field.kind === 'env' && !list.every(item => typeof item === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(item))) {
-        throw new Error('Enter variable names only. Values come from Hestia’s environment.')
-      }
-      return list
+      return names
     }
     default:
       return field.key === 'ssh_agent' ? value === 'true' : value

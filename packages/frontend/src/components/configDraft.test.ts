@@ -5,10 +5,10 @@ import {
   canRemove, canSave, draftReducer, emptyDraft, placeIssues, prepareWrite, reject, view, withoutFieldIssue, withoutIssues,
   type Busy, type Context, type DraftAction, type DraftState,
 } from './configDraft'
-import { sections, serializeDefinition, type Field, type Issues } from './configModel'
+import { findField, serializeDefinition, type Field, type Issues } from './configModel'
 
 const field = (key: string): Field => {
-  const f = sections.flatMap(s => s.fields).find(x => x.key === key)
+  const f = findField(key)
   if (!f) throw new Error(`no field ${key}`)
   return f
 }

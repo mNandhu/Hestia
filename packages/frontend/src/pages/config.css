@@ -17,7 +17,6 @@
 .config-errors { color: var(--fail-t); }
 .config-errors p { margin: 0; }
 .config-errors p + p { margin-top: 5px; }
-.config-driver-note { display: block; margin-top: 4px; }
 .config-field-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
 .config-edited { color: var(--change-t); font-size: 12px; font-weight: 600; }
 .config-form .field.edited :is(input, select, textarea):enabled {
@@ -27,6 +26,8 @@
 .config-form .field textarea {
   width: 100%;
   min-width: 0;
+  min-height: 36px;
+  field-sizing: content; /* as tall as the command */
   resize: vertical;
   border: 1px solid var(--field);
   background: var(--surface);
@@ -41,3 +42,56 @@
 .config-form .field .err { overflow-wrap: anywhere; }
 .config-head .rev { flex-basis: 100%; color: var(--ink-3); font-size: 12.5px; }
 .config-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-left: auto; }
+
+/* One setting per row: what it is on the left, the control on the right. */
+.config-form { container-type: inline-size; }
+.setting { grid-template-columns: minmax(0, 250px) minmax(0, 1fr); gap: 5px 32px; padding: 14px 0; border-top: 1px solid var(--line); }
+.sec > h2 + .setting { border-top: 0; }
+.config-form .sec { padding-block: 18px 8px; }
+.config-form .config-head { position: sticky; top: 65px; z-index: 2; padding-block: 14px; background: var(--surface); } /* under the top bar and fleet bar */
+.setting :is(input, select, textarea) { scroll-margin: 160px 0 60px; }
+.setting-about { display: grid; gap: 2px; align-content: start; padding-top: 6px; }
+.setting-name { font-size: 13px; font-weight: 500; }
+.setting-lock { color: var(--ink-3); align-self: center; line-height: 0; }
+.setting-lock .i { width: 13px; height: 13px; }
+.setting-control { display: grid; gap: 5px; align-content: start; min-width: 0; }
+.setting-control > :is(input, select) { max-width: 440px; }
+.setting-control > .short { max-width: 120px; }
+.setting-control ::placeholder { color: var(--ink-3); opacity: 1; }
+.duration { display: grid; grid-template-columns: 120px 120px; gap: 6px; }
+.choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.choice { display: flex; gap: 10px; padding: 10px 12px; border: 1px solid var(--line-2); cursor: pointer; }
+.choice:hover:not(:has(:disabled)) { border-color: var(--field); }
+.choice:has(:checked) { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.choice:has(:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
+.choice:has(:disabled) { cursor: not-allowed; color: var(--ink-3); }
+.choice .hint { font-weight: 400; }
+.choice b { display: block; font-weight: 500; }
+.config-form .choice input { width: 14px; height: 14px; flex-shrink: 0; margin-top: 3px; padding: 0; accent-color: var(--ink); clip-path: none; box-shadow: none; background: none; outline: 0; }
+[data-theme="night"] .choice input { color-scheme: dark; }
+.config-form .config-summary { padding-block: 16px; }
+.config-summary p { margin: 0; color: var(--ink-2); max-width: 90ch; text-wrap: pretty; }
+.config-summary p + p { margin-top: 8px; }
+.config-summary p.config-locked { display: flex; align-items: baseline; gap: 8px; color: var(--ink-3); font-size: 13px; }
+.config-locked .i { width: 13px; height: 13px; flex-shrink: 0; align-self: center; }
+.config-extra { margin: 0; padding: 10px 0 12px; color: var(--ink-3); font-size: 12.5px; }
+.config-extra .mono, .config-locked .mono { font-size: 12px; }
+.config-form .config-advanced { border-bottom: 0; padding-block: 0; }
+.config-advanced summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; padding: 18px 0; cursor: pointer; list-style: none; }
+.config-advanced summary::-webkit-details-marker { display: none; }
+.config-advanced summary::before { content: ""; width: 7px; height: 7px; align-self: center; border: solid var(--ink-2); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.config-advanced[open] summary::before { transform: rotate(45deg); }
+.config-advanced summary:focus-visible { outline: 2px solid var(--ink); outline-offset: -4px; }
+.config-advanced summary .desc { margin: 0; }
+
+@container (max-width: 620px) {
+  .setting { grid-template-columns: minmax(0, 1fr); }
+  .setting-about { padding-top: 0; }
+  .choices { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 520px) {
+  .config-form .config-head { top: 77px; } /* the tabs are on their own row */
+  .config-actions { width: 100%; flex-wrap: nowrap; justify-content: space-between; gap: 2px; }
+  .config-actions .btn { padding: 0 8px; gap: 6px; }
+}

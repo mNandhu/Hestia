@@ -9,13 +9,13 @@ const serviceApi = configApi + '/services/sleeper'
 test('saving one field changes exactly one line and preserves YAML comments', async ({ page, signIn, hestia }) => {
   await signIn(configPage)
   const before = await readFile(hestia.configPath, 'utf8')
-  const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
-  await expect(idle).toHaveValue('300')
-  await idle.fill('450')
+  const idle = page.getByLabel('Idle timeout', { exact: true })
+  await expect(idle).toHaveValue('5')
+  await idle.fill('7.5')
   await expect(idle).toHaveAccessibleDescription(/Edited/)
-  await idle.fill('300')
+  await idle.fill('5')
   await expect(idle).not.toHaveAccessibleDescription(/Edited/)
-  await idle.fill('450')
+  await idle.fill('7.5')
   const save = page.getByRole('button', { name: 'Save changes' })
   await expect(save).toBeInViewport()
   await save.click()
@@ -25,21 +25,51 @@ test('saving one field changes exactly one line and preserves YAML comments', as
   expect(await readFile(hestia.configPath, 'utf8')).toBe(before.replace('idle_timeout_s: 300', 'idle_timeout_s: 450'))
 })
 
-test('explains why lifecycle fields are disabled for a proxy-only service', async ({ page, signIn }) => {
+test('shows lifecycle settings only for a service Hestia runs', async ({ page, signIn }) => {
   await signIn('/config/passthrough')
-  const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
-  await expect(idle).toBeDisabled()
-  await expect(idle).toHaveAccessibleDescription(/Sleep and lifecycle limits require the command driver/)
-  await page.getByLabel('Driver', { exact: true }).selectOption('command')
-  await expect(idle).toBeEnabled()
-  await expect(idle).not.toHaveAccessibleDescription(/require the command driver/)
+  const idle = page.getByLabel('Idle timeout', { exact: true })
+  await expect(page.getByRole('radio', { name: /Proxy only/ })).toBeChecked()
+  await expect(idle).toHaveCount(0)
+  await page.getByRole('radio', { name: /On demand/ }).check()
+  await expect(idle).toHaveValue('15')
+  await expect(page.getByText(/It stops after 15 minutes without requests/)).toBeVisible()
+  await expect(page.getByLabel('Idle command delay', { exact: true })).toHaveCount(0)
+  await page.getByLabel('Idle command', { exact: true }).fill('./free.sh')
+  await expect(page.getByLabel('Idle command delay', { exact: true })).toBeVisible()
+})
+
+test('a command is edited as one line and saved as an argument list', async ({ page, signIn, hestia, request }) => {
+  await signIn(configPage)
+  const start = page.getByLabel('Start command', { exact: true })
+  await expect(start).toHaveValue(/^sh -c /)
+  await start.fill('ssh "gpu-box')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(start).toHaveAccessibleDescription(/Unclosed " quote/)
+  await expect(start).toBeFocused()
+  await start.fill('ssh gpu-box "cd app && ./run.sh"')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
+  await expect(start).toHaveValue('ssh gpu-box "cd app && ./run.sh"')
+  const saved = await request.get(configApi, { headers: { Authorization: `Bearer ${hestia.apiKey}` } })
+  expect((await saved.json()).services.sleeper.start).toEqual(['ssh', 'gpu-box', 'cd app && ./run.sh'])
+})
+
+test('advanced settings are folded, name what was changed, and open on an error', async ({ page, signIn }) => {
+  await signIn(configPage)
+  const queue = page.getByLabel('Queue limit', { exact: true })
+  await expect(page.getByText('Modified: Stopped exit codes')).toBeVisible()
+  await expect(queue).toBeHidden()
+  await page.getByLabel('Idle timeout', { exact: true }).fill('7.5')
+  await rejectWith(page, { sleeper: [{ loc: ['max_waiting'], msg: 'Input should be greater than 0' }] })
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(queue).toBeFocused()
 })
 
 test('a competing API write causes HTTP 412 and the changed-on-disk banner', async ({ page, signIn, hestia, request }) => {
   await signIn(configPage)
-  const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
-  await expect(idle).toHaveValue('300')
-  await idle.fill('450')
+  const idle = page.getByLabel('Idle timeout', { exact: true })
+  await expect(idle).toHaveValue('5')
+  await idle.fill('7.5')
 
   const headers = { Authorization: `Bearer ${hestia.apiKey}` }
   const current = await request.get(configApi, { headers })
@@ -66,13 +96,13 @@ test('a competing API write causes HTTP 412 and the changed-on-disk banner', asy
   await page.getByRole('button', { name: 'Save changes' }).click()
   expect((await stale).status()).toBe(412)
   await expect(page.getByText('hestia.yml changed on disk.', { exact: true })).toBeVisible()
-  await expect(idle).toHaveValue('450')
+  await expect(idle).toHaveValue('7.5')
 })
 
 test('leaving a dirty config form asks whether to discard the edits', async ({ page, signIn }) => {
   await signIn(configPage)
-  const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
-  await idle.fill('450')
+  const idle = page.getByLabel('Idle timeout', { exact: true })
+  await idle.fill('7.5')
   const services = page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Services' })
   const dialog = page.getByRole('dialog')
 
@@ -80,7 +110,7 @@ test('leaving a dirty config form asks whether to discard the edits', async ({ p
   await expect(dialog).toContainText('Discard your changes to hestia.yml?')
   await dialog.getByRole('button', { name: 'Keep editing' }).click()
   await expect(page).toHaveURL(/\/config\/sleeper$/)
-  await expect(idle).toHaveValue('450')
+  await expect(idle).toHaveValue('7.5')
 
   await services.click()
   await dialog.getByRole('button', { name: 'Discard changes' }).click()
@@ -124,9 +154,9 @@ async function rejectWith(page: Page, issues: Record<string, { loc: string[]; ms
 
 test('a 422 on the open service marks its fields and moves focus to the first one', async ({ page, signIn }) => {
   await signIn(configPage)
-  const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
+  const idle = page.getByLabel('Idle timeout', { exact: true })
   const upstream = page.getByLabel('Upstream', { exact: true })
-  await idle.fill('450')
+  await idle.fill('7.5')
   await rejectWith(page, { sleeper: [
     { loc: ['upstream'], msg: 'Input should be a valid URL' },
     { loc: ['idle_timeout_s'], msg: 'Input should be greater than 0' },
@@ -142,7 +172,7 @@ test('a 422 on the open service marks its fields and moves focus to the first on
   await expect(page.getByRole('navigation', { name: 'Services in hestia.yml' }).getByRole('link', { name: /sleeper/ })).toContainText('2 errors')
 
   // Editing a field clears its own error only.
-  await idle.fill('500')
+  await idle.fill('8')
   await expect(idle).not.toHaveAttribute('aria-invalid', 'true')
   await expect(upstream).toHaveAttribute('aria-invalid', 'true')
 })
@@ -152,8 +182,8 @@ test('a 422 on another service shows its badge in the picker, and discarding cle
   const picker = page.getByRole('navigation', { name: 'Services in hestia.yml' })
   const sleeper = picker.getByRole('link', { name: /sleeper/ })
   const broken = picker.getByRole('link', { name: /broken/ })
-  const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
-  await idle.fill('450')
+  const idle = page.getByLabel('Idle timeout', { exact: true })
+  await idle.fill('7.5')
   await rejectWith(page, {
     broken: [{ loc: ['max_waiting'], msg: 'Input should be greater than 0' }],
     sleeper: [{ loc: ['idle_timeout_s'], msg: 'Input should be greater than 0' }],
@@ -173,8 +203,8 @@ test('a 422 on another service shows its badge in the picker, and discarding cle
 
 test('a 422 that names only another service points at the picker and leaves focus alone', async ({ page, signIn }) => {
   await signIn(configPage)
-  const idle = page.getByLabel('Sleep after idle (s)', { exact: true })
-  await idle.fill('450')
+  const idle = page.getByLabel('Idle timeout', { exact: true })
+  await idle.fill('7.5')
   await rejectWith(page, { broken: [{ loc: ['max_waiting'], msg: 'Input should be greater than 0' }] })
   await page.getByRole('button', { name: 'Save changes' }).click()
   await expect(page.getByText('Fix the service definitions marked in the picker.')).toBeVisible()

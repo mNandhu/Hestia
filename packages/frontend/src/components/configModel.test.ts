@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { ConfigSnapshot } from '../api/queries'
-import { buildDefinition, definitionForWrite, fieldValue, sections, serializeDefinition, type Definition, type Field } from './configModel'
+import { buildDefinition, definitionForWrite, describeService, fieldValue, findField, isSet, notInForm, serializeDefinition, type Definition, type Field } from './configModel'
 
 const field = (key: string) => {
-  const f = sections.flatMap(s => s.fields).find(x => x.key === key)
+  const f = findField(key)
   if (!f) throw new Error(`no field ${key}`)
   return f satisfies Field
 }
@@ -81,11 +81,19 @@ describe('parsing a field', () => {
 
   it('reads lists and says what is wrong with them', () => {
     expect(build({ start: '["systemctl", "start", "x"]' }).body).toEqual({ start: ['systemctl', 'start', 'x'] })
-    expect(build({ start: 'systemctl' }).errors.start).toBe('Enter a valid JSON list.')
-    expect(build({ start: '{}' }).errors.start).toBe('Enter a JSON list.')
-    expect(build({ start: '[1]' }).errors.start).toBe('Enter each argument as a quoted string.')
-    expect(build({ stopped_exit_codes: '[3.5]' }).errors.stopped_exit_codes).toBe('Enter a list of whole numbers.')
-    expect(build({ env: '["1BAD"]' }).errors.env).toMatch(/variable names/)
+    expect(build({ start: 'ssh gpu-box "cd app && ./run.sh"' }).body).toEqual({ start: ['ssh', 'gpu-box', 'cd app && ./run.sh'] })
+    expect(build({ start: 'ssh "x' }).errors.start).toBe('Unclosed " quote.')
+    expect(build({ start: '  ' }).errors.start).toBe('Enter a command.')
+    expect(build({ start: 'a ""' }).errors.start).toBe('Empty arguments are not allowed.')
+    expect(build({ stopped_exit_codes: '1, 3 4' }).body).toEqual({ stopped_exit_codes: [1, 3, 4] })
+    expect(build({ stopped_exit_codes: '[3]' }).body).toEqual({ stopped_exit_codes: [3] })
+    for (const bad of ['3.5', '', 'x']) {
+      expect(build({ stopped_exit_codes: bad }).errors.stopped_exit_codes).toBe('Enter whole numbers, separated by commas.')
+    }
+    expect(build({ env: 'TOKEN, PATH' }).body).toEqual({ env: ['TOKEN', 'PATH'] })
+    expect(build({ env: '' }).body).toEqual({ env: [] })
+    expect(build({ env: '1BAD' }).errors.env).toMatch(/variable names/)
+    expect(build({ env: 'TOKEN=secret' }).errors.env).toMatch(/variable names/)
   })
 
   it('writes dotted fields into their parent, keeping its siblings', () => {
@@ -117,10 +125,10 @@ describe('formatting a field', () => {
     expect(fieldValue({ idle_timeout_s: null }, field('idle_timeout_s'))).toBe('')
   })
 
-  it('shows an empty health path as /, and lists as JSON', () => {
+  it('shows an empty health path as /, and lists as text', () => {
     expect(fieldValue({ health_path: '' }, field('health_path'))).toBe('/')
-    expect(fieldValue({ stopped_exit_codes: [3, 4] }, field('stopped_exit_codes'))).toBe('[3,4]')
-    expect(fieldValue({ start: ['a', 'b'] }, field('start'))).toBe('[\n  "a",\n  "b"\n]')
+    expect(fieldValue({ stopped_exit_codes: [3, 4] }, field('stopped_exit_codes'))).toBe('3, 4')
+    expect(fieldValue({ start: ['a', 'b'] }, field('start'))).toBe('a b')
   })
 
   it('reads dotted fields from their parent', () => {
@@ -129,8 +137,32 @@ describe('formatting a field', () => {
   })
 
   it('round-trips: formatting a value then parsing it gives the same definition', () => {
-    const base: Definition = { idle_timeout_s: 120, max_waiting: 3, stopped_exit_codes: [3], timeouts: { read_s: 9 } }
-    const edits = Object.fromEntries(['idle_timeout_s', 'max_waiting', 'stopped_exit_codes', 'timeouts.read_s'].map(k => [k, fieldValue(base, field(k))]))
+    const base: Definition = { start: ['sh', '-c', 'a "$B"'], env: ['TOKEN'], idle_timeout_s: 120, max_waiting: 3, stopped_exit_codes: [3], timeouts: { read_s: 9 } }
+    const edits = Object.fromEntries(['start', 'env', 'idle_timeout_s', 'max_waiting', 'stopped_exit_codes', 'timeouts.read_s'].map(k => [k, fieldValue(base, field(k))]))
     expect(buildDefinition({}, edits).body).toEqual(base)
+  })
+})
+
+describe('the summary', () => {
+  const describe_ = (definition: Definition) => describeService(f => fieldValue(definition, f), String(definition.driver ?? 'none'))
+
+  it('says what the settings add up to', () => {
+    expect(describe_({})).toBeNull()
+    expect(describe_({ driver: 'command' }))
+      .toBe('The service starts on request, with a timeout of 2 minutes. It stops after 15 minutes without requests.')
+    expect(describe_({ driver: 'command', start_timeout_s: 300, idle_command: ['x'], idle_command_after_s: 900, idle_timeout_s: 1800 }))
+      .toBe('The service starts on request, with a timeout of 5 minutes. The idle command runs after 15 minutes without requests, and the service stops after 30 minutes.')
+    expect(describe_({ driver: 'command', idle_timeout_s: null })).toMatch(/Automatic stop is disabled\.$/)
+  })
+
+  it('leaves out what is not a valid duration yet', () => {
+    const value = (f: Field) => ['idle_timeout_s', 'start_timeout_s'].includes(f.key) ? 'abc' : fieldValue({}, f)
+    expect(describeService(value, 'command')).toBe('The service starts on request.')
+  })
+
+  it('knows what differs from the defaults and what the form can’t show', () => {
+    expect(isSet(field('stopped_exit_codes'), '3')).toBe(false)
+    expect(isSet(field('stopped_exit_codes'), '1')).toBe(true)
+    expect(notInForm({ upstream: 'http://u', timeouts: { read_s: 1 }, tunnel: ['ssh'], tls_ca: null, rewrite_origin: true })).toEqual(['tunnel', 'rewrite_origin'])
   })
 })

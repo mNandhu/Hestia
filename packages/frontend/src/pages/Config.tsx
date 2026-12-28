@@ -140,7 +140,12 @@ function Editor({ selected, config, query, issues, setIssues }: {
   }
 
   function focusError() {
-    requestAnimationFrame(() => form.current?.querySelector<HTMLElement>('[aria-invalid="true"]:enabled')?.focus())
+    requestAnimationFrame(() => {
+      const field = form.current?.querySelector<HTMLElement>('[aria-invalid="true"]:enabled')
+      const folded = field?.closest('details')
+      if (folded) folded.open = true // the user may have closed it over an error
+      field?.focus()
+    })
   }
 
   function rejected(error: unknown) {

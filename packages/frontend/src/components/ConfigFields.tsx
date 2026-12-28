@@ -1,63 +1,138 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Icon } from '../ui/icon'
-import { fieldTier, fieldValue, needsDriver, sections, tierAllowed, type ConfigView, type Definition, type Field, type Values } from './configModel'
+import {
+  advanced, describeService, fieldTier, fieldValue, findField, isSet, needsDriver, notInForm, sections, tierAllowed,
+  type ConfigView, type Definition, type Field, type Section, type Values,
+} from './configModel'
+import { joinSeconds, splitSeconds, type Unit } from './duration'
 
-export function ConfigField({ name, label, wide, hint, error, edited, disabledReasonId, children }: {
+type ControlProps = { id: string; 'aria-invalid': boolean; 'aria-describedby'?: string }
+
+const LOCKED_ID = 'config-locked'
+
+/** One setting: its name and what it does on the left, the control on the right. */
+export function ConfigField({ name, label, hint, error, edited, locked, group, children }: {
   name: string
   label: string
-  wide?: string
   hint?: string
   error?: string
   edited?: boolean
-  disabledReasonId?: string
-  children: (props: { id: string; 'aria-invalid': boolean; 'aria-describedby'?: string }) => ReactNode
+  locked?: boolean
+  /** The control is several inputs (radios): label them as a group. */
+  group?: boolean
+  children: (props: ControlProps) => ReactNode
 }) {
   const id = 'config-' + name
+  const describedBy = [error && id + '-err', locked && LOCKED_ID, hint && id + '-help', edited && id + '-edited']
+    .filter(Boolean).join(' ') || undefined
   return (
-    <div className={`field${wide ? ' ' + wide : ''}${error ? ' bad' : ''}${edited ? ' edited' : ''}`}>
-      <div className="config-field-label">
-        <label htmlFor={id}>{label}</label>
-        {edited && <span className="config-edited" id={id + '-edited'}>Edited</span>}
+    <div className={`field setting${error ? ' bad' : ''}${edited ? ' edited' : ''}`}
+      {...group && { role: 'radiogroup', 'aria-labelledby': id + '-label', 'aria-describedby': describedBy }}>
+      <div className="setting-about">
+        <div className="config-field-label">
+          {group ? <span className="setting-name" id={id + '-label'}>{label}</span> : <label htmlFor={id}>{label}</label>}
+          {locked && <span className="setting-lock" title="Read-only: edit hestia.yml"><Icon name="lock" /></span>}
+          {edited && <span className="config-edited" id={id + '-edited'}>Edited</span>}
+        </div>
+        {hint && <span id={id + '-help'} className="hint">{hint}</span>}
       </div>
-      {children({
-        id,
-        'aria-invalid': Boolean(error),
-        'aria-describedby': [error && id + '-err', disabledReasonId, hint && !error && id + '-help', edited && id + '-edited']
-          .filter(Boolean).join(' ') || undefined,
-      })}
-      {error && <span id={id + '-err'} className="err">{error}</span>}
-      {hint && <span id={id + '-help'} className="hint" hidden={!!error}>{hint}</span>}
+      <div className="setting-control">
+        {children({ id, 'aria-invalid': Boolean(error), 'aria-describedby': describedBy })}
+        {error && <span id={id + '-err'} className="err">{error}</span>}
+      </div>
     </div>
   )
 }
 
-function Control({ field, value, error, edited, disabled, disabledReasonId, change }: {
+function DurationInput({ props, value, label, disabled, empty, change }: {
+  props: ControlProps
+  value: string
+  label: string
+  disabled: boolean
+  empty?: string
+  change: (value: string) => void
+}) {
+  // The unit is the form's own: keep it while typing, and start over when the value changes from outside
+  // (discard, reload).
+  const [shown, setShown] = useState(() => ({ value, ...splitSeconds(value) }))
+  const current = shown.value === value ? shown : { value, ...splitSeconds(value) }
+  function update(text: string, unit: Unit) {
+    const next = joinSeconds(text, unit)
+    setShown({ value: next, text, unit })
+    change(next)
+  }
+  return (
+    <div className="duration">
+      <input {...props} value={current.text} disabled={disabled} placeholder={empty} inputMode="decimal"
+        autoComplete="off" onChange={event => update(event.target.value, current.unit)} />
+      <select aria-label={`${label}, unit`} value={current.unit} disabled={disabled}
+        onChange={event => update(current.text, event.target.value as Unit)}>
+        <option value="s">seconds</option>
+        <option value="min">minutes</option>
+        <option value="h">hours</option>
+      </select>
+    </div>
+  )
+}
+
+const drivers = [
+  { value: 'none', title: 'Proxy only', text: 'Requests are forwarded. The service is managed externally.' },
+  { value: 'command', title: 'On demand', text: 'The service is started on request and stopped when idle.' },
+]
+
+function DriverChoice({ props, value, disabled, change }: {
+  props: ControlProps
+  value: string
+  disabled: boolean
+  change: (value: string) => void
+}) {
+  return (
+    <div className="choices">
+      {drivers.map(driver => (
+        <label className="choice" key={driver.value}>
+          <input type="radio" name="config-driver" value={driver.value} checked={value === driver.value} disabled={disabled}
+            aria-invalid={props['aria-invalid']} aria-describedby={`${props.id}-${driver.value}`} onChange={() => change(driver.value)} />
+          <span><b>{driver.title}</b><span className="hint" id={`${props.id}-${driver.value}`}>{driver.text}</span></span>
+        </label>
+      ))}
+    </div>
+  )
+}
+
+function Control({ field, value, error, edited, locked, disabled, change }: {
   field: Field
   value: string
   error?: string
   edited: boolean
+  locked: boolean
   disabled: boolean
-  disabledReasonId?: string
   change: (field: Field, value: string) => void
 }) {
+  const set = (next: string) => change(field, next)
   return (
-    <ConfigField name={field.key} label={field.label} wide={field.wide} hint={field.hint} error={error}
-      edited={edited} disabledReasonId={disabledReasonId}>
+    <ConfigField name={field.key} label={field.label} hint={field.hint} error={error} edited={edited} locked={locked}
+      group={field.key === 'driver'}>
       {props => {
+        if (field.key === 'driver') return <DriverChoice props={props} value={value} disabled={disabled} change={set} />
+        if (field.kind === 'duration') {
+          return <DurationInput props={props} value={value} label={field.label} disabled={disabled} empty={field.empty} change={set} />
+        }
         const common = { ...props, value, disabled }
         if (field.options) return (
-          <select {...common} onChange={event => change(field, event.target.value)}>
+          <select {...common} onChange={event => set(event.target.value)}>
             {!Object.hasOwn(field.options, value) && <option value={value}>{value}</option>}
             {Object.entries(field.options).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
         )
         if (field.kind === 'argv') return (
-          <textarea {...common} className="mono" rows={4} spellCheck={false} onChange={event => change(field, event.target.value)} />
+          <textarea {...common} className="mono" rows={1} spellCheck={false} placeholder={field.empty}
+            onChange={event => set(event.target.value)} />
         )
+        const mono = field.mono || field.kind === 'env' || field.kind === 'codes'
         return (
-          <input {...common} className={field.mono || field.kind === 'env' || field.kind === 'codes' ? 'mono' : undefined}
-            inputMode={field.kind === 'number' ? 'decimal' : field.kind === 'integer' ? 'numeric' : undefined}
-            spellCheck={false} autoComplete="off" onChange={event => change(field, event.target.value)} />
+          <input {...common} className={`${mono ? 'mono' : ''}${field.kind === 'integer' ? ' short' : ''}`} placeholder={field.empty}
+            inputMode={field.kind === 'integer' ? 'numeric' : undefined}
+            spellCheck={false} autoComplete="off" onChange={event => set(event.target.value)} />
         )
       }}
     </ConfigField>
@@ -74,45 +149,71 @@ export function ConfigFields({ config, base, edits, id, setId, errors, disabled,
   disabled: boolean
   change: (field: Field, value: string) => void
 }) {
-  const driver = edits.driver ?? base.driver ?? 'none'
-  return sections.map(section => {
-    const locked = !tierAllowed(section.tier, config.edit_level)
-    const descId = `config-${section.tier}-desc`
-    const driverNoteId = `config-${section.tier}-driver-note`
-    const showDriverNote = !locked && section.fields.some(field => needsDriver(field, driver, base))
-    return (
-      <section className="sec" key={section.tier}>
-        <h2>{section.title} {locked && <span className="lock"><Icon name="lock" /> Locked</span>}</h2>
-        <p className="desc" id={descId}>
-          {locked
-            ? <>The server uses <span className="mono">HESTIA_CONFIG_EDITS={config.edit_level}</span>. Edit hestia.yml to change these fields.</>
-            : section.description}
-          {showDriverNote && <span className="config-driver-note" id={driverNoteId}>
-            {section.tier === 'tuning'
-              ? 'Sleep and lifecycle limits require the command driver.'
-              : edits.driver === 'none'
-                ? 'Saving removes the lifecycle commands and limits for this service.'
-                : 'Services that are not managed do not run lifecycle commands.'}
-          </span>}
-        </p>
-        <div className="fields">
-          {section.tier === 'routing' && setId && (
-            <ConfigField name="id" label="Service ID" error={errors.id} wide="s3" hint="Use lowercase letters, digits and hyphens."
-              edited={id !== ''} disabledReasonId={locked ? descId : undefined}>
-              {props => <input {...props} className="mono" value={id} disabled={disabled || locked}
-                autoComplete="off" spellCheck={false} onChange={event => setId(event.target.value)} />}
-            </ConfigField>
+  const value = (field: Field) => edits[field.key] ?? fieldValue(base, field)
+  const driver = value(findField('driver'))
+  const locked = (field: Field) => !tierAllowed(fieldTier(field, config.tiers), config.edit_level)
+  const anyLocked = !tierAllowed('exec', config.edit_level)
+  const applies = (field: Field) => !needsDriver(field, driver, base)
+    && (field.key !== 'idle_command_after_s' || value(field) !== '' || value(findField('idle_command')).trim() !== '')
+  // A setting that doesn't apply is left out, unless the server complains about it.
+  const shown = (section: Section) => section.fields.filter(field => applies(field) || Object.hasOwn(errors, field.key))
+  const controls = (section: Section) => shown(section).map(field => (
+    <Control key={field.key} field={field} value={value(field)} error={errors[field.key]}
+      edited={Object.hasOwn(edits, field.key)} locked={locked(field)} disabled={disabled || locked(field)} change={change} />
+  ))
+  const summary = describeService(value, driver)
+  const extra = notInForm(base)
+  const more = shown(advanced)
+  const changed = more.filter(field => isSet(field, value(field)))
+  const moreErrors = more.some(field => Object.hasOwn(errors, field.key))
+  const [open, setOpen] = useState(false)
+
+  return (
+    <>
+      {(summary || anyLocked) && (
+        <div className="sec config-summary">
+          {summary && <p>{summary}</p>}
+          {anyLocked && (
+            <p className="config-locked" id={LOCKED_ID}>
+              <Icon name="lock" /> <span>{config.edit_level === 'off' ? 'All settings' : 'Settings marked with a lock'} are
+                read-only (<span className="mono">HESTIA_CONFIG_EDITS={config.edit_level}</span>). Edit hestia.yml to change them.</span>
+            </p>
           )}
-          {section.fields.map(field => {
-            const tier = fieldTier(field, config.tiers)
-            const offDriver = needsDriver(field, driver, base)
-            return <Control key={field.key} field={field} value={edits[field.key] ?? fieldValue(base, field)}
-              error={errors[field.key]} edited={Object.hasOwn(edits, field.key)}
-              disabled={disabled || offDriver || !tierAllowed(tier, config.edit_level)}
-              disabledReasonId={locked ? descId : offDriver && showDriverNote ? driverNoteId : undefined} change={change} />
-          })}
         </div>
-      </section>
-    )
-  })
+      )}
+      {sections.map(section => {
+        const fields = controls(section)
+        if (!fields.length) return null
+        return (
+          <section className="sec" key={section.id}>
+            <h2>{section.title}</h2>
+            {section.id === 'address' && setId && (
+              <ConfigField name="id" label="Service ID" error={errors.id} hint="Used in the path /services/<id>/. Lowercase letters, digits and hyphens."
+                edited={id !== ''} locked={!tierAllowed('routing', config.edit_level)}>
+                {props => <input {...props} className="mono" value={id} disabled={disabled || !tierAllowed('routing', config.edit_level)}
+                  autoComplete="off" spellCheck={false} onChange={event => setId(event.target.value)} />}
+              </ConfigField>
+            )}
+            {fields}
+            {section.id === 'address' && extra.length > 0 && (
+              <p className="config-extra">Additional settings in hestia.yml: {extra.map((key, index) => <span key={key}>{index > 0 && ', '}<span className="mono">{key}</span></span>)}. These are preserved when saving.</p>
+            )}
+            {section.id === 'run' && edits.driver === 'none' && (
+              <p className="config-extra">Saving removes the commands and idle settings of this service.</p>
+            )}
+            {section.id === 'run' && driver !== 'none' && (
+              <p className="config-extra">Commands run without a shell. Variables, pipes and <span className="mono">&amp;&amp;</span> require a quoted <span className="mono">ssh</span> or <span className="mono">sh -c</span> argument.</p>
+            )}
+          </section>
+        )
+      })}
+      <details className="sec config-advanced" open={open || moreErrors} onToggle={event => setOpen(event.currentTarget.open)}>
+        <summary>
+          <h2>{advanced.title}</h2>
+          <span className="desc">{changed.length ? `Modified: ${changed.map(field => field.label).join(', ')}` : advanced.description}</span>
+        </summary>
+        {controls(advanced)}
+      </details>
+    </>
+  )
 }

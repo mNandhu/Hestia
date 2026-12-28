@@ -174,8 +174,13 @@ instead of the sparkle.
   alert with its hint and backoff; stats (in flight, queued of limit, sleeps in, last
   start, requests); start/stop history ("Woke up: a request came in, took 6.8 s");
   settings summary with a health check button.
-- Config: service list (sprites, error counts), form in three sections by edit
-  tier (sleep and limits, routing, commands); locked tiers greyed with the reason;
+- Config: service list (sprites, error counts), then the form. It opens with a
+  sentence saying what the settings add up to, followed by one setting per row (name and
+  purpose left, control right) grouped by decision: address, lifecycle, idle policy,
+  readiness. Wording is formal and impersonal: standard terms, no "it" or "you". Timeouts, limits and exit codes fold under Advanced,
+  whose line names the ones changed from their defaults. Settings that don't apply are
+  left out. Durations are a number and a unit, commands one line with shell quoting.
+  Fields above the edit level are disabled with a lock and one explanation at the top;
   per-field errors; the "changed on disk, reload" banner; both revisions in the
   form header when the form revision differs from the known running revision.
 - Activity: one 6-hour lane per managed service, stacked on a shared time axis, so
