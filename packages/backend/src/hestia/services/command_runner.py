@@ -14,7 +14,7 @@ from typing import BinaryIO, Literal
 
 from hestia.services.driver_base import OperationError
 
-CommandPurpose = Literal["start", "stop", "status"]
+CommandPurpose = Literal["start", "stop", "status", "idle"]
 
 _TAIL_BYTES = 16 * 1024
 _DRAIN_S = 0.5

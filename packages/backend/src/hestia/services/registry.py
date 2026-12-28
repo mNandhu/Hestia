@@ -48,6 +48,8 @@ DRIVER_OPTIONS = frozenset(
         "ssh_agent",
         "stopped_exit_codes",
         "idle_timeout_s",
+        "idle_command",
+        "idle_command_after_s",
         "start_timeout_s",
         "stop_confirm_s",
         "max_waiting",
@@ -75,6 +77,7 @@ FIELD_TIERS: dict[str, EditTier] = {
     "stopped_exit_codes": "tuning",
     "command_timeout_s": "tuning",
     "idle_timeout_s": "tuning",
+    "idle_command_after_s": "tuning",
     "start_timeout_s": "tuning",
     "stop_confirm_s": "tuning",
     "max_waiting": "tuning",
@@ -96,6 +99,7 @@ FIELD_TIERS: dict[str, EditTier] = {
     "start": "exec",
     "stop": "exec",
     "status": "exec",
+    "idle_command": "exec",
     "env": "exec",
     "ssh_agent": "exec",
     "tunnel": "exec",
@@ -204,6 +208,10 @@ class Service(BaseModel):
     ssh_agent: bool = False
     # Stop once idle for this long. None = never idle-stop.
     idle_timeout_s: float | None = Field(default=900.0, gt=0)
+    # Run once per idle period, after this long idle, while the service stays
+    # up: a lighter step before the idle stop, e.g. freeing GPU memory (D33).
+    idle_command: Argv | None = None
+    idle_command_after_s: float | None = Field(default=None, gt=0)
     # Max time from a request's arrival until the service is ready (D21).
     start_timeout_s: float = Field(default=120.0, gt=0)
     # After stop exits 0, how long to wait for an observation of `stopped` (D11).
@@ -239,7 +247,7 @@ class Service(BaseModel):
             raise ValueError("must not contain control characters")
         return v if v.startswith("/") else "/" + v
 
-    @field_validator("start", "stop", "status", "tunnel")
+    @field_validator("start", "stop", "status", "idle_command", "tunnel")
     @classmethod
     def _nonempty_argv(cls, v: Argv | None) -> Argv | None:
         return _argv(v)
@@ -295,6 +303,14 @@ class Service(BaseModel):
             missing = [f for f in ("start", "stop") if getattr(self, f) is None]
             if missing:
                 raise ValueError(f"driver 'command' needs {' and '.join(missing)}")
+        if (self.idle_command is None) != (self.idle_command_after_s is None):
+            raise ValueError("idle_command and idle_command_after_s go together")
+        if (
+            self.idle_command_after_s is not None
+            and self.idle_timeout_s is not None
+            and self.idle_command_after_s >= self.idle_timeout_s
+        ):
+            raise ValueError("idle_command_after_s must be less than idle_timeout_s")
         mode = self.readiness_mode
         if mode == "http" and self.health_path is None:
             raise ValueError("readiness 'http' needs a health_path")
@@ -340,6 +356,7 @@ class Service(BaseModel):
             self.start,
             self.stop,
             self.status,
+            self.idle_command,
             tuple(self.env),
             self.ssh_agent,
             self.readiness_mode,

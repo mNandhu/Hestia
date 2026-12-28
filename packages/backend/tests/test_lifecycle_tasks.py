@@ -9,11 +9,16 @@ class _Lifecycle:
         self.fail = fail
         self.calls: list[float] = []
         self.rechecks: list[float] = []
+        self.idle_checks = 0
 
     async def stop_if_idle(self, idle_timeout_s: float) -> bool:
         self.calls.append(idle_timeout_s)
         if self.fail:
             raise RuntimeError("boom")
+        return False
+
+    async def run_idle_command_if_due(self) -> bool:
+        self.idle_checks += 1
         return False
 
     async def recheck_if_due(self, idle_timeout_s: float) -> bool:
@@ -46,3 +51,5 @@ async def test_idle_monitor_keeps_going_past_a_failing_service():
     # No stop claimed: an `unknown` service may be due a fresh look instead.
     assert set(ok.lifecycle.rechecks) == {2.0}
     assert no_driver.lifecycle.calls == [] and never.lifecycle.calls == []
+    # The idle command doesn't depend on an idle stop being configured.
+    assert never.lifecycle.idle_checks >= 3 and no_driver.lifecycle.idle_checks == 0

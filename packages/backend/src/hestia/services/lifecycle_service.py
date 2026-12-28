@@ -224,6 +224,10 @@ class ServiceLifecycle:
         self._generation = 0
         self._waiting = 0
         self._op: _Operation | None = None
+        # The idle command (D33): its task while it runs, and the activity time
+        # of the idle period it last ran for (once per period).
+        self._idle_task: asyncio.Task | None = None
+        self._idle_ran_for: float | None = None
         self._last_observation: ObserveResult | None = None
         self._last_error: OperationError | None = None
         self._ready_assumed = False
@@ -544,11 +548,57 @@ class ServiceLifecycle:
                 # Woken waiters not yet holding their lease: not idle, and
                 # stopping now would starve them.
                 or self._waiting
+                # Bounded by its own timeouts; the next tick tries again.
+                or self._idle_task is not None
                 or self._activity.idle_for(now) < idle_timeout_s
             ):
                 return False
             self._claim_stop(force=False, trigger="idle")
             return True
+
+    async def run_idle_command_if_due(self, now: float | None = None) -> bool:
+        """For the idle monitor: launch the `idle_command` (D33) if the service
+        is `ready`, unused (as for an idle stop) for `idle_command_after_s`,
+        and it hasn't run in this idle period. Success or failure, it runs
+        once per period and never moves the state or the idle clock. It isn't
+        an operation: requests are served as usual while it runs."""
+        service = self.service
+        after = service.idle_command_after_s
+        if not self._managed or service.idle_command is None or after is None:
+            return False
+        async with self._lock:
+            if (
+                self._closed
+                or self._relinquished
+                or self._state is not LifecycleState.READY
+                or self._op is not None
+                or self._activity.in_flight
+                or self._waiting
+                or self._idle_task is not None
+                or self._idle_ran_for == self._activity.last_activity
+                or self._activity.idle_for(now) < after
+            ):
+                return False
+            self._idle_ran_for = self._activity.last_activity
+            self._idle_task = asyncio.get_running_loop().create_task(
+                self._run_idle_command(), name=f"hestia:{service.id}:idle"
+            )
+            return True
+
+    async def _run_idle_command(self) -> None:
+        try:
+            await self._driver.idle()
+        except OperationError as e:
+            # Not `last_error`: the service itself is fine. The output can hold
+            # secrets, so only the exit code is logged (D16).
+            code = "" if e.exit_code is None else f" (exit {e.exit_code})"
+            log.warning("%s: idle command: %s%s", self.service.id, e, code)
+        except Exception:
+            log.exception("%s: idle command crashed", self.service.id)
+        else:
+            log.info("%s: idle command done", self.service.id)
+        finally:
+            self._idle_task = None
 
     async def recheck_if_due(
         self, idle_timeout_s: float, now: float | None = None
@@ -622,8 +672,12 @@ class ServiceLifecycle:
         self._relinquished = True
 
     async def aclose(self) -> None:
-        """Shutdown: cancel the running operation, if any."""
+        """Shutdown: cancel the running operation and idle command, if any."""
         self._closed = True
+        if self._idle_task is not None:
+            idle = self._idle_task
+            idle.cancel()
+            await asyncio.wait([idle])
         op = self._op
         if op is None or op.task is None:
             return

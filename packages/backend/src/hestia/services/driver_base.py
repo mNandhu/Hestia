@@ -95,6 +95,10 @@ class Driver(Protocol):
         """Ask the service to stop and return. Raises OperationError."""
         ...
 
+    async def idle(self) -> None:
+        """Run the service's `idle_command` (D33). Raises OperationError."""
+        ...
+
     async def status(self, deadline: float | None = None) -> ObserveResult | None:
         """Run the `status` command if there is one, else None. `deadline`
         (`time.monotonic()`) bounds the wait for a command slot and the run.
@@ -159,6 +163,9 @@ class NoneDriver:
 
     async def stop(self) -> None:
         raise RuntimeError("driver 'none' cannot stop a service")
+
+    async def idle(self) -> None:
+        raise RuntimeError("driver 'none' has no idle command")
 
     async def status(self, deadline: float | None = None) -> ObserveResult | None:
         return None

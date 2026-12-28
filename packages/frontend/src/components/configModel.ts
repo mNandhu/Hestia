@@ -32,6 +32,7 @@ export const sections: { tier: Tier; title: string; description: string; fields:
     description: 'Changes here apply to the running service right away. Disabling HTTP probing can change readiness.',
     fields: [
       { key: 'idle_timeout_s', label: 'Sleep after idle (s)', kind: 'number', fallback: '900', nullable: true, driverOnly: true, hint: 'Leave empty to never sleep.' },
+      { key: 'idle_command_after_s', label: 'Idle command after (s)', kind: 'number', nullable: true, unset: true, driverOnly: true, hint: 'Runs the idle command once after this long idle. Must be shorter than the sleep time.' },
       { key: 'start_timeout_s', label: 'Start timeout (s)', kind: 'number', fallback: '120', driverOnly: true },
       { key: 'max_waiting', label: 'Queue limit', kind: 'integer', fallback: '100', driverOnly: true },
       { key: 'health_path', label: 'Health path', fallback: '/', nullable: true, mono: true, hint: 'Leave empty to disable HTTP probing.' },
@@ -70,6 +71,7 @@ export const sections: { tier: Tier; title: string; description: string; fields:
       { key: 'start', label: 'Start', kind: 'argv', nullable: true, unset: true, driverOnly: true, wide: 's3', hint: 'A JSON list such as ["systemctl", "start", "my-service"].' },
       { key: 'stop', label: 'Stop', kind: 'argv', nullable: true, unset: true, driverOnly: true, wide: 's3' },
       { key: 'status', label: 'Status', kind: 'argv', nullable: true, unset: true, driverOnly: true, wide: 's3', hint: 'Leave empty for no status command.' },
+      { key: 'idle_command', label: 'Idle command', kind: 'argv', nullable: true, unset: true, driverOnly: true, wide: 's3', hint: 'A lighter step before sleep, such as freeing GPU memory. Set its delay under Sleep and limits.' },
       { key: 'ssh_agent', label: 'Pass SSH agent', fallback: 'false', driverOnly: true, tunnelToo: true, options: { false: 'No', true: 'Yes' } },
     ],
   },

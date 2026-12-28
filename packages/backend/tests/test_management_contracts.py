@@ -119,6 +119,8 @@ def test_lifecycle_key_fields_are_never_tuning():
         driver="command",
         start=["a"],
         stop=["b"],
+        idle_command=["c"],
+        idle_command_after_s=60,
         health_path="/health",
     )
     for field, tier in FIELD_TIERS.items():
@@ -131,6 +133,7 @@ def test_lifecycle_key_fields_are_never_tuning():
             "stopped_exit_codes": [3, 4],
             "command_timeout_s": 5,
             "idle_timeout_s": None,
+            "idle_command_after_s": 30,
             "start_timeout_s": 5,
             "stop_confirm_s": 5,
             "max_waiting": 3,

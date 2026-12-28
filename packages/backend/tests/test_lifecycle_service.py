@@ -1359,3 +1359,78 @@ async def test_relinquished_lifecycle_never_starts():
     with pytest.raises(AdmissionError) as e:
         await bounded(lc.acquire())
     assert e.value.kind == "reconfigured" and driver.start_calls == 0
+
+
+# --- idle command (D33) ----------------------------------------------------
+
+IDLE = {"idle_command": ["free-it"], "idle_command_after_s": 60}
+
+
+async def test_idle_command_runs_once_per_idle_period():
+    lc, driver, _ = await ready(**IDLE)
+    start = time.monotonic()
+    assert not await lc.run_idle_command_if_due(start + 30)
+    assert await lc.run_idle_command_if_due(start + 61)
+    await until(lambda: lc._idle_task is None)
+    assert not await lc.run_idle_command_if_due(start + FAR)
+    assert driver.idle_calls == 1
+    assert lc.state is S.READY and lc.last_error is None
+    # It didn't count as activity: the idle stop is still due.
+    assert lc.idle_for(start + 61) > 60
+
+    (await lc.acquire()).release()
+    assert await lc.run_idle_command_if_due(time.monotonic() + 61)
+    await until(lambda: driver.idle_calls == 2)
+
+
+async def test_idle_command_needs_a_ready_unused_service():
+    lc, driver, _ = await cold(**IDLE)
+    assert not await lc.run_idle_command_if_due(time.monotonic() + FAR)
+    lease = await bounded(lc.acquire())
+    assert not await lc.run_idle_command_if_due(time.monotonic() + FAR)
+    lease.release()
+    lc.relinquish()
+    assert not await lc.run_idle_command_if_due(time.monotonic() + FAR)
+    plain, _, _ = await ready()
+    assert not await plain.run_idle_command_if_due(time.monotonic() + FAR)
+    assert driver.idle_calls == 0
+
+
+async def test_running_idle_command_serves_requests_and_holds_off_the_idle_stop():
+    lc, driver, _ = await ready(**IDLE)
+    driver.idle_gate = asyncio.Event()
+    assert await lc.run_idle_command_if_due(time.monotonic() + 61)
+    await until(lambda: driver.idle_calls == 1)
+    (await bounded(lc.acquire())).release()
+    assert not await lc.stop_if_idle(900, time.monotonic() + FAR)
+    driver.idle_gate.set()
+    await until(lambda: lc._idle_task is None)
+    assert await lc.stop_if_idle(900, time.monotonic() + FAR)
+    await until(lambda: lc.state is S.COLD)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OperationError("command_failed", "idle command failed", exit_code=7),
+        RuntimeError("boom"),
+    ],
+)
+async def test_failed_idle_command_is_only_logged(error, caplog):
+    lc, driver, _ = await ready(**IDLE)
+    driver.idle_error = error
+    assert await lc.run_idle_command_if_due(time.monotonic() + 61)
+    await until(lambda: lc._idle_task is None)
+    assert "idle command" in caplog.text
+    assert lc.state is S.READY and lc.last_error is None
+    assert not await lc.run_idle_command_if_due(time.monotonic() + FAR)
+
+
+async def test_shutdown_cancels_a_running_idle_command():
+    lc, driver, _ = await ready(**IDLE)
+    driver.idle_gate = asyncio.Event()
+    assert await lc.run_idle_command_if_due(time.monotonic() + 61)
+    await until(lambda: driver.idle_calls == 1)
+    task = lc._idle_task
+    await bounded(lc.aclose())
+    assert task is not None and task.cancelled()

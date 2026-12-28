@@ -55,12 +55,21 @@ class CommandDriver:
     async def stop(self) -> None:
         await self._change("stop", None)
 
+    async def idle(self) -> None:
+        await self._change("idle", None)
+
     async def _change(
-        self, purpose: Literal["start", "stop"], deadline: float | None
+        self, purpose: Literal["start", "stop", "idle"], deadline: float | None
     ) -> None:
         service = self._definition()
-        argv = service.start if purpose == "start" else service.stop
-        assert argv is not None  # Required by the registry for command drivers.
+        argv = {
+            "start": service.start,
+            "stop": service.stop,
+            "idle": service.idle_command,
+        }[purpose]
+        # start and stop: required by the registry for command drivers. idle:
+        # the lifecycle only asks for it when it is set.
+        assert argv is not None
         result = await self._runner.run(
             argv,
             env=self._env,
@@ -123,6 +132,7 @@ class CommandDriver:
             ("start", service.start),
             ("stop", service.stop),
             ("status", service.status),
+            ("idle", service.idle_command),
         ):
             if argv is not None and (
                 error := find_missing_executable(argv, self._env, self._cwd)

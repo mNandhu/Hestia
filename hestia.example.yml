@@ -29,6 +29,8 @@ services:
   #   start_timeout_s: 120               # start budget includes slot wait, launch and readiness (default 120)
   #   stop_confirm_s: 15                 # after stop, wait this long to observe `stopped` (default 15)
   #   idle_timeout_s: 900                # idle seconds before auto-stop (default 900); null disables idle monitoring
+  #   idle_command: [ssh, homelab, ./free-memory.sh]  # optional: run once per idle period, service stays up
+  #   idle_command_after_s: 600          # idle seconds before it; must be less than idle_timeout_s
   #   max_waiting: 100                   # requests waiting for admission; more get 503 queue_full (default 100)
 
   # A Docker container on another host. Give it a `status` if the firewall drops

@@ -91,7 +91,7 @@ class Problem:
     command's executable missing from PATH."""
 
     kind: str
-    purpose: str  # start / stop / status / tunnel
+    purpose: str  # start / stop / status / idle / tunnel
     message: str
     hint: str | None = None
 

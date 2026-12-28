@@ -108,6 +108,12 @@ responses give `unknown` for that look. Use a `status` command when several
 services share a port, so stop confirmation can identify the service.
 Owner: `services/health_check.py`.
 
+**Idle command** — an optional lighter step before the idle stop
+(`idle_command`, `idle_command_after_s`, D33), such as freeing GPU memory. It
+runs once per idle period on a `ready`, unused Service, which stays `ready` and
+keeps serving. It is not activity and not an operation; a failure is only logged.
+Owner: `services/lifecycle_service.py` (`run_idle_command_if_due`).
+
 **Lease** — a request's claim on a Service, taken under the service lock for
 managed Services once `ready` and released exactly once (from admission until
 the response is closed). An idle stop requires zero leases. A manual stop closes

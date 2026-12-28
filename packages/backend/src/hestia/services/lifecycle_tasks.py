@@ -21,7 +21,8 @@ async def idle_monitor(
     instances: Callable[[], Iterable[ServiceInstance]], interval_s: float
 ) -> None:
     """Every `interval_s`, claim a stop for each idle service with a driver,
-    or a fresh look at one whose state is `unknown` (once per idle timeout).
+    launch its idle command (D33), or claim a fresh look at one whose state is
+    `unknown` (once per idle timeout).
 
     `stop_if_idle` only claims the stop under the lifecycle lock and returns; the
     stop runs as the lifecycle's own task. So a slow or hung stop never delays
@@ -32,12 +33,16 @@ async def idle_monitor(
         # Called every tick: a config edit may change the set of instances.
         for inst in list(instances()):
             timeout = inst.service.idle_timeout_s
-            if not inst.service.has_driver or timeout is None:
+            if not inst.service.has_driver:
                 continue
             try:
-                if await inst.lifecycle.stop_if_idle(timeout):
+                if timeout is not None and await inst.lifecycle.stop_if_idle(timeout):
                     log.info("%s: idle for %.0fs, stopping", inst.service.id, timeout)
-                elif await inst.lifecycle.recheck_if_due(timeout):
+                elif await inst.lifecycle.run_idle_command_if_due():
+                    log.info("%s: idle, running its idle command", inst.service.id)
+                elif timeout is not None and await inst.lifecycle.recheck_if_due(
+                    timeout
+                ):
                     log.info("%s: state unknown, looking again", inst.service.id)
             except Exception:
                 # One broken service must not stop idle checks for the others.

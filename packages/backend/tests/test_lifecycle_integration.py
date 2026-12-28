@@ -130,6 +130,26 @@ async def test_idle_monitor_skips_services_without_idle_timeout(make_client, tmp
         assert lifecycle(app).state == "ready" and m.stops == 0
 
 
+async def test_idle_command_runs_before_the_idle_stop(make_client, tmp_path):
+    m = Marker(tmp_path)
+    ran = tmp_path / "idle.ran"
+    svc = m.service(
+        idle_timeout_s=0.6,
+        idle_command=["sh", "-c", 'test -e "$1" && echo x >> "$2"', "sh"]
+        + [str(m.path), str(ran)],
+        idle_command_after_s=0.1,
+    )
+    async with make_client(FakeUpstream(), {"services": {"cmd": svc}}, **FAST) as (
+        c,
+        app,
+    ):
+        assert (await c.get("/services/cmd/x")).status_code == 200
+        await wait_for(ran.exists)
+        assert m.stops == 0
+        await wait_for(lambda: lifecycle(app).state == "cold")
+        assert ran.read_text() == "x\n" and m.stops == 1
+
+
 async def test_boot_adopts_running_service(make_client, tmp_path):
     m = Marker(tmp_path)
     m.path.touch()

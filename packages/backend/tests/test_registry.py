@@ -133,6 +133,28 @@ def test_rejects_invalid_lifecycle(body, match):
         _svc(body, {"HESTIA_API_KEY": "k", "SSH_AUTH_SOCK": "s"})
 
 
+@pytest.mark.parametrize(
+    ("extra", "match"),
+    [
+        ({"idle_command": ["x"]}, "go together"),
+        ({"idle_command_after_s": 60}, "go together"),
+        ({"idle_command": [], "idle_command_after_s": 60}, "non-empty list"),
+        ({"idle_command": ["x"], "idle_command_after_s": 900}, "less than"),
+    ],
+)
+def test_rejects_an_invalid_idle_command(extra, match):
+    body = {"upstream": "http://a:1", "driver": "command", "start": ["a"]}
+    with pytest.raises(RegistryError, match=match):
+        Registry.from_dict({"services": {"a": {**body, "stop": ["b"], **extra}}})
+
+
+def test_idle_command_works_without_an_idle_stop():
+    body = {"upstream": "http://a:1", "driver": "command", "start": ["a"]}
+    body |= {"stop": ["b"], "idle_timeout_s": None}
+    body |= {"idle_command": ["x"], "idle_command_after_s": 5000}
+    assert Registry.from_dict({"services": {"a": body}}).get("a") is not None
+
+
 def test_registry_error_issues_are_structured_and_the_message_is_unchanged():
     with pytest.raises(RegistryError) as e:
         Registry.from_dict(

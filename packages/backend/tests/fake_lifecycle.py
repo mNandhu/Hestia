@@ -92,6 +92,9 @@ class FakeDriver:
         self.stop_calls = 0
         self.stop_gate: asyncio.Event | None = None
         self.stop_error: OperationError | None = None
+        self.idle_calls = 0
+        self.idle_gate: asyncio.Event | None = None
+        self.idle_error: Exception | None = None
         # Called as stop begins, e.g. to assert no request holds a lease.
         self.on_stop: Callable[[], None] | None = None
 
@@ -120,6 +123,13 @@ class FakeDriver:
             raise self.stop_error
         if self.health is not None:
             self.health.observation = Observation.STOPPED
+
+    async def idle(self) -> None:
+        self.idle_calls += 1
+        if self.idle_gate is not None:
+            await self.idle_gate.wait()
+        if self.idle_error is not None:
+            raise self.idle_error
 
     async def status(self, deadline: float | None = None) -> ObserveResult | None:
         return None
