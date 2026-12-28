@@ -39,6 +39,7 @@ Vite alone, using `HESTIA_ADMIN_URL` or `HESTIA_ADMIN_PORT` from env or root `.e
   `driver_<kind>.py` (D36–D38): `runtime.py` builds them; `driver_waking.py` wraps one for `wake_on_lan`;
   `child_process.py` is shared by `driver_process.py` and `upstream_tunnel.py`. A driver-only field goes in `ONLY_WITH_DRIVER` (`registry.py`).
   `service_logs.py` + `Runtime.read_logs` (D39): the `logs:` command behind `GET .../logs`, on a runner of its own.
+  `service_nodes.py` (D40): the node in use, `{node}` lookups (`locate`, `NodeDriver`) and `hestia.state.json` (`NodeStore`). Only the lifecycle or its running operation changes the node.
 - `core/` — settings, logging.
 - `main.py` — `create_app(settings, registry, transport)` returns the proxy app (owns the
   lifespan); the management app (`/api`, own port, API key) is `app.state.admin`, same `Runtime`.

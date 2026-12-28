@@ -49,6 +49,8 @@ _LIFECYCLE_STATUS = {
     "state_unknown": 409,
     "reconfigured": 409,
     "closed": 503,
+    "unknown_node": 400,
+    "node_in_use": 409,
 }
 
 
@@ -96,9 +98,10 @@ async def _control(
     force: bool,
     response: Response,
     hold: bool = False,
+    node: str | None = None,
 ) -> OperationResultView:
     try:
-        r = await rt.control(service_id, action, force, hold)
+        r = await rt.control(service_id, action, force, hold, node)
     except UnknownServiceError:
         raise _unknown(service_id) from None
     except LifecycleError as e:
@@ -247,7 +250,7 @@ async def resume_service(service_id: str, rt: Runtime = Depends(get_runtime)):
     summary="Restart a service",
     response_description="The action finished. Check ok and error for the outcome.",
     response_model=OperationResultView,
-    responses=_CONTROL_RESPONSES,
+    responses={**_CONTROL_RESPONSES, **errors(400)},
 )
 async def restart_service(
     service_id: str,
@@ -255,10 +258,37 @@ async def restart_service(
     force: bool = Query(
         False, description="Skip the wait for in-flight proxy requests."
     ),
+    node: str | None = Query(
+        None, description="Start it on this node, and use that one from then on."
+    ),
     rt: Runtime = Depends(get_runtime),
 ):
     """Starts the service only if the stop succeeds."""
-    return await _control(rt, service_id, "restart", force, response)
+    return await _control(rt, service_id, "restart", force, response, node=node)
+
+
+class NodeChoice(BaseModel):
+    node: str = Field(description="One of the service's `nodes`.")
+
+
+@router.put(
+    "/{service_id}/node",
+    summary="Choose the node of a service",
+    response_model=ServiceView,
+    responses=errors(400, 403, 404, 409, 415, 503),
+)
+async def set_service_node(
+    service_id: str, choice: NodeChoice, rt: Runtime = Depends(get_runtime)
+):
+    """The service uses this node from its next start on, whatever starts it. The
+    choice survives a restart of Hestia. While the service is up this returns 409
+    `node_in_use`; a restart with `node` moves it."""
+    try:
+        return service_view(await rt.use_node(service_id, choice.node))
+    except UnknownServiceError:
+        raise _unknown(service_id) from None
+    except LifecycleError as e:
+        raise ApiError(_LIFECYCLE_STATUS[e.kind], e.kind, e.message) from None
 
 
 @router.get(

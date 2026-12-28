@@ -49,8 +49,10 @@ async def serve_at_root(
     """Hand the request to the proxy app as `/services/<id><path>`. `via`: the
     port or host name (D35) that named the service."""
     path: str = scope["path"]
-    if path.startswith(WAKE_PREFIX + "/status/") and (
-        path != f"{WAKE_PREFIX}/status/{inst.service.id}"
+    if any(
+        path.startswith(f"{WAKE_PREFIX}/{of}/")
+        and path != f"{WAKE_PREFIX}/{of}/{inst.service.id}"
+        for of in ("status", "start")
     ):
         # The page here only ever asks for its own service.
         await _not_found(scope, receive, send, "unknown service")

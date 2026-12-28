@@ -134,6 +134,13 @@ its recent log lines and exits. It runs only when a management client asks, neve
 wakes the Service and is not activity.
 Owner: `services/runtime.py` (`read_logs`), text cleanup in `services/service_logs.py`.
 
+**Node** — one of the machines a Service with `nodes` can run on (D40), named as
+`{node}` in its commands. The one in use changes only while the Service is down
+(`node_locked` otherwise) or when it is found running on another. The choice is
+kept in `hestia.state.json`; it is a preference, not a record of what runs.
+Owner: `services/service_nodes.py`, changed through `services/lifecycle_service.py`
+(`use_node`, `stop(node=)`).
+
 **Hold** — "Keep off" in the dashboard (D34): requests get 503 `held` instead of
 starting the Service, until it is resumed or started by hand. In memory only.
 Owner: `services/lifecycle_service.py` (`hold`, `resume`).

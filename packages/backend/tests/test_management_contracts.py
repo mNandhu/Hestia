@@ -117,8 +117,10 @@ def test_lifecycle_key_fields_are_never_tuning():
         id="x",
         upstream="http://a:1",
         driver="command",
-        start=["a"],
-        stop=["b"],
+        nodes=["n"],
+        start=["a", "{node}"],
+        stop=["b", "{node}"],
+        status=["s", "{node}"],
         idle_command=["c"],
         idle_command_after_s=60,
         health_path="/health",
@@ -139,6 +141,7 @@ def test_lifecycle_key_fields_are_never_tuning():
             "max_waiting": 3,
             "health_path": "/ready",
             "wake_page": False,
+            "ask_node": True,
         }[field]
         edited = Service.model_validate({**base.model_dump(), field: value})
         assert edited.changed_fields(base) == [field]

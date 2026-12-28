@@ -15,7 +15,7 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -30,10 +30,14 @@ from hestia.services.driver_process import ProcessTable
 from hestia.services.events import ActionRecord, ControlAction, EventBus
 from hestia.services.history import History
 from hestia.services.instance_set import InstanceSet
-from hestia.services.lifecycle_service import AdmissionError, LifecycleError
+from hestia.services.lifecycle_service import (
+    AdmissionError,
+    LifecycleError,
+    LifecycleState,
+)
 from hestia.services.lifecycle_tasks import idle_monitor, reconcile_at_boot
 from hestia.services.metrics import Metrics
-from hestia.services.registry import Registry, Service
+from hestia.services.registry import Registry, Service, for_node
 from hestia.services.service_instance import (
     ReportChannel,
     ServiceInstance,
@@ -45,6 +49,7 @@ from hestia.services.service_logs import (
     LogRead,
     readable,
 )
+from hestia.services.service_nodes import NodeStore
 
 log = logging.getLogger(__name__)
 
@@ -122,6 +127,8 @@ class Runtime:
             metrics=self.metrics,
             events=self.events,
         )
+        # The chosen nodes (D40), next to the registry: `hestia.state.json`.
+        self.nodes = NodeStore(settings.config_path.with_suffix(".state.json"))
         # Serializes config writes (read file → check revision → write → swap).
         self.config_lock = asyncio.Lock()
         # Set first thing in `aclose`: from then on no config write commits (the
@@ -139,7 +146,8 @@ class Runtime:
         self._released: set[ServiceInstance] = set()
         # Background wakes for the "starting up" page (D31), one per instance.
         self._waking: dict[ServiceInstance, asyncio.Task] = {}
-        # Running `logs` commands (D39), by the definition's binding.
+        # Running `logs` commands (D39), by the definition's binding and
+        # the node.
         self._log_reads: dict[object, asyncio.Task[LogRead]] = {}
         self.log_timeout_s = LOG_TIMEOUT_S
 
@@ -205,7 +213,13 @@ class Runtime:
             environ=self._environ,
             processes=self.processes,
             reports=reports,
+            node=self.nodes.get(service.id),
+            node_chosen=lambda node: self._node_chosen(service.id, node),
         )
+
+    def _node_chosen(self, service_id: str, node: str) -> None:
+        if self.nodes.set(service_id, node) and not self._closed:
+            self._spawn(self.nodes.save(), name="hestia:save-nodes")
 
     async def open(self, client: httpx.AsyncClient) -> None:
         """Build instances, then start the idle monitor and boot reconciliation
@@ -213,6 +227,7 @@ class Runtime:
         self.client = client
         self.runner = CommandRunner(self.settings.max_commands)
         self.log_runner = CommandRunner(LOG_COMMANDS + 1)
+        self.nodes.load()
         # First: a definition that fails to build leaves no task running.
         self.instance_set.load()
         # Reads the live map on every pass: config edits replace it.
@@ -260,23 +275,58 @@ class Runtime:
         self._released.discard(inst)
         await inst.upstream.aclose()
 
-    def wake_soon(self, inst: ServiceInstance) -> None:
+    def wake_soon(self, inst: ServiceInstance, node: str | None = None) -> None:
         """Wake the service as a request would (cooldown, queue limit and all),
         without anyone waiting on it: the "starting up" page (D31). The lease
-        is released at once, so the idle clock starts when it's ready."""
-        if inst in self._waking or self._closed:
-            return
+        is released at once, so the idle clock starts when it's ready. `node`:
+        the one picked on that page (D40)."""
 
         async def wake() -> None:
             try:
+                if node is not None:
+                    await self._pick_node(inst, node)
                 (await inst.lifecycle.acquire()).release()
             except AdmissionError as e:
                 # Cooldown, queue full, shutting down: the page shows the state.
                 log.debug("%s: wake for the page refused: %s", inst.service.id, e.kind)
+
+        self._for_page(inst, wake)
+
+    def look_soon(self, inst: ServiceInstance) -> None:
+        """See whether the service is up, without waking it: the page asks for
+        a node only once it's known to be down."""
+
+        async def look() -> None:
+            await inst.lifecycle.reconcile()
+
+        self._for_page(inst, look)
+
+    async def _pick_node(self, inst: ServiceInstance, node: str) -> None:
+        lc = inst.lifecycle
+        assert inst.nodes is not None
+        if lc.held or node == inst.nodes.current:
+            return  # kept off since the pick, or nothing to change
+        if lc.state is LifecycleState.FAILED and lc.node_locked:
+            # Up but never ready: end it there first.
+            await lc.stop(node=node)
+        else:
+            await lc.use_node(node)
+
+    def _for_page(
+        self, inst: ServiceInstance, step: Callable[[], Coroutine[Any, Any, None]]
+    ) -> None:
+        """One background step per instance; asking for another meanwhile does
+        nothing."""
+        if inst in self._waking or self._closed:
+            return
+
+        async def run() -> None:
+            try:
+                await step()
             finally:
                 self._waking.pop(inst, None)
 
-        self._waking[inst] = self._spawn(wake(), name=f"hestia:{inst.service.id}:wake")
+        self._waking[inst] = self._spawn(run(), name=f"hestia:{inst.service.id}:wake")
 
     def waking(self, inst: ServiceInstance) -> bool:
         return inst in self._waking
@@ -291,11 +341,12 @@ class Runtime:
             raise UnknownServiceError(service_id)
         if inst.service.logs is None:
             raise NoLogsError(service_id)
-        key = inst.binding
+        node = None if inst.nodes is None else inst.nodes.current
+        key = (inst.binding, node)
         task = self._log_reads.get(key)
         if task is None:
             task = self._spawn(
-                self._run_logs(inst.service, inst.service.logs),
+                self._run_logs(inst.service, for_node(inst.service.logs, node)),
                 name=f"hestia:{service_id}:logs",
             )
             self._log_reads[key] = task
@@ -365,6 +416,7 @@ class Runtime:
         action: ControlAction,
         force: bool = False,
         hold: bool = False,
+        node: str | None = None,
     ) -> ControlResult:
         """Run a control action as a runtime-owned task and wait for it, bounded
         by `control_bound_s`. The caller going away (client disconnect) never
@@ -372,8 +424,11 @@ class Runtime:
         (`no_driver`, `state_unknown`, `closed`); an OperationError is a
         result (`ok=False`), not an exception. `hold` (with `stop`) also keeps
         the service off (D34), at once: requests arriving while it drains are
-        refused, and it stays held if the stop fails."""
+        refused, and it stays held if the stop fails. `node` (with `restart`,
+        D40) moves it there: it stops where it runs and starts on that one."""
         inst = self._managed(service_id)
+        if node is not None:
+            inst.lifecycle.check_node(node)
         if hold:
             inst.lifecycle.hold()
         t0 = time.monotonic()
@@ -382,7 +437,7 @@ class Runtime:
         inst.reservations += 1
         action_id = uuid.uuid4().hex
         task = self._spawn(
-            self._run_control(inst, action, force, action_id),
+            self._run_control(inst, action, force, action_id, node),
             name=f"hestia:{service_id}:control-{action}",
         )
         done, _ = await asyncio.wait(
@@ -405,6 +460,18 @@ class Runtime:
         inst.lifecycle.resume()
         return inst
 
+    async def use_node(self, service_id: str, node: str) -> ServiceInstance:
+        """Run the service on `node` from its next start on (D40). Raises as
+        `control` does, plus LifecycleError `unknown_node`, `node_in_use`."""
+        inst = self._managed(service_id)
+        # An edit that replaces the instance meanwhile would lose the choice.
+        inst.reservations += 1
+        try:
+            await inst.lifecycle.use_node(node)
+        finally:
+            inst.reservations -= 1
+        return inst
+
     def _managed(self, service_id: str) -> ServiceInstance:
         inst = self.instance(service_id)
         if inst is None:
@@ -422,6 +489,7 @@ class Runtime:
         action: ControlAction,
         force: bool,
         action_id: str,
+        node: str | None = None,
     ) -> ServiceInstance:
         """Both phases of a restart act on the same instance: the reservation
         keeps it current (a config edit meanwhile gets 409).
@@ -445,7 +513,7 @@ class Runtime:
                 if restart:
                     inst.lifecycle.resume()  # requests wait for the start
                 try:
-                    await inst.lifecycle.stop(force)
+                    await inst.lifecycle.stop(force, node=node)
                 finally:
                     inst.restarting -= restart
             if action in ("start", "restart"):
@@ -500,6 +568,7 @@ class Runtime:
         await asyncio.gather(
             *(i.driver.aclose() for i in instances), return_exceptions=True
         )
+        await self.nodes.save()
         self._tunnels.clear()  # their tasks were cancelled above
         closing, self._released = [*instances, *self._released], set()
         await asyncio.gather(

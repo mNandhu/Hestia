@@ -195,6 +195,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/services/{service_id}/node": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Choose the node of a service
+         * @description The service uses this node from its next start on, whatever starts it. The
+         *     choice survives a restart of Hestia. While the service is up this returns 409
+         *     `node_in_use`; a restart with `node` moves it.
+         */
+        put: operations["set_service_node"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/services/{service_id}/operations": {
         parameters: {
             query?: never;
@@ -373,7 +395,7 @@ export interface components {
              * Refused
              * @description Set if the lifecycle refused the action (e.g. `state_unknown`).
              */
-            refused: ("no_driver" | "state_unknown" | "closed" | "reconfigured") | null;
+            refused: ("no_driver" | "state_unknown" | "closed" | "reconfigured" | "unknown_node" | "node_in_use") | null;
             /** Service Id */
             service_id: string;
         };
@@ -604,6 +626,14 @@ export interface components {
             /** Uptime S */
             uptime_s: number;
         };
+        /** NodeChoice */
+        NodeChoice: {
+            /**
+             * Node
+             * @description One of the service's `nodes`.
+             */
+            node: string;
+        };
         /**
          * Observation
          * @description One look at whether a service is up (D18). Only definite answers count.
@@ -827,6 +857,12 @@ export interface components {
             last_observation: components["schemas"]["ObservationView"] | null;
             /** Max Waiting */
             max_waiting: number | null;
+            /** Node */
+            node: string | null;
+            /** Node Locked */
+            node_locked: boolean;
+            /** Nodes */
+            nodes: string[];
             /** Open Sockets */
             open_sockets: number;
             /** Port */
@@ -1743,6 +1779,113 @@ export interface operations {
             };
         };
     };
+    set_service_node: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                service_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeChoice"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     service_operations: {
         parameters: {
             query?: never;
@@ -1815,6 +1958,8 @@ export interface operations {
             query?: {
                 /** @description Skip the wait for in-flight proxy requests. */
                 force?: boolean;
+                /** @description Start it on this node, and use that one from then on. */
+                node?: string | null;
             };
             header?: never;
             path: {
@@ -1840,6 +1985,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OperationResultView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Unauthorized */

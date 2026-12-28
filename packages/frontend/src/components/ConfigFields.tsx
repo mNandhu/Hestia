@@ -131,7 +131,7 @@ function Control({ field, value, error, edited, locked, disabled, change }: {
           <textarea {...common} className="mono" rows={1} spellCheck={false} placeholder={field.empty}
             onChange={event => set(event.target.value)} />
         )
-        const mono = field.mono || field.kind === 'env' || field.kind === 'codes'
+        const mono = field.mono || field.kind === 'env' || field.kind === 'nodes' || field.kind === 'codes'
         return (
           <input {...common} className={`${mono ? 'mono' : ''}${field.kind === 'integer' ? ' short' : ''}`} placeholder={field.empty}
             inputMode={field.kind === 'integer' ? 'numeric' : undefined}
@@ -157,6 +157,7 @@ export function ConfigFields({ config, base, edits, id, setId, errors, disabled,
   const locked = (field: Field) => !tierAllowed(fieldTier(field, config.tiers), config.edit_level)
   const anyLocked = !tierAllowed('exec', config.edit_level)
   const applies = (field: Field) => !needsDriver(field, driver, base)
+    && (field.key !== 'ask_node' || value(field) === 'true' || value(findField('nodes')).trim() !== '')
     && (field.key !== 'idle_command_after_s' || value(field) !== '' || value(findField('idle_command')).trim() !== '')
   // A setting that doesn't apply is left out, unless the server complains about it.
   const shown = (section: Section) => section.fields.filter(field => applies(field) || Object.hasOwn(errors, field.key))

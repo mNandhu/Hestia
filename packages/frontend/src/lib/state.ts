@@ -62,6 +62,9 @@ export function can(s: ServiceView, a: Action): boolean {
 /** Whether "Keep off" makes sense now: a stop that also holds, so an asleep service can take it too. */
 export const canHold = (s: ServiceView) => managed(s) && !s.held && (s.state === 'cold' || can(s, 'stop'))
 
+/** Whether another node can be chosen now (D40): not while it is starting or stopping. */
+export const canMove = (s: ServiceView) => s.nodes.length > 1 && s.current_operation === null
+
 /** 45s, 4m 48s, 3h 12m. */
 export function dur(sec: number): string {
   sec = Math.max(0, Math.round(sec))

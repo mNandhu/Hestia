@@ -199,3 +199,16 @@ describe('drivers', () => {
     expect(notInForm(http)).toEqual(['start_request', 'stop_request'])
   })
 })
+
+describe('nodes', () => {
+  it('writes a list of machine names and the way to choose one', () => {
+    const { body, errors } = buildDefinition({ driver: 'command' }, { nodes: 'node1, node2', ask_node: 'true' })
+    expect(errors).toEqual({})
+    expect(body).toMatchObject({ nodes: ['node1', 'node2'], ask_node: true })
+    expect(buildDefinition({ driver: 'command' }, { ask_node: 'false' }).body.ask_node).toBe(false)
+  })
+
+  it('refuses what could be read as an option', () => {
+    expect(Object.keys(buildDefinition({ driver: 'command' }, { nodes: '-oProxyCommand=x' }).errors)).toEqual(['nodes'])
+  })
+})

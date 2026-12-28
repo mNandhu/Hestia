@@ -93,3 +93,22 @@ test('shows the log of a sleeping service without waking it, and holds still whi
   await page.getByRole('button', { name: 'Hide logs' }).click()
   await expect(log).toHaveCount(0)
 })
+
+test('a node is chosen before the start, and a running service moves with a restart', async ({ page, signIn }) => {
+  await signIn('/services/roamer')
+  const node = page.getByLabel('Node', { exact: true })
+  await expect(node).toHaveValue('alpha')
+  await node.selectOption('gamma')
+  await expect(page.getByText('roamer starts on gamma from now on')).toBeVisible()
+  await expect(node).toHaveValue('gamma')
+  await page.getByRole('button', { name: 'Start', exact: true }).click()
+  await expect(page.getByText('Awake', { exact: true })).toBeVisible()
+
+  await node.selectOption('beta')
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(node).toHaveValue('gamma')
+  await node.selectOption('beta')
+  await page.getByRole('button', { name: 'Restart', exact: true }).last().click()
+  await expect(page.getByText(/roamer restarted on beta/)).toBeVisible({ timeout: 15_000 })
+  await expect(node).toHaveValue('beta')
+})

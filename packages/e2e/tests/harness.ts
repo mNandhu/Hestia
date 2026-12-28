@@ -170,6 +170,16 @@ ${commandService(join(home, 'broken.up'), 'exit 1')}
   passthrough:
     upstream: ${upstreamUrl}
     driver: none
+  roamer:
+    upstream: ${upstreamUrl}
+    driver: command
+    readiness: command
+    nodes: [alpha, beta, gamma]
+    ask_node: true
+    start: [sh, -c, 'sleep 0.7; touch "$1"', sh, '${join(home, 'roamer.{node}')}']
+    stop: [rm, -f, '${join(home, 'roamer.{node}')}']
+    status: [test, -e, '${join(home, 'roamer.{node}')}']
+    stopped_exit_codes: [1]
 `)
     let current = await launch(home, apiKey, '0', '0')
     server = current

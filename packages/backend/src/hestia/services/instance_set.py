@@ -61,6 +61,16 @@ def _busy(inst: ServiceInstance) -> bool:
     )
 
 
+def _strands(inst: ServiceInstance, edited: Service) -> bool:
+    """The edit drops the node the service is up on (D40): nothing could
+    find or stop it there any more. It has to be stopped or moved first."""
+    return (
+        inst.nodes is not None
+        and inst.nodes.current not in edited.nodes
+        and inst.lifecycle.node_locked
+    )
+
+
 def _operating(inst: ServiceInstance) -> bool:
     """An operation runs or a control action is pending: the instance may run
     a command against its target, so it can't be removed."""
@@ -197,7 +207,7 @@ class InstanceSet:
             if inst is None:
                 build.append(s)
             elif s.lifecycle_key() != inst.service.lifecycle_key():
-                if _busy(inst):
+                if _busy(inst) or _strands(inst, s):
                     busy.append(s.id)
                 else:
                     build.append(s)

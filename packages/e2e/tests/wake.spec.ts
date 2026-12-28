@@ -17,3 +17,17 @@ test("A start that fails says so, by kind and exit code", async ({ page, hestia 
   await expect(page.getByRole('heading', { name: "broken didn't start" })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByText('Its start command failed (exit code 1).')).toBeVisible()
 })
+
+test('A service with several nodes asks for one, and starts there', async ({ page, hestia, request }) => {
+  await page.goto(hestia.proxyUrl + '/services/roamer/')
+  await expect(page.getByRole('heading', { name: 'Select a node for roamer' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'alpha last used' })).toBeVisible()
+  await page.waitForTimeout(1500) // it waits for the choice
+  const status = () => request.get(hestia.proxyUrl + '/_hestia/status/roamer').then(r => r.json())
+  expect((await status()).state).toBe('cold')
+
+  await page.getByRole('button', { name: 'beta' }).click()
+  await expect(page.getByText('Starting on beta')).toBeVisible()
+  await expect(page.locator('body')).toHaveText('ok', { timeout: 15_000 })
+  expect((await status()).node).toBe('beta')
+})

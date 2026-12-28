@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from hestia.services.command_runner import KILL_GRACE_S
 from hestia.services.driver_base import (
     Assessment,
     Driver,
@@ -26,6 +27,7 @@ from hestia.services.driver_base import (
     ReadyResult,
 )
 from hestia.services.registry import Service
+from hestia.services.service_nodes import NODE_LOOK_S
 
 log = logging.getLogger(__name__)
 
@@ -315,11 +317,15 @@ class ServiceHealth:
         probe_timeout_s: float = PROBE_TIMEOUT_S,
         errors: ProbeErrorLog | None = None,
         upstream_ready: Callable[[float], Awaitable[None]] | None = None,
+        locate: Callable[[float], Awaitable[object]] | None = None,
     ):
         self._definition = definition
         # A tunnel's local end (D30): an HTTP look waits for it first, so a
         # look right after boot or a tunnel restart isn't "refused" by it.
         self._upstream_ready = upstream_ready
+        # Finds the node it runs on (D40), by a deadline: an assessment asks
+        # first, since nodes that share an address look the same from here.
+        self._locate = locate
         self._binding = binding or definition
         self._client = client
         self._driver = driver
@@ -402,7 +408,8 @@ class ServiceHealth:
         a saturated command cap can't hold the caller (a start or stop
         operation) for longer."""
         sources = {self._liveness_source(), self._readiness_source()} - {None}
-        return sum(self._look_bound_s(s) for s in sources if s is not None)
+        looks = sum(self._look_bound_s(s) for s in sources if s is not None)
+        return looks + (0.0 if self._locate is None else NODE_LOOK_S + KILL_GRACE_S)
 
     async def assess(self) -> Assessment:
         assumed = self._service.readiness_mode == "none"
@@ -411,6 +418,8 @@ class ServiceHealth:
             async with _timeout_at(deadline):
                 while True:
                     started_with = self._binding()
+                    if self._locate is not None:
+                        await self._locate(deadline)
                     result = await self._assess_once(deadline)
                     if self._binding() is started_with:
                         return result

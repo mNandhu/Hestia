@@ -64,7 +64,9 @@
                   "no_driver",
                   "state_unknown",
                   "closed",
-                  "reconfigured"
+                  "reconfigured",
+                  "unknown_node",
+                  "node_in_use"
                 ],
                 "type": "string"
               },
@@ -552,6 +554,20 @@
           "services"
         ],
         "title": "MetricsView",
+        "type": "object"
+      },
+      "NodeChoice": {
+        "properties": {
+          "node": {
+            "description": "One of the service's `nodes`.",
+            "title": "Node",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node"
+        ],
+        "title": "NodeChoice",
         "type": "object"
       },
       "Observation": {
@@ -1134,6 +1150,28 @@
             ],
             "title": "Max Waiting"
           },
+          "node": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node"
+          },
+          "node_locked": {
+            "title": "Node Locked",
+            "type": "boolean"
+          },
+          "nodes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
           "open_sockets": {
             "title": "Open Sockets",
             "type": "integer"
@@ -1246,6 +1284,9 @@
           "current_operation",
           "held",
           "tunnel",
+          "nodes",
+          "node",
+          "node_locked",
           "has_logs",
           "problems"
         ],
@@ -2568,6 +2609,144 @@
         ]
       }
     },
+    "/api/v1/services/{service_id}/node": {
+      "put": {
+        "description": "The service uses this node from its next start on, whatever starts it. The\nchoice survives a restart of Hestia. While the service is up this returns 409\n`node_in_use`; a restart with `node` moves it.",
+        "operationId": "set_service_node",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Choose the node of a service",
+        "tags": [
+          "services"
+        ]
+      }
+    },
     "/api/v1/services/{service_id}/operations": {
       "get": {
         "description": "Returns up to 50 starts and stops, oldest first. History clears on restart or\nwhen the service is removed.",
@@ -2685,6 +2864,24 @@
               "title": "Force",
               "type": "boolean"
             }
+          },
+          {
+            "description": "Start it on this node, and use that one from then on.",
+            "in": "query",
+            "name": "node",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Start it on this node, and use that one from then on.",
+              "title": "Node"
+            }
           }
         ],
         "responses": {
@@ -2707,6 +2904,16 @@
               }
             },
             "description": "The action is still running."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
           },
           "401": {
             "content": {

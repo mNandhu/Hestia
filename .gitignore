@@ -14,6 +14,7 @@ packages/e2e/test-results/
 
 # Local config & secrets — hestia.example.yml is the committed template
 hestia.yml
+hestia.state.json
 .env
 local-setup/
 

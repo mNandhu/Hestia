@@ -21,8 +21,9 @@ cuts.
 import asyncio
 import os
 import ssl
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -40,6 +41,7 @@ from hestia.services.health_check import ServiceHealth
 from hestia.services.history import OperationRecord
 from hestia.services.lifecycle_service import ServiceLifecycle
 from hestia.services.registry import Service, upstream_ssl
+from hestia.services.service_nodes import NodeDriver, ServiceNodes, locate
 from hestia.services.upstream_tunnel import Tunnel
 
 # A finished proxied request: status sent (0 before headers), error kind, duration.
@@ -73,6 +75,10 @@ class ReportChannel:
         self._operation = operation
         self._request = request
         self._open = True
+
+    @property
+    def is_open(self) -> bool:
+        return self._open
 
     def cut(self) -> None:
         self._open = False
@@ -169,6 +175,8 @@ class ServiceInstance:
     upstream: Upstream
     reports: ReportChannel = field(default_factory=ReportChannel)
     problems: tuple[Problem, ...] = ()
+    # The machines it can run on and the one in use (D40), if it has `nodes:`.
+    nodes: ServiceNodes | None = None
     # Control actions (start/stop/restart) accepted for this instance and not
     # yet finished. Taken synchronously when the route accepts the action, so
     # a config edit sees the instance as busy before its operation is claimed.
@@ -214,8 +222,11 @@ def build_instance(
     environ: Mapping[str, str] = os.environ,
     processes: ProcessTable | None = None,
     reports: ReportChannel | None = None,
+    node: str | None = None,
+    node_chosen: Callable[[str], None] = lambda node: None,
 ) -> ServiceInstance:
-    """The lifecycle reports through `reports`: state, counter and operation
+    """`node`: the one chosen earlier, if any; `node_chosen` is told when
+    another one is in use from now on (D40). The lifecycle reports through `reports`: state, counter and operation
     changes (deferred, coalesced) and each finished start or stop (deferred)."""
     reports = reports or ReportChannel()
     inst: ServiceInstance | None = None
@@ -227,11 +238,28 @@ def build_instance(
     def binding() -> object:
         return service if inst is None else inst.binding
 
+    nodes: ServiceNodes | None = None
+    find_node: Callable[[float], Awaitable[object]] | None = None
+    if service.nodes:
+
+        def chosen(name: str) -> None:
+            if reports.is_open:  # a replaced instance has no say any more
+                node_chosen(name)
+            reports.changed()
+
+        nodes = ServiceNodes(service.id, service.nodes, node, chosen)
+
     driver: Driver
     problems: tuple[Problem, ...] = ()
     if service.has_driver:
         # Every driver runs the service's commands (`idle_command`, for one).
-        commands = CommandDriver(definition, runner, cwd=cwd, environ=environ)
+        commands = CommandDriver(
+            definition,
+            runner,
+            cwd=cwd,
+            environ=environ,
+            node=lambda: None if nodes is None else nodes.current,
+        )
         problems = command_problems(commands)
         driver = commands
         if service.driver == "docker":
@@ -255,6 +283,9 @@ def build_instance(
                 environ=environ,
                 on_exit=exited,
             )
+        if nodes is not None:
+            driver = NodeDriver(nodes, commands)
+            find_node = partial(_locate, nodes, commands)
         if service.wake_on_lan is not None:
             driver = WakingDriver(definition, driver)
     else:
@@ -274,6 +305,7 @@ def build_instance(
         driver,
         binding=binding,
         upstream_ready=upstream.ready if upstream.tunnel is not None else None,
+        locate=find_node,
     )
     inst = ServiceInstance(
         service=service,
@@ -286,8 +318,14 @@ def build_instance(
             health,
             on_change=reports.changed,
             on_operation=reports.operation,
+            nodes=nodes,
         ),
         reports=reports,
         problems=problems,
+        nodes=nodes,
     )
     return inst
+
+
+async def _locate(nodes: ServiceNodes, commands: CommandDriver, deadline: float):
+    await locate(nodes, commands, deadline)

@@ -17,9 +17,15 @@ service's state, how long it has been in it, how long a good start
 usually takes and a failed start's kind and exit code (never command output, D16):
 timing the dashboard shows too, and nothing a request couldn't already
 trigger. It answers for `none` services and `wake_page: false` too.
+
+With `ask_node` (D40) the page doesn't wake the service: it asks for the node
+first and starts it there with `POST /_hestia/start/<id>`. That is as open as
+the rest, so it only takes one of the service's own nodes, only while the page
+would ask, and only from a page of the same host.
 """
 
 import html
+import json
 import logging
 import statistics
 from pathlib import Path
@@ -29,6 +35,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from hestia.api.errors import error_response
 from hestia.services.lifecycle_service import LifecycleState
 from hestia.services.runtime import Runtime
 from hestia.services.service_instance import ServiceInstance
@@ -76,9 +83,14 @@ def wants_wake_page(request: Request, inst: ServiceInstance) -> bool:
 
 def wake_page(rt: Runtime, inst: ServiceInstance) -> Response:
     """Start the service in the background and answer with the page."""
-    if not inst.lifecycle.held:  # kept off (D34): the page says so
-        rt.wake_soon(inst)
     page = _page(rt.settings.web_dir)
+    lc = inst.lifecycle
+    if lc.held:  # kept off (D34): the page says so
+        pass
+    elif page is None or not _asks_node(inst):
+        rt.wake_soon(inst)
+    elif lc.state is LifecycleState.UNKNOWN:
+        rt.look_soon(inst)
     sid = html.escape(inst.service.id, quote=True)
     body = (
         page.replace(_META, f'<meta name="hestia-service" content="{sid}" />', 1)
@@ -102,6 +114,72 @@ def _page(web_dir: Path) -> str | None:
         return (web_dir / PREFIX.lstrip("/") / _PAGE).read_text(encoding="utf-8")
     except OSError:
         return None
+
+
+def _asks_node(inst: ServiceInstance) -> bool:
+    return inst.service.ask_node and len(inst.service.nodes) > 1
+
+
+def _asking(rt: Runtime, inst: ServiceInstance) -> bool:
+    """The page is waiting for a node: the service is down (or nothing can
+    tell) and nothing is being done about it."""
+    lc = inst.lifecycle
+    return (
+        _asks_node(inst)
+        and not lc.held
+        and not rt.waking(inst)
+        and lc.current_operation is None
+        and lc.state
+        in (LifecycleState.COLD, LifecycleState.FAILED, LifecycleState.UNKNOWN)
+    )
+
+
+async def start(request: Request) -> Response:
+    rt: Runtime = request.app.state.runtime
+    sid = request.path_params["service_id"]
+    if not _same_host(request):
+        return error_response(
+            403, "cross_origin", "request must come from the starting-up page"
+        )
+    try:
+        body = json.loads(await _small_body(request))
+        node = body["node"]
+    except (ValueError, KeyError, TypeError):
+        node = None
+    # After the body: a config edit may have come in while it was read.
+    inst = rt.instance(sid)
+    if inst is None:
+        return error_response(404, "unknown_service", f"unknown service {sid!r}")
+    if not _asks_node(inst) or node not in inst.service.nodes:
+        return error_response(400, "unknown_node", "not a node to choose here")
+    if not _asking(rt, inst):
+        # Started, stopped or kept off meanwhile: the page shows what is.
+        return error_response(409, "node_in_use", "nothing to choose right now")
+    rt.wake_soon(inst, node)
+    return JSONResponse({"id": sid, "node": node}, status_code=202)
+
+
+def _same_host(request: Request) -> bool:
+    """Browsers say where a POST comes from. Hosts are compared without the
+    scheme: behind an HTTPS front (`tailscale serve`) this listener sees HTTP."""
+    site = request.headers.get("sec-fetch-site")
+    if site is not None and site != "same-origin":
+        return False
+    origins = request.headers.getlist("origin")
+    if not origins:
+        return site is not None
+    return len(origins) == 1 and (
+        origins[0].partition("://")[2] == request.headers.get("host")
+    )
+
+
+async def _small_body(request: Request) -> bytes:
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > 1024:
+            raise ValueError("too long")
+    return body
 
 
 async def status(request: HTTPConnection) -> Response:
@@ -134,6 +212,9 @@ async def status(request: HTTPConnection) -> Response:
             # look). If not, a cold or unknown service isn't being woken: the
             # page loads it again, which wakes it.
             "waking": rt.waking(inst) or lc.current_operation is not None,
+            # The node in use, and those to choose from if the page asks (D40).
+            "node": inst.nodes.current if inst.nodes and _asks_node(inst) else None,
+            "nodes": inst.service.nodes if _asking(rt, inst) else None,
         },
         headers={"Cache-Control": "no-store"},
     )
@@ -153,6 +234,7 @@ def routes(web_dir: Path) -> list:
     """The page's own routes on the proxy listener (and later on service ports)."""
     return [
         Route(PREFIX + "/status/{service_id}", status, methods=["GET"]),
+        Route(PREFIX + "/start/{service_id}", start, methods=["POST"]),
         Mount(
             PREFIX + "/assets",
             app=_Assets(

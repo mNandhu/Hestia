@@ -38,7 +38,7 @@ docker compose logs -f hestia
 
 Runtime state stays in `config/`, `ssh/` and `tailscale/`, which are gitignored.
 
-- **`config/` holds `hestia.yml`.** It is mounted as a directory and must be writable by
+- **`config/` holds `hestia.yml`** and, once a node is chosen for a service with `nodes`, `hestia.state.json`. It is mounted as a directory and must be writable by
   the image user. Dashboard saves write a temporary file next to `hestia.yml`, rename it
   over the original and fsync the directory. Relative paths in commands (Ansible
   playbooks, for example) resolve against this directory, so keep them in it.

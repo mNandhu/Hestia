@@ -32,6 +32,9 @@ SERVICE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _UPSTREAM_USERINFO = re.compile(r"https?:[/\\]*[^/\\?#]*@", re.IGNORECASE)
 CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+# A node's name goes into commands (D40): never an option or a shell word.
+NODE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+NODE_PLACEHOLDER = "{node}"
 MAC_ADDRESS = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 # `${NAME}` in a request's url, headers or body (D37).
 ENV_PLACEHOLDER = re.compile(r"\$\{([^}]*)\}")
@@ -65,6 +68,8 @@ DRIVER_OPTIONS = frozenset(
         "start_request",
         "stop_request",
         "wake_on_lan",
+        "nodes",
+        "ask_node",
     }
 )
 
@@ -82,6 +87,8 @@ ONLY_WITH_DRIVER: dict[str, tuple[DriverKind, ...]] = {
     "stop_request": ("http",),
     # A process runs on Hestia's own machine.
     "wake_on_lan": ("command", "docker", "http"),
+    "nodes": ("command",),
+    "ask_node": ("command",),
 }
 
 # Of those, the ones a `tunnel` or `logs` command on a `driver: none` service
@@ -109,6 +116,7 @@ FIELD_TIERS: dict[str, EditTier] = {
     "stop_confirm_s": "tuning",
     "max_waiting": "tuning",
     "wake_page": "tuning",
+    "ask_node": "tuning",
     # Read at each probe. (Null <-> a path also flips the default readiness
     # mode, a lifecycle change: D19's busy check still applies.)
     "health_path": "tuning",
@@ -138,6 +146,7 @@ FIELD_TIERS: dict[str, EditTier] = {
     "start_request": "exec",
     "stop_request": "exec",
     "wake_on_lan": "exec",
+    "nodes": "exec",
 }
 
 
@@ -336,6 +345,13 @@ class Service(BaseModel):
     # Wake the service's machine first (D38). With `driver: command`, `start`
     # may then be left out: what the machine starts by itself is enough.
     wake_on_lan: WakeOnLan | None = None
+    # Machines the service can run on, one at a time (D40). `{node}` in its
+    # commands (start, stop, status, idle_command, logs) is the one in use: the
+    # first, until another is chosen while the service is down.
+    nodes: list[str] = Field(default_factory=list)
+    # A browser opening a page while it sleeps is asked which node to use.
+    # Other requests start it on the node last used.
+    ask_node: bool = False
     # Names of env vars passed through to commands (values from Hestia's env).
     env: list[str] = Field(default_factory=list)
     # Pass SSH_AUTH_SOCK to commands (D16).
@@ -417,6 +433,15 @@ class Service(BaseModel):
             raise ValueError("must be unix:///path/to/socket or tcp://host:port")
         return v
 
+    @field_validator("nodes")
+    @classmethod
+    def _node_names(cls, v: list[str]) -> list[str]:
+        if not all(NODE_NAME.fullmatch(n) for n in v):
+            raise ValueError("must be names of letters, digits, '.', '_' and '-'")
+        if len(set(v)) != len(v):
+            raise ValueError("must not name a node twice")
+        return v
+
     @field_validator("health_ok_status")
     @classmethod
     def _status_codes(cls, v: list[int] | None) -> list[int] | None:
@@ -475,6 +500,7 @@ class Service(BaseModel):
                     f"driver {self.driver!r} needs {' and '.join(missing)}"
                 )
             self._requests_and_waking()
+        self._node_options()
         if (self.idle_command is None) != (self.idle_command_after_s is None):
             raise ValueError("idle_command and idle_command_after_s go together")
         if (
@@ -505,6 +531,21 @@ class Service(BaseModel):
                     " health_path or use readiness 'command'"
                 )
         return self
+
+    def _node_options(self) -> None:
+        if not self.nodes:
+            if self.ask_node:
+                raise ValueError("ask_node needs nodes")
+            return
+        for name in ("start", "stop", "status"):
+            # Without them Hestia couldn't tell which node runs it.
+            argv: Argv | None = getattr(self, name)
+            if argv is None or not any(NODE_PLACEHOLDER in a for a in argv):
+                raise ValueError(f"with nodes, {name} must contain {NODE_PLACEHOLDER}")
+        if self.wake_on_lan is not None:
+            raise ValueError("wake_on_lan names one machine: it can't go with nodes")
+        if not self.wake_page and self.ask_node:
+            raise ValueError("ask_node needs wake_page: that page asks")
 
     def _requests_and_waking(self) -> None:
         for name in ("start_request", "stop_request"):
@@ -562,6 +603,7 @@ class Service(BaseModel):
             self.start_request,
             self.stop_request,
             self.wake_on_lan,
+            tuple(self.nodes),
         )
 
     def changed_fields(self, other: "Service") -> list[str]:
@@ -609,6 +651,13 @@ def _is_loopback(host: str | None) -> bool:
         return ipaddress.ip_address(host.strip("[]")).is_loopback
     except ValueError:
         return False
+
+
+def for_node(argv: Argv, node: str | None) -> Argv:
+    """The command as it runs on `node` (D40); as written without one."""
+    if node is None:
+        return argv
+    return [a.replace(NODE_PLACEHOLDER, node) for a in argv]
 
 
 def field_defaults() -> dict[str, object]:

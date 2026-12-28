@@ -73,6 +73,12 @@ services:
   #   status: [ssh, gpu-box, tmux, has-session, -t, comfyui]
   #   stopped_exit_codes: [1]
   #   start_timeout_s: 300               # conda + custom nodes take minutes
+  #   # Several machines, one at a time (D40): `{node}` in the commands is the one in use.
+  #   # Chosen on the service page or, with ask_node, on the starting-up page. The machines
+  #   # must be reachable at one address (upstream and tunnel don't take {node}).
+  #   # nodes: [gpu-box-1, gpu-box-2]
+  #   # ask_node: true                   # default false: use the last one
+  #   # start: [ssh, "{node}", "cd ComfyUI && tmux new-session -d -s comfyui ./run.sh"]
 
   # A container on an Engine Hestia can reach directly (D36). It must exist
   # already. Access to the Engine is root on its host: see deploy/README.md.

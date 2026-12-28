@@ -73,6 +73,7 @@ from hestia.services.driver_base import (
 )
 from hestia.services.history import OperationRecord, OperationTrigger
 from hestia.services.registry import Service
+from hestia.services.service_nodes import ServiceNodes
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +103,14 @@ AdmissionKind = Literal[
 OperationKind = Literal["start", "stop", "observe"]
 # Where the idle command (D33) is in the current idle period.
 IdleCommandState = Literal["waiting", "running", "done", "failed"]
-LifecycleErrorKind = Literal["no_driver", "state_unknown", "closed", "reconfigured"]
+LifecycleErrorKind = Literal[
+    "no_driver",
+    "state_unknown",
+    "closed",
+    "reconfigured",
+    "unknown_node",  # not one of the service's `nodes:` (D40)
+    "node_in_use",  # the node can only change while the service is down
+]
 
 
 class AdmissionError(Exception):
@@ -151,6 +159,8 @@ class _Operation:
     task: asyncio.Task | None = None
     # A forced stop past its drain: sockets opened from now on are cut at once.
     cutting: bool = False
+    # A stop that moves the service (D40): the node to use once it is down.
+    next_node: str | None = None
 
 
 _OpBody = Callable[[_Operation], Coroutine[Any, Any, None]]
@@ -202,6 +212,7 @@ class ServiceLifecycle:
         *,
         on_change: Callable[[], None] | None = None,
         on_operation: Callable[[OperationRecord], None] | None = None,
+        nodes: ServiceNodes | None = None,
         backoff_base_s: float = BACKOFF_BASE_S,
         backoff_cap_s: float = BACKOFF_CAP_S,
     ):
@@ -212,6 +223,7 @@ class ServiceLifecycle:
         self._health = health
         self._on_change = on_change
         self._on_operation = on_operation
+        self._nodes = nodes
         self._backoff_base_s = backoff_base_s
         self._backoff_cap_s = backoff_cap_s
 
@@ -540,15 +552,80 @@ class ServiceLifecycle:
             self._held = held
             self._changed()
 
-    async def stop(self, force: bool = False) -> None:
+    # --- nodes (D40) ---
+
+    @property
+    def node_locked(self) -> bool:
+        """The service is, or may be about to be, up on its node: it can only
+        move by way of a stop. In `unknown` it can be moved: that is how to
+        get away from a machine that no longer answers, and a start looks at
+        every node first."""
+        return (
+            self._op is not None
+            or self._state is LifecycleState.READY
+            or (self._state is LifecycleState.FAILED and self._owed == "stop")
+        )
+
+    def check_node(self, node: str) -> None:
+        self._require_managed()
+        if self._nodes is None or node not in self._nodes.all:
+            raise LifecycleError(
+                "unknown_node", f"{node!r} is not a node of {self.service.id!r}"
+            )
+
+    async def use_node(self, node: str) -> None:
+        """Run the service on `node` from its next start on. Raises
+        LifecycleError `node_in_use` while it is up or on its way."""
+        self.check_node(node)
+        while True:
+            async with self._lock:
+                op = self._op
+                if op is None or op.kind != "observe":
+                    assert self._nodes is not None
+                    if self._closed:
+                        raise LifecycleError("closed", "Hestia is shutting down")
+                    if node == self._nodes.current:
+                        self._nodes.use(node)
+                        return
+                    if self.node_locked:
+                        raise LifecycleError(
+                            "node_in_use",
+                            f"{self.service.id!r} is in use on "
+                            f"{self._nodes.current!r}: stop or restart it to move it",
+                        )
+                    self._switch_node(node)
+                    return
+            await op.done.wait()
+
+    def _switch_node(self, node: str) -> None:
+        """Under the lock, not `node_locked`. What went wrong on the other
+        node says nothing about this one: no backoff, nothing owed."""
+        assert self._nodes is not None
+        if node == self._nodes.current:
+            return
+        self._nodes.use(node)
+        self._failures = 0
+        self._cooldown_until = 0.0
+        self._look_not_before = 0.0
+        self._last_error = None
+        self._owed = None
+        if self._state is LifecycleState.FAILED:
+            self._set_state(LifecycleState.COLD)
+        self._changed()
+
+    async def stop(self, force: bool = False, *, node: str | None = None) -> None:
         """Stop (or join the stop in progress). Drains leases unless `force`
         (D24). Returns once `cold`; raises the stop's OperationError otherwise.
+        `node` (D40): the one to use from then on, set in the same step in
+        which the service is down, so no request restarts it on the old one.
 
         From `unknown` it observes first (D18); if that is still undecided the
         stop is issued anyway: stop commands are idempotent and the stop is
         confirmed by observation, so this can only make the state better known.
         """
         self._require_managed()
+        if node is not None:
+            self.check_node(node)
         # Generation at which an undecided observation was made: it only excuses
         # a stop from that same `unknown`, not a later one (D18).
         undecided_at: int | None = None
@@ -559,9 +636,13 @@ class ServiceLifecycle:
                     op.force = True  # escalate a draining stop
                     op.drain_wake.set()
                     self._changed()  # no longer draining
+                if op is not None and op.kind == "stop" and node is not None:
+                    op.next_node = node
                 if op is None:
                     state = self._state
                     if state is LifecycleState.COLD:
+                        if node is not None:
+                            self._switch_node(node)
                         return
                     if self._closed:
                         raise LifecycleError("closed", "Hestia is shutting down")
@@ -571,7 +652,7 @@ class ServiceLifecycle:
                     ):
                         op = self._begin("observe", self._run_observe)
                     else:
-                        op = self._claim_stop(force, trigger="manual")
+                        op = self._claim_stop(force, trigger="manual", node=node)
             await op.done.wait()
             if op.kind == "stop" and not op.cancelled:
                 if op.error is not None:
@@ -708,7 +789,9 @@ class ServiceLifecycle:
             self._begin("observe", self._run_observe)
             return True
 
-    def _claim_stop(self, force: bool, *, trigger: OperationTrigger) -> _Operation:
+    def _claim_stop(
+        self, force: bool, *, trigger: OperationTrigger, node: str | None = None
+    ) -> _Operation:
         # Closes admission: new requests now wait for the stop, then wake it again.
         return self._begin(
             "stop",
@@ -716,6 +799,7 @@ class ServiceLifecycle:
             LifecycleState.STOPPING,
             force=force,
             trigger=trigger,
+            next_node=node,
         )
 
     async def reconcile(self) -> ObserveResult | None:
@@ -784,11 +868,12 @@ class ServiceLifecycle:
         *,
         force: bool = False,
         trigger: OperationTrigger = "manual",
+        next_node: str | None = None,
     ) -> _Operation:
         """Under the lock: set the new state first so the next caller sees it,
         then launch the operation task. Everything the body reads is set before
         the task exists (an eager task factory runs it inline)."""
-        op = _Operation(kind, force=force, trigger=trigger)
+        op = _Operation(kind, force=force, trigger=trigger, next_node=next_node)
         self._op = op
         if state is not None:
             self._set_state(state)
@@ -1019,6 +1104,7 @@ class ServiceLifecycle:
                     op.error = e
                 self._settle(look)
                 self._cold_keeps_look(look_owed)
+                self._move_if_down(op)
             return
         obs = await self._health.confirm_stopped(self.service.stop_confirm_s)
         self._last_observation = obs
@@ -1027,6 +1113,7 @@ class ServiceLifecycle:
                 self._last_error = None
                 self._set_state(LifecycleState.COLD)
                 self._cold_keeps_look(look_owed)
+                self._move_if_down(op)
                 return
             op.error = self._last_error = OperationError(
                 "stop_unconfirmed",
@@ -1043,6 +1130,10 @@ class ServiceLifecycle:
         # timeout floor still date from the failed start).
         if look_owed and self._state is LifecycleState.COLD:
             self._owed = "look"
+
+    def _move_if_down(self, op: _Operation) -> None:
+        if op.next_node is not None and self._state is LifecycleState.COLD:
+            self._switch_node(op.next_node)
 
     async def _run_observe(self, op: _Operation) -> None:
         generation = self._generation

@@ -86,6 +86,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
           </div>
           <div className="acts">
             <CopyServiceUrl id={s.id} ownPort={s.port} port={config?.proxy_port} domain={config?.service_domain} />
+            {s.nodes.length > 1 && <NodeChoice s={s} {...control.nodeChoice(s)} />}
             {isManaged &&
               ACTIONS.map(a => (
                 <button key={a} {...control.button(s, a, `btn notch${a === 'start' && can(s, 'start') ? ' ink' : ''}`)}>
@@ -190,6 +191,19 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
       </div>
       {s.has_logs && <ServiceLogs key={s.id} id={s.id} />}
     </>
+  )
+}
+
+/** Which machine it runs on (D40). */
+function NodeChoice({ s, disabled, choose }: { s: LiveService; disabled: boolean; choose: (node: string) => void }) {
+  return (
+    <div className="node">
+      <span aria-hidden="true">Node</span>
+      <select className="notch" aria-label="Node" value={s.node ?? ''} disabled={disabled} onChange={e => choose(e.target.value)}
+        title={s.node_locked ? 'Restart the service on another node' : 'Node used from the next start'}>
+        {s.nodes.map(n => <option key={n}>{n}</option>)}
+      </select>
+    </div>
   )
 }
 

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { READY_MS, STALLED_MS, span, view, type WakeStatus } from './model'
+import { pickedStatus, READY_MS, STALLED_MS, span, view, type WakeStatus } from './model'
 import { layoutName } from './nameLayout'
 
-const s = (over: Partial<WakeStatus>): WakeStatus => ({ id: 'comfyui', state: 'cold', held: false, for_s: 0, expected_s: null, error: null, retry_in_s: 0, waking: true, ...over })
+const s = (over: Partial<WakeStatus>): WakeStatus => ({ id: 'comfyui', state: 'cold', held: false, for_s: 0, expected_s: null, error: null, retry_in_s: 0, waking: true, node: null, nodes: null, ...over })
 
 describe('wake view', () => {
   it('measures a start against how long it usually takes', () => {
@@ -75,5 +75,33 @@ describe('a service that is kept off', () => {
 
   it('still opens while it is up', () => {
     expect(view(s({ state: 'ready', held: true })).reloadAfterMs).toBe(READY_MS)
+  })
+})
+
+describe('choosing a node', () => {
+  const asking = { node: 'compute2', nodes: ['compute2', 'compute3'], waking: false }
+
+  it('offers the nodes and waits, without loading the page again', () => {
+    for (const state of ['cold', 'unknown'] as const) {
+      const v = view(s({ state, ...asking }))
+      expect(v.title).toBe('Select a node for comfyui')
+      expect(v.reloadAfterMs).toBeNull()
+      expect(v.nodes).toEqual([{ name: 'compute2', last: true, disabled: false }, { name: 'compute3', last: false, disabled: false }])
+    }
+  })
+
+  it('explains a failed start, and holds back only the node that is backing off', () => {
+    const v = view(s({ state: 'failed', error: { kind: 'command_failed', exit_code: 1 }, retry_in_s: 9, ...asking }))
+    expect(v.line).toBe('Its start command failed (exit code 1).')
+    expect(v.note).toBe('Last attempt on compute2, available again in 9s. Select a node to try again.')
+    expect(v.retry).toBe(false)
+    expect(v.nodes!.map(n => n.disabled)).toEqual([true, false])
+  })
+
+  it('names the node while it starts', () => {
+    const v = view(s({ state: 'starting', node: 'compute3' }))
+    expect(v.nodes).toBeNull()
+    expect(v.note).toBe('Starting on compute3')
+    expect(view(pickedStatus(s({ state: 'cold', ...asking }), 'compute3')).note).toBe('Starting on compute3')
   })
 })

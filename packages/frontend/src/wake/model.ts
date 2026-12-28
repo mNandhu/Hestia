@@ -19,6 +19,10 @@ export type WakeStatus = {
   retry_in_s: number
   /** Something is under way (a wake, a start, a stop, a look). */
   waking: boolean
+  /** The node in use, if this page asks for one (D40). */
+  node: string | null
+  /** The nodes to choose from: set while the page is to ask, null otherwise. */
+  nodes: string[] | null
 }
 
 export type WakeView = Look & {
@@ -32,6 +36,8 @@ export type WakeView = Look & {
   reloadAfterMs: number | null
   /** Offer "Try again". */
   retry: boolean
+  /** Offer these nodes; picking one starts the service there. */
+  nodes: { name: string; last: boolean; disabled: boolean }[] | null
 }
 
 const two = (n: number) => String(n).padStart(2, '0')
@@ -54,12 +60,32 @@ export const STALLED_MS = 4000
 /** `tookS`: how long the start took, if this page saw it through. */
 export function view(s: WakeStatus, tookS: number | null = null): WakeView {
   const v = viewFor(s, tookS)
+  if (s.nodes) return choice(s, v, s.nodes)
   const stalled = !s.waking && !s.held && (s.state === 'cold' || s.state === 'unknown')
   return stalled ? { ...v, reloadAfterMs: STALLED_MS } : v
 }
 
+/** What the status will say once the pick is taken. */
+export const pickedStatus = (s: WakeStatus, node: string): WakeStatus => ({ ...s, state: 'starting', for_s: 0, error: null, retry_in_s: 0, waking: true, node, nodes: null })
+
+/** Waiting for a node to be picked. A failed start is still explained; its node has to sit out the backoff. */
+function choice(s: WakeStatus, v: WakeView, names: string[]): WakeView {
+  const failed = s.state === 'failed'
+  return {
+    ...v,
+    phase: failed ? 'fail' : 'wait',
+    title: `Select a node for ${s.id}`,
+    line: failed ? v.line : 'Select a node to start the service',
+    note: failed ? `Last attempt on ${s.node}${s.retry_in_s > 0 ? `, available again in ${span(Math.ceil(s.retry_in_s))}` : ''}. Select a node to try again.` : null,
+    progress: null,
+    reloadAfterMs: null,
+    retry: false,
+    nodes: names.map(name => ({ name, last: name === s.node, disabled: failed && name === s.node && s.retry_in_s > 0 })),
+  }
+}
+
 function viewFor(s: WakeStatus, tookS: number | null): WakeView {
-  const base = { progress: null, note: null, reloadAfterMs: null, retry: false }
+  const base = { progress: null, note: null, reloadAfterMs: null, retry: false, nodes: null }
   if (s.held && (s.state === 'cold' || s.state === 'failed' || s.state === 'stopping'))
     return { ...base, phase: 'wait', title: `${s.id} is kept off`, line: 'This service is kept off', note: 'It can be started or resumed from the dashboard.' }
   switch (s.state) {
@@ -91,6 +117,7 @@ function viewFor(s: WakeStatus, tookS: number | null): WakeView {
         line: usual ? `${soFar}, usually takes ${span(Math.max(1, Math.round(usual)))}` : soFar,
         // short of full until it really is up
         progress: usual ? Math.min(0.97, elapsed / usual) : null,
+        note: s.node && `Starting on ${s.node}`,
       }
     }
   }

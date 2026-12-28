@@ -118,6 +118,11 @@ class ServiceView(BaseModel):
     # Kept off (D34): requests don't start it until it's started or resumed.
     held: bool
     tunnel: TunnelView | None
+    # The machines it can run on and the one in use (D40); none without `nodes`.
+    nodes: list[str]
+    node: str | None
+    # It is up, or on its way up or down: moving it takes a restart.
+    node_locked: bool
     # It has a `logs` command (D39): `GET .../logs` answers.
     has_logs: bool
     problems: list[ServiceProblemView]
@@ -205,6 +210,9 @@ def service_view(inst: ServiceInstance) -> ServiceView:
         current_operation=lc.current_operation,
         held=lc.held,
         tunnel=tunnel_view(inst.upstream.tunnel),
+        nodes=[] if inst.nodes is None else list(inst.nodes.all),
+        node=None if inst.nodes is None else inst.nodes.current,
+        node_locked=inst.nodes is not None and lc.node_locked,
         has_logs=s.logs is not None,
         problems=[
             ServiceProblemView(

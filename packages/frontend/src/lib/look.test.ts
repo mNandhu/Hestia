@@ -31,6 +31,9 @@ const starting: LiveService = {
   held: false,
   tunnel: null,
   has_logs: false,
+  nodes: [],
+  node: null,
+  node_locked: false,
   at: 30_000,
 }
 

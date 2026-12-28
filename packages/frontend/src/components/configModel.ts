@@ -15,7 +15,7 @@ export type Field = {
   tier: Tier
   label: string
   /** `duration`: seconds in hestia.yml, a number and a unit in the form. */
-  kind?: 'duration' | 'integer' | 'argv' | 'codes' | 'env'
+  kind?: 'duration' | 'integer' | 'argv' | 'codes' | 'env' | 'nodes'
   nullable?: boolean
   /** Empty means the same as leaving the key out: remove it rather than write `null` (only fields whose null
    * isn't a choice of its own, unlike `idle_timeout_s: null` = never sleep). */
@@ -50,6 +50,8 @@ export const sections: Section[] = [
     title: 'Lifecycle',
     fields: [
       { key: 'driver', tier: 'exec', label: 'Management' },
+      { key: 'nodes', tier: 'exec', label: 'Nodes', kind: 'nodes', driverOnly: true, drivers: ['command'], empty: 'None', hint: 'Optional. Machines on which the service can run, one at a time, for example node1, node2. In commands, {node} is replaced with the selected machine.' },
+      { key: 'ask_node', tier: 'tuning', label: 'Node selection', driverOnly: true, drivers: ['command'], options: { false: 'Use the last node', true: 'Ask in the browser' }, hint: 'Applies when the page of a stopped service is opened in a browser. Other requests always use the last node.' },
       { key: 'start', tier: 'exec', label: 'Start command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['command'], hint: 'Must exit once the service has been launched.' },
       { key: 'stop', tier: 'exec', label: 'Stop command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['command'] },
       { key: 'status', tier: 'exec', label: 'Status command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['command', 'http'], empty: 'None', hint: 'Optional. Exit code 0 indicates that the service is running.' },
@@ -165,7 +167,7 @@ export function fieldValue(definition: Definition, field: Field, defaults: Defin
   // A hand-written file can hold anything: what doesn't fit the field's format is shown as JSON.
   if (Array.isArray(raw)) {
     if (field.kind === 'argv' && raw.every(item => typeof item === 'string')) return formatArgv(raw)
-    if (field.kind === 'codes' || field.kind === 'env') return raw.join(', ')
+    if (field.kind === 'codes' || field.kind === 'env' || field.kind === 'nodes') return raw.join(', ')
   }
   return typeof raw === 'string' ? raw : JSON.stringify(raw)
 }
@@ -225,8 +227,15 @@ function parseValue(field: Field, value: string): unknown {
       }
       return names
     }
+    case 'nodes': {
+      const names = listItems(value)
+      if (!names.every(name => /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name))) {
+        throw new Error('Enter machine names of letters, digits, dots, hyphens and underscores.')
+      }
+      return names
+    }
     default:
-      return field.key === 'ssh_agent' ? value === 'true' : value
+      return field.options?.true ? value === 'true' : value
   }
 }
 
