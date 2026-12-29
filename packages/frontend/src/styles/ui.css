@@ -279,6 +279,15 @@ td.num.warn { color: var(--change-t); }
 .logs pre:focus-visible { outline-offset: -2px; }
 .logs-note { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 20px; color: var(--ink-3); }
 .logs-note.bad { color: var(--fail-t); font-weight: 600; }
+.next-read { display: inline-flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
+.fuse { display: inline-flex; gap: 3px; }
+.fuse i { position: relative; width: 6px; height: 6px; background: var(--ink-2); }
+.fuse i.out { background: var(--line-2); }
+.fuse i.out::after { content: ''; position: absolute; inset: 1px; background: var(--change); opacity: 0; animation: ember .9s steps(5); }
+@keyframes ember { from { opacity: 1; transform: none; } to { opacity: 0; transform: translate(2px, -11px) scale(.5); } }
+.fuse.fill i { animation: refill .45s steps(3) both; }
+.fuse.fill i:nth-child(2) { animation-delay: .1s } .fuse.fill i:nth-child(3) { animation-delay: .2s } .fuse.fill i:nth-child(4) { animation-delay: .3s } .fuse.fill i:nth-child(5) { animation-delay: .4s }
+@keyframes refill { from { background: var(--line-2); } 50% { background: var(--change); transform: translateY(-3px); } }
 .hrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); color: var(--ink-2); }
 
 /* ---------------- config ---------------- */

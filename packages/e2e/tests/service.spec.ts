@@ -81,12 +81,12 @@ test('shows the log of a sleeping service without waking it, and holds still whi
   const log = page.getByLabel('Log of sleeper')
   await expect(log).toContainText('line 400')
   await expect.poll(() => log.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeLessThan(2)
-  await expect(page.getByText('Refreshes every 5 seconds')).toBeVisible()
+  await expect(page.getByText(/Refreshes in [1-5] s/)).toBeVisible()
 
   await log.evaluate(e => { e.scrollTop = 0 })
   await expect(page.getByText('Paused while scrolled up')).toBeVisible()
   await page.getByRole('button', { name: 'Go to latest' }).click()
-  await expect(page.getByText('Refreshes every 5 seconds')).toBeVisible()
+  await expect(page.getByText(/Refreshes in [1-5] s/)).toBeVisible()
   await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThan(1)
   await expect(page.getByText('Asleep', { exact: true })).toBeVisible()
 
