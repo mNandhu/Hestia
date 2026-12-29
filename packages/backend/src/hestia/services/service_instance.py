@@ -41,6 +41,7 @@ from hestia.services.health_check import ServiceHealth
 from hestia.services.history import OperationRecord
 from hestia.services.lifecycle_service import ServiceLifecycle
 from hestia.services.registry import Service, upstream_ssl
+from hestia.services.service_arguments import ServiceArguments
 from hestia.services.service_nodes import NodeDriver, ServiceNodes, locate
 from hestia.services.upstream_tunnel import Tunnel
 
@@ -177,6 +178,8 @@ class ServiceInstance:
     problems: tuple[Problem, ...] = ()
     # The machines it can run on and the one in use (D40), if it has `nodes:`.
     nodes: ServiceNodes | None = None
+    # The values chosen for its commands (D41), if it has `arguments:`.
+    arguments: ServiceArguments | None = None
     # Control actions (start/stop/restart) accepted for this instance and not
     # yet finished. Taken synchronously when the route accepts the action, so
     # a config edit sees the instance as busy before its operation is claimed.
@@ -186,6 +189,10 @@ class ServiceInstance:
     # Identifies the current definition: replaced by every `rebind`, unique
     # to this instance. Compared by identity.
     binding: object = field(default_factory=object)
+
+    def command_values(self) -> dict[str, str]:
+        """What `{name}` stands for in its commands now (D40, D41)."""
+        return _command_values(self.nodes, self.arguments)
 
     def rebind(self, service: Service) -> None:
         """Apply an edit that keeps the lifecycle key (tuning fields such as
@@ -224,9 +231,12 @@ def build_instance(
     reports: ReportChannel | None = None,
     node: str | None = None,
     node_chosen: Callable[[str], None] = lambda node: None,
+    argument_values: Mapping[str, str] | None = None,
+    arguments_chosen: Callable[[Mapping[str, str]], None] = lambda values: None,
 ) -> ServiceInstance:
     """`node`: the one chosen earlier, if any; `node_chosen` is told when
-    another one is in use from now on (D40). The lifecycle reports through `reports`: state, counter and operation
+    another one is in use from now on (D40). `argument_values` and
+    `arguments_chosen` are the same for its arguments (D41). The lifecycle reports through `reports`: state, counter and operation
     changes (deferred, coalesced) and each finished start or stop (deferred)."""
     reports = reports or ReportChannel()
     inst: ServiceInstance | None = None
@@ -249,6 +259,18 @@ def build_instance(
 
         nodes = ServiceNodes(service.id, service.nodes, node, chosen)
 
+    arguments: ServiceArguments | None = None
+    if service.arguments:
+
+        def set_to(values: Mapping[str, str]) -> None:
+            if reports.is_open:
+                arguments_chosen(values)
+            reports.changed()
+
+        arguments = ServiceArguments(
+            service.id, service.arguments, argument_values, set_to
+        )
+
     driver: Driver
     problems: tuple[Problem, ...] = ()
     if service.has_driver:
@@ -258,7 +280,7 @@ def build_instance(
             runner,
             cwd=cwd,
             environ=environ,
-            node=lambda: None if nodes is None else nodes.current,
+            values=lambda: _command_values(nodes, arguments),
         )
         problems = command_problems(commands)
         driver = commands
@@ -319,12 +341,23 @@ def build_instance(
             on_change=reports.changed,
             on_operation=reports.operation,
             nodes=nodes,
+            arguments=arguments,
         ),
         reports=reports,
         problems=problems,
         nodes=nodes,
+        arguments=arguments,
     )
     return inst
+
+
+def _command_values(
+    nodes: ServiceNodes | None, arguments: ServiceArguments | None
+) -> dict[str, str]:
+    values = {} if arguments is None else arguments.values
+    if nodes is not None:
+        values["node"] = nodes.current
+    return values
 
 
 async def _locate(nodes: ServiceNodes, commands: CommandDriver, deadline: float):

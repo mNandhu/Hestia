@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Wordmark } from '../pixel/Wordmark'
 import { useReducedMotion } from '../ui/motion'
-import { pickedStatus, STALLED_MS, view, type WakeStatus } from './model'
+import { pickedStatus, STALLED_MS, view, type Picks, type WakeStatus } from './model'
 import { playScene, type Look } from './scene'
 
 const POLL_MS = 1000
@@ -25,7 +25,10 @@ export function Wake({ id }: { id: string }) {
   const [seen, setSeen] = useState<Seen | null>(null)
   const [now, setNow] = useState(() => performance.now())
   const [lost, setLost] = useState(false)
-  const [picked, setPicked] = useState<string | null>(null)
+  // The pick on its way: a node, or null when only arguments were to choose.
+  const [picked, setPicked] = useState<{ node: string | null } | null>(null)
+  const [cancelling, setCancelling] = useState(false)
+  const [picks, setPicks] = useState<Picks>({})
 
   useEffect(() => {
     let stopped = false
@@ -62,13 +65,14 @@ export function Wake({ id }: { id: string }) {
     return () => clearInterval(timer)
   }, [])
 
-  async function pick(node: string) {
+  async function pick(node: string | null) {
     if (picked) return
-    setPicked(node)
+    setPicked({ node })
+    const args = v?.arguments && Object.fromEntries(v.arguments.map(a => [a.name, a.value]))
     try {
       // 409: it was started or stopped meanwhile. Either way the next status says what is going on.
       await fetch(`/_hestia/start/${encodeURIComponent(id)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ node }), signal: AbortSignal.timeout(PICK_TIMEOUT_MS),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ node: node ?? undefined, arguments: args ?? undefined }), signal: AbortSignal.timeout(PICK_TIMEOUT_MS),
       })
       await new Promise(done => setTimeout(done, POLL_MS * 1.5))
     } catch {
@@ -77,9 +81,22 @@ export function Wake({ id }: { id: string }) {
     setPicked(null)
   }
 
+  async function cancel() {
+    if (cancelling) return
+    setCancelling(true)
+    try {
+      // 409: it started or ended meanwhile; the next status shows which.
+      await fetch(`/_hestia/cancel/${encodeURIComponent(id)}`, { method: 'POST', signal: AbortSignal.timeout(PICK_TIMEOUT_MS) })
+      await new Promise(done => setTimeout(done, POLL_MS * 1.5))
+    } catch {
+      setLost(true)
+    }
+    setCancelling(false)
+  }
+
   // A pick shows at once, before the next status has it.
-  const status = seen && picked && seen.status.nodes ? pickedStatus(seen.status, picked) : seen?.status
-  const v = seen && status ? view({ ...status, for_s: status === seen.status ? Math.max(0, now - seen.since) / 1000 : 0 }, seen.tookS) : null
+  const status = seen && picked && (seen.status.nodes || seen.status.arguments) ? pickedStatus(seen.status, picked.node) : seen?.status
+  const v = seen && status ? view({ ...status, for_s: status === seen.status ? Math.max(0, now - seen.since) / 1000 : 0 }, seen.tookS, picks) : null
   const reloadAfter = v?.reloadAfterMs ?? null
   useEffect(() => {
     if (reloadAfter == null) return
@@ -112,6 +129,21 @@ export function Wake({ id }: { id: string }) {
       )}
       <p className="wake-line">{lost ? "Can't reach Hestia. Retrying." : (v?.line ?? "Checking if it's already running")}</p>
       {v?.note && !lost && <p className="wake-note">{v.note}</p>}
+      {v?.arguments && !lost && (
+        <div className="wake-args">
+          {v.arguments.map(a => (
+            <label key={a.name}>
+              {a.label}
+              <select className="notch" value={a.value} onChange={e => setPicks(p => ({ ...p, [a.name]: e.target.value }))}>
+                {a.choices.map(c => <option key={c}>{c}</option>)}
+              </select>
+            </label>
+          ))}
+        </div>
+      )}
+      {v?.start && !lost && (
+        <button className="btn ink notch" disabled={v.start.disabled} onClick={() => void pick(null)}>Start</button>
+      )}
       {v?.nodes && !lost && (
         <div className="wake-nodes" role="group" aria-label="Nodes">
           {v.nodes.map(n => (
@@ -121,6 +153,9 @@ export function Wake({ id }: { id: string }) {
             </button>
           ))}
         </div>
+      )}
+      {v?.cancel && !picked && !lost && (
+        <button className="btn notch" disabled={cancelling} onClick={() => void cancel()}>Cancel start</button>
       )}
       {v?.retry && !lost && (
         <button className="btn ink notch" onClick={() => location.reload()}>Try again</button>

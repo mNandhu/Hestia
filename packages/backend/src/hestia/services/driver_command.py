@@ -13,7 +13,7 @@ from hestia.services.driver_base import (
     ObserveResult,
     OperationError,
 )
-from hestia.services.registry import Service, for_node
+from hestia.services.registry import Service, fill_in
 
 
 def command_env(service: Service, environ: Mapping[str, str]) -> dict[str, str]:
@@ -43,15 +43,20 @@ class CommandDriver(DriverDefaults):
         *,
         cwd: Path,
         environ: Mapping[str, str] = os.environ,
-        node: Callable[[], str | None] = lambda: None,
+        values: Callable[[], Mapping[str, str]] = dict,
     ) -> None:
         self._definition = definition
         service = definition()
         self._runner = runner
         self._cwd = cwd
         self._env = command_env(service, environ)
-        # The node in use (D40), read whenever a command runs.
-        self._node = node
+        # What `{name}` stands for in the commands: the node in use (D40) and
+        # the arguments (D41), read whenever a command runs.
+        self._values = values
+
+    def fill_in(self, argv: list[str]) -> list[str]:
+        """`argv` as it runs now."""
+        return fill_in(argv, self._values())
 
     async def start(self, deadline: float) -> None:
         # The start command shares the start budget (D21): past `deadline` it
@@ -79,7 +84,7 @@ class CommandDriver(DriverDefaults):
             assert purpose == "start"
             return
         result = await self._runner.run(
-            for_node(argv, self._node()),
+            self.fill_in(argv),
             env=self._env,
             cwd=self._cwd,
             timeout_s=service.command_timeout_s,
@@ -110,10 +115,13 @@ class CommandDriver(DriverDefaults):
         argv = service.status
         if argv is None:
             return None
+        values = self._values()
+        if node is not None:
+            values = {**values, "node": node}
         started = time.monotonic()
         try:
             result = await self._runner.run(
-                for_node(argv, node or self._node()),
+                fill_in(argv, values),
                 env=self._env,
                 cwd=self._cwd,
                 timeout_s=min(
@@ -155,7 +163,7 @@ class CommandDriver(DriverDefaults):
         ):
             if argv is not None and (
                 error := find_missing_executable(
-                    for_node(argv, self._node()), self._env, self._cwd
+                    self.fill_in(argv), self._env, self._cwd
                 )
             ):
                 missing.append((purpose, error))

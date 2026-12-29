@@ -136,6 +136,7 @@ export function dropDriverEdits(edits: Values, definition: Definition, driver: s
 /** Driver settings only hestia.yml can hold, with the drivers that use them. */
 const fileOnly: Record<string, string[]> = {
   start_request: ['http'], stop_request: ['http'], wake_on_lan: ['command', 'docker', 'http'],
+  arguments: ['command', 'process'],
 }
 
 const tierOrder = ['off', 'tuning', 'routing', 'exec']

@@ -39,7 +39,9 @@ Vite alone, using `HESTIA_ADMIN_URL` or `HESTIA_ADMIN_PORT` from env or root `.e
   `driver_<kind>.py` (D36–D38): `runtime.py` builds them; `driver_waking.py` wraps one for `wake_on_lan`;
   `child_process.py` is shared by `driver_process.py` and `upstream_tunnel.py`. A driver-only field goes in `ONLY_WITH_DRIVER` (`registry.py`).
   `service_logs.py` + `Runtime.read_logs` (D39): the `logs:` command behind `GET .../logs`, on a runner of its own.
-  `service_nodes.py` (D40): the node in use, `{node}` lookups (`locate`, `NodeDriver`) and `hestia.state.json` (`NodeStore`). Only the lifecycle or its running operation changes the node.
+  `service_nodes.py` (D40): the node in use, `{node}` lookups (`locate`, `NodeDriver`). Only the lifecycle or its running operation changes the node.
+  `service_arguments.py` (D41): `{name}` values for commands and `Choice` (node + arguments, applied together by the lifecycle).
+  `registry.fill_in` puts both into an argv. `state_store.py`: `hestia.state.json` (`StateStore`), for both.
 - `core/` — settings, logging.
 - `main.py` — `create_app(settings, registry, transport)` returns the proxy app (owns the
   lifespan); the management app (`/api`, own port, API key) is `app.state.admin`, same `Runtime`.
@@ -106,6 +108,9 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
 - **No secrets in `hestia.yml`** or anything the API writes to it; secrets come from env.
 - **No module-level singletons** — state hangs off `Runtime` on `app.state`.
 - The upstream `httpx.AsyncClient` uses `trust_env=False` (don't route through env proxies).
+
+- **A stop that cancels a start (D42) is the running operation at once** and awaits the
+  start's task first, so nothing the cancelled start still does may move the state.
 
 ## Commits
 

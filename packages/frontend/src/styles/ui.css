@@ -238,8 +238,9 @@ td.num.warn { color: var(--change-t); }
 .dhead .meta { display: flex; gap: 16px; flex-wrap: wrap; color: var(--ink-2); margin-top: 4px; align-items: center; }
 .dhead .acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .node { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; }
-.node select { height: 34px; padding: 0 10px; border: 0; background: var(--sunk); color: var(--ink); font-size: 14px; }
-.node select:disabled { opacity: .5; cursor: not-allowed; }
+.node select, .node input { height: 34px; padding: 0 10px; border: 0; background: var(--sunk); color: var(--ink); font-size: 14px; }
+.node input { width: 120px; }
+.node select:disabled, .node input:disabled { opacity: .5; cursor: not-allowed; }
 .tag { font: 12px var(--mono); color: var(--ink-2); background: var(--sunk); padding: 2px 7px; }
 .dstrip { padding: 0 24px 22px; }
 .dstrip .lbl { display: flex; justify-content: space-between; color: var(--ink-2); font-size: 12.5px; margin-bottom: 8px; }

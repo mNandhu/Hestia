@@ -60,7 +60,8 @@ class _Child:
 class ProcessDriver(DriverDefaults):
     """`on_exit` is called when the child ends without being asked to. `run`,
     `env` and `ssh_agent` are lifecycle-key fields: fixed for the driver's
-    life. `commands` runs the `idle_command`."""
+    life. `commands` runs the `idle_command`
+    and fills in the arguments (D41) in effect at the start."""
 
     def __init__(
         self,
@@ -94,12 +95,13 @@ class ProcessDriver(DriverDefaults):
             raise OperationError(
                 "command_timeout", "the previous process hasn't ended", spawned=False
             ) from None
-        executable = _resolve_executable(service.run[0], self._env, self._cwd)
+        argv = self._commands.fill_in(service.run)
+        executable = _resolve_executable(argv[0], self._env, self._cwd)
         self._exited = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 executable,
-                *service.run[1:],
+                *argv[1:],
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
@@ -110,7 +112,7 @@ class ProcessDriver(DriverDefaults):
             )
         except (OSError, ValueError) as e:
             raise OperationError(
-                "exec_failed", f"cannot execute {service.run[0]!r}", spawned=False
+                "exec_failed", f"cannot execute {argv[0]!r}", spawned=False
             ) from e
         # No await since the process exists: a cancel can't lose it.
         child = self._child = _Child(proc)

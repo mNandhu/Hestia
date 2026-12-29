@@ -1,6 +1,7 @@
 // One service (prototype: viewService): header with the big sprite, state, reason, tags and actions; the big
 // 6-hour strip; the last error and problems; stats; start/stop history; settings with a health check.
 // Keys: s / x / r act on it, Esc or Backspace goes back.
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router'
 import { ApiError } from '../api/client'
@@ -86,7 +87,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
           </div>
           <div className="acts">
             <CopyServiceUrl id={s.id} ownPort={s.port} port={config?.proxy_port} domain={config?.service_domain} />
-            {s.nodes.length > 1 && <NodeChoice s={s} {...control.nodeChoice(s)} />}
+            <Choices key={s.id} s={s} {...control.choices(s)} />
             {isManaged &&
               ACTIONS.map(a => (
                 <button key={a} {...control.button(s, a, `btn notch${a === 'start' && can(s, 'start') ? ' ink' : ''}`)}>
@@ -194,16 +195,51 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
   )
 }
 
-/** Which machine it runs on (D40). */
-function NodeChoice({ s, disabled, choose }: { s: LiveService; disabled: boolean; choose: (node: string) => void }) {
+type ChoicesProps = { s: LiveService } & ReturnType<ReturnType<typeof useControl>['choices']>
+
+/** The machine it runs on (D40) and the values of its commands' arguments (D41). */
+function Choices({ s, disabled, choose }: ChoicesProps) {
+  const hint = (locked: boolean) => (locked ? 'Changing this restarts the service' : 'Used from the next start')
+  return (
+    <>
+      {s.nodes.length > 1 && (
+        <Select label="Node" value={s.node ?? ''} values={s.nodes} disabled={disabled} title={hint(s.node_locked)} choose={node => choose({ node })} />
+      )}
+      {s.arguments.map(a => {
+        const props = { label: a.label, value: a.value, disabled, title: hint(s.arguments_locked), choose: (value: string) => choose({ argument: a.name, value }) }
+        return a.choices.length ? <Select key={a.name} {...props} values={a.choices} /> : <Text key={a.name} {...props} />
+      })}
+    </>
+  )
+}
+
+type ChoiceProps = { label: string; value: string; disabled: boolean; title: string; choose: (value: string) => void }
+
+function Select({ label, value, values, disabled, title, choose }: ChoiceProps & { values: string[] }) {
   return (
     <div className="node">
-      <span aria-hidden="true">Node</span>
-      <select className="notch" aria-label="Node" value={s.node ?? ''} disabled={disabled} onChange={e => choose(e.target.value)}
-        title={s.node_locked ? 'Restart the service on another node' : 'Node used from the next start'}>
-        {s.nodes.map(n => <option key={n}>{n}</option>)}
+      <span aria-hidden="true">{label}</span>
+      <select className="notch" aria-label={label} value={value} disabled={disabled} title={title} onChange={e => choose(e.target.value)}>
+        {values.map(v => <option key={v}>{v}</option>)}
       </select>
     </div>
+  )
+}
+
+/** Typed freely; Enter applies it, leaving the field puts back what is in use. */
+function Text({ label, value, disabled, title, choose }: ChoiceProps) {
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <form className="node" onSubmit={e => {
+      e.preventDefault()
+      if (draft?.trim()) choose(draft.trim())
+      setDraft(null)
+    }}>
+      <span aria-hidden="true">{label}</span>
+      <input className="notch" aria-label={label} value={draft ?? value} disabled={disabled} title={`${title}. Press Enter to apply.`}
+        spellCheck={false} autoComplete="off" maxLength={255}
+        onChange={e => setDraft(e.target.value)} onBlur={() => setDraft(null)} />
+    </form>
   )
 }
 

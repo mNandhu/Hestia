@@ -32,6 +32,10 @@ Readiness and liveness:
   monitor makes that look (`recheck_if_due`); it settles like any look.
   That look, and the first recheck of an `unknown` left by such a start,
   wait at least the start timeout the launch had.
+- A stop during a start (D42) takes over at once: it cancels the start, ends
+  its command, then runs the stop command and confirms as usual. If the start
+  command hadn't returned yet, the launch may still take effect, so the
+  service is then `cold` owing a look, as after a launcher that timed out.
 - What a `failed` service is owed (a stop, a look, nothing) survives a retry
   that fails without a look; `ready`, `cold` or a look replace it. A look
   owed also survives a stop: the service is then `cold` owing it.
@@ -41,7 +45,9 @@ Concurrency rules this module keeps:
 - Every decision runs in a locked section that never awaits, so "saw ready" and
   "took a lease", or "no leases" and "claimed the stop", are one atomic step.
 - At most one operation (start, stop or observe) runs at a time. It is a task
-  owned by the lifecycle with its own result; callers wait on its `done` event,
+  owned by the lifecycle with its own result (a stop that cancels a start is
+  the running operation from then on, and first waits for the start's task to
+  end); callers wait on its `done` event,
   so a caller's cancellation (client disconnect) never cancels the operation and
   a caller never reads the result of an older attempt.
 - An operation always leaves `starting`/`stopping` when it ends, however it ends.
@@ -73,6 +79,7 @@ from hestia.services.driver_base import (
 )
 from hestia.services.history import OperationRecord, OperationTrigger
 from hestia.services.registry import Service
+from hestia.services.service_arguments import Choice, ServiceArguments
 from hestia.services.service_nodes import ServiceNodes
 
 log = logging.getLogger(__name__)
@@ -95,6 +102,7 @@ AdmissionKind = Literal[
     "start_failed",  # the start this request waited on failed
     "start_timeout",
     "start_cooldown",
+    "start_cancelled",  # the start this request waited on was stopped (D42)
     "state_unknown",
     "shutting_down",  # Hestia is shutting down
     "reconfigured",  # a config edit replaced or removed this instance; retry
@@ -110,6 +118,9 @@ LifecycleErrorKind = Literal[
     "reconfigured",
     "unknown_node",  # not one of the service's `nodes:` (D40)
     "node_in_use",  # the node can only change while the service is down
+    "bad_argument",  # not one of its `arguments:`, or not a value for it (D41)
+    "arguments_in_use",  # as `node_in_use`
+    "start_cancelled",  # a stop ended the start (D42)
 ]
 
 
@@ -159,8 +170,16 @@ class _Operation:
     task: asyncio.Task | None = None
     # A forced stop past its drain: sockets opened from now on are cut at once.
     cutting: bool = False
-    # A stop that moves the service (D40): the node to use once it is down.
-    next_node: str | None = None
+    # A stop that moves the service (D40) or changes its arguments (D41): what
+    # to use once it is down.
+    choice: Choice = field(default_factory=Choice)
+    # A start: a stop took over and cancelled it (D42). "stop": whoever waits
+    # on the start is refused; "restart": they wait for the next one.
+    cancelled_by: Literal["stop", "restart"] | None = None
+    # A start: the driver's start returned, so the launch is complete.
+    launched: bool = False
+    # A stop: the start it cancelled, whose task it waits for first.
+    cancels: "_Operation | None" = None
 
 
 _OpBody = Callable[[_Operation], Coroutine[Any, Any, None]]
@@ -213,6 +232,7 @@ class ServiceLifecycle:
         on_change: Callable[[], None] | None = None,
         on_operation: Callable[[OperationRecord], None] | None = None,
         nodes: ServiceNodes | None = None,
+        arguments: ServiceArguments | None = None,
         backoff_base_s: float = BACKOFF_BASE_S,
         backoff_cap_s: float = BACKOFF_CAP_S,
     ):
@@ -224,6 +244,7 @@ class ServiceLifecycle:
         self._on_change = on_change
         self._on_operation = on_operation
         self._nodes = nodes
+        self._arguments = arguments
         self._backoff_base_s = backoff_base_s
         self._backoff_cap_s = backoff_cap_s
 
@@ -266,6 +287,8 @@ class ServiceLifecycle:
         # Kept off (D34): requests may use the service while it's `ready` but
         # never start it. Cleared by a manual start or `resume`.
         self._held = False
+        # The last start was ended by a stop (D42), and none has begun since.
+        self._start_cancelled = False
         self._closed = False
         self._relinquished = False
         self._notify_pending = False
@@ -346,6 +369,12 @@ class ServiceLifecycle:
         return self._held
 
     @property
+    def start_cancelled(self) -> bool:
+        """The last start was ended by a stop, and none has begun since: the
+        starting-up page must not wake the service again by itself."""
+        return self._start_cancelled
+
+    @property
     def current_operation(self) -> OperationKind | None:
         return self._op.kind if self._op else None
 
@@ -404,8 +433,16 @@ class ServiceLifecycle:
                 )
             await op.done.wait()
             # Judge by the operation we waited on, never by newer state.
+            if op.cancelled_by == "restart":
+                continue
+            if op.cancelled_by == "stop":
+                # Waiting on would start it again right after the stop.
+                raise AdmissionError(
+                    "start_cancelled",
+                    f"{self.service.id!r} was stopped while it was starting",
+                )
             if op.cancelled:
-                # Only `aclose` cancels an operation.
+                # Otherwise only `aclose` cancels an operation.
                 raise _shutting_down()
             if op.kind == "start" and op.error is not None:
                 raise AdmissionError(
@@ -526,6 +563,11 @@ class ServiceLifecycle:
                     kind = "reconfigured" if e.kind == "reconfigured" else "closed"
                     raise LifecycleError(kind, e.message) from None
             await op.done.wait()
+            if op.cancelled_by == "stop":
+                raise LifecycleError(
+                    "start_cancelled",
+                    f"{self.service.id!r} was stopped while it was starting",
+                )
             if op.kind == "start" and not op.cancelled:
                 if op.error is not None:
                     raise op.error
@@ -552,12 +594,12 @@ class ServiceLifecycle:
             self._held = held
             self._changed()
 
-    # --- nodes (D40) ---
+    # --- nodes (D40) and arguments (D41) ---
 
     @property
-    def node_locked(self) -> bool:
-        """The service is, or may be about to be, up on its node: it can only
-        move by way of a stop. In `unknown` it can be moved: that is how to
+    def choice_locked(self) -> bool:
+        """The service is, or may be about to be, up on its node with its
+        arguments: they can only change by way of a stop. In `unknown` it can be moved: that is how to
         get away from a machine that no longer answers, and a start looks at
         every node first."""
         return (
@@ -566,66 +608,117 @@ class ServiceLifecycle:
             or (self._state is LifecycleState.FAILED and self._owed == "stop")
         )
 
-    def check_node(self, node: str) -> None:
+    def check_choice(self, choice: Choice) -> None:
+        """Raises LifecycleError if the service can't use it at all."""
         self._require_managed()
-        if self._nodes is None or node not in self._nodes.all:
+        if choice.node is not None and (
+            self._nodes is None or choice.node not in self._nodes.all
+        ):
             raise LifecycleError(
-                "unknown_node", f"{node!r} is not a node of {self.service.id!r}"
+                "unknown_node", f"{choice.node!r} is not a node of {self.service.id!r}"
             )
+        if choice.arguments:
+            problem = (
+                f"{self.service.id!r} has no arguments"
+                if self._arguments is None
+                else self._arguments.problem(choice.arguments)
+            )
+            if problem is not None:
+                raise LifecycleError("bad_argument", problem)
 
-    async def use_node(self, node: str) -> None:
-        """Run the service on `node` from its next start on. Raises
-        LifecycleError `node_in_use` while it is up or on its way."""
-        self.check_node(node)
+    def _moves(self, choice: Choice) -> bool:
+        return (
+            choice.node is not None
+            and self._nodes is not None
+            and choice.node != self._nodes.current
+        )
+
+    def changes(self, choice: Choice) -> bool:
+        """Whether `choice` differs from what is in use."""
+        if self._moves(choice):
+            return True
+        if self._arguments is None:
+            return False
+        now = self._arguments.values
+        return any(now[name] != value for name, value in choice.arguments.items())
+
+    async def choose(self, choice: Choice) -> None:
+        """Use the node and arguments from the next start on. Raises
+        LifecycleError `node_in_use` or `arguments_in_use` while the service is
+        up or on its way."""
+        self.check_choice(choice)
         while True:
             async with self._lock:
                 op = self._op
                 if op is None or op.kind != "observe":
-                    assert self._nodes is not None
                     if self._closed:
                         raise LifecycleError("closed", "Hestia is shutting down")
-                    if node == self._nodes.current:
-                        self._nodes.use(node)
-                        return
-                    if self.node_locked:
+                    if self.choice_locked and self.changes(choice):
+                        if self._moves(choice):
+                            assert self._nodes is not None
+                            raise LifecycleError(
+                                "node_in_use",
+                                f"{self.service.id!r} is in use on "
+                                f"{self._nodes.current!r}: stop or restart it to"
+                                " move it",
+                            )
                         raise LifecycleError(
-                            "node_in_use",
-                            f"{self.service.id!r} is in use on "
-                            f"{self._nodes.current!r}: stop or restart it to move it",
+                            "arguments_in_use",
+                            f"{self.service.id!r} is in use: stop or restart it to"
+                            " change its arguments",
                         )
-                    self._switch_node(node)
+                    self._adopt(choice)
                     return
             await op.done.wait()
 
-    def _switch_node(self, node: str) -> None:
-        """Under the lock, not `node_locked`. What went wrong on the other
-        node says nothing about this one: no backoff, nothing owed."""
-        assert self._nodes is not None
-        if node == self._nodes.current:
+    def _adopt(self, choice: Choice) -> None:
+        """Under the lock; if it `changes` anything, not `choice_locked`. What
+        went wrong on another node or with other arguments says nothing about
+        these: no backoff. Another node also owes nothing."""
+        moves, changes = self._moves(choice), self.changes(choice)
+        if choice.node is not None:
+            assert self._nodes is not None
+            self._nodes.use(choice.node)
+        if choice.arguments:
+            assert self._arguments is not None
+            self._arguments.use(choice.arguments)
+        if not changes:
             return
-        self._nodes.use(node)
         self._failures = 0
         self._cooldown_until = 0.0
-        self._look_not_before = 0.0
         self._last_error = None
-        self._owed = None
+        # A launch on this node that may still take effect keeps its look.
+        owed = None if moves else self._owed
+        if moves:
+            self._look_not_before = 0.0
         if self._state is LifecycleState.FAILED:
             self._set_state(LifecycleState.COLD)
+        self._owed = owed
         self._changed()
 
-    async def stop(self, force: bool = False, *, node: str | None = None) -> None:
+    async def stop(
+        self,
+        force: bool = False,
+        *,
+        choice: Choice | None = None,
+        restarting: bool = False,
+    ) -> None:
         """Stop (or join the stop in progress). Drains leases unless `force`
         (D24). Returns once `cold`; raises the stop's OperationError otherwise.
-        `node` (D40): the one to use from then on, set in the same step in
-        which the service is down, so no request restarts it on the old one.
+        `choice` (D40, D41): the node and arguments to use from then on, set in
+        the same step in which the service is down, so no request restarts it
+        with the old ones.
+
+        A start in progress is cancelled (D42). Requests waiting on it are
+        refused, unless `restarting`: they then wait for the next start.
 
         From `unknown` it observes first (D18); if that is still undecided the
         stop is issued anyway: stop commands are idempotent and the stop is
         confirmed by observation, so this can only make the state better known.
         """
         self._require_managed()
-        if node is not None:
-            self.check_node(node)
+        choice = choice or Choice()
+        self.check_choice(choice)
         # Generation at which an undecided observation was made: it only excuses
         # a stop from that same `unknown`, not a later one (D18).
         undecided_at: int | None = None
@@ -636,13 +729,16 @@ class ServiceLifecycle:
                     op.force = True  # escalate a draining stop
                     op.drain_wake.set()
                     self._changed()  # no longer draining
-                if op is not None and op.kind == "stop" and node is not None:
-                    op.next_node = node
+                if op is not None and op.kind == "stop":
+                    op.choice = op.choice.then(choice)
+                if op is not None and op.kind == "start":
+                    if self._closed:
+                        raise LifecycleError("closed", "Hestia is shutting down")
+                    op = self._cancel_start(op, force, choice, restarting)
                 if op is None:
                     state = self._state
                     if state is LifecycleState.COLD:
-                        if node is not None:
-                            self._switch_node(node)
+                        self._adopt(choice)
                         return
                     if self._closed:
                         raise LifecycleError("closed", "Hestia is shutting down")
@@ -652,7 +748,7 @@ class ServiceLifecycle:
                     ):
                         op = self._begin("observe", self._run_observe)
                     else:
-                        op = self._claim_stop(force, trigger="manual", node=node)
+                        op = self._claim_stop(force, trigger="manual", choice=choice)
             await op.done.wait()
             if op.kind == "stop" and not op.cancelled:
                 if op.error is not None:
@@ -660,6 +756,18 @@ class ServiceLifecycle:
                 return
             if op.kind == "observe" and _undecided(op):
                 undecided_at = self._generation
+
+    async def cancel_start(self) -> bool:
+        """End a start in progress as a stop does (D42), for the starting-up
+        page: in the step that sees it, so a service that just became `ready`
+        is never stopped. False if none is running. Doesn't wait for the stop."""
+        self._require_managed()
+        async with self._lock:
+            op = self._op
+            if self._closed or op is None or op.kind != "start":
+                return False
+            self._cancel_start(op, False, Choice(), restarting=False)
+            return True
 
     async def stop_if_idle(
         self, idle_timeout_s: float, now: float | None = None
@@ -790,7 +898,12 @@ class ServiceLifecycle:
             return True
 
     def _claim_stop(
-        self, force: bool, *, trigger: OperationTrigger, node: str | None = None
+        self,
+        force: bool,
+        *,
+        trigger: OperationTrigger,
+        choice: Choice | None = None,
+        cancels: _Operation | None = None,
     ) -> _Operation:
         # Closes admission: new requests now wait for the stop, then wake it again.
         return self._begin(
@@ -799,8 +912,21 @@ class ServiceLifecycle:
             LifecycleState.STOPPING,
             force=force,
             trigger=trigger,
-            next_node=node,
+            choice=choice or Choice(),
+            cancels=cancels,
         )
+
+    def _cancel_start(
+        self, start: _Operation, force: bool, choice: Choice, restarting: bool
+    ) -> _Operation:
+        """Under the lock: a stop takes over from the running start (D42)."""
+        assert start.task is not None
+        start.cancelled_by = "restart" if restarting else "stop"
+        self._start_cancelled = not restarting
+        start.task.cancel()
+        # The running operation from here on: whatever the start's task still
+        # does while it ends can't move the state (`_run`, `_finish_cancelled`).
+        return self._claim_stop(force, trigger="manual", choice=choice, cancels=start)
 
     async def reconcile(self) -> ObserveResult | None:
         """Assess and adopt the result (boot, D24): ready → `ready` (the idle
@@ -841,6 +967,9 @@ class ServiceLifecycle:
         # asyncio.wait never raises the task's outcome, so only a cancellation
         # of *our* caller propagates from here.
         await asyncio.wait([op.task])
+        if op.cancels is not None:
+            # Already cancelled; it may still be ending its command.
+            await self._start_ended(op.cancels)
         if not op.done.is_set():
             # Cancelled before its first step: its own cleanup never ran.
             self._finish_cancelled(op)
@@ -868,13 +997,22 @@ class ServiceLifecycle:
         *,
         force: bool = False,
         trigger: OperationTrigger = "manual",
-        next_node: str | None = None,
+        choice: Choice | None = None,
+        cancels: _Operation | None = None,
     ) -> _Operation:
         """Under the lock: set the new state first so the next caller sees it,
         then launch the operation task. Everything the body reads is set before
         the task exists (an eager task factory runs it inline)."""
-        op = _Operation(kind, force=force, trigger=trigger, next_node=next_node)
+        op = _Operation(
+            kind,
+            force=force,
+            trigger=trigger,
+            choice=choice or Choice(),
+            cancels=cancels,
+        )
         self._op = op
+        if kind == "start":
+            self._start_cancelled = False
         if state is not None:
             self._set_state(state)
         else:
@@ -891,6 +1029,10 @@ class ServiceLifecycle:
             self._finish_cancelled(op)
             raise
         except Exception as e:
+            if op.cancelled_by is not None:
+                log.exception("%s: cancelled start crashed", self.service.id)
+                self._finish_cancelled(op)
+                return
             # A driver/health bug must not wedge the service in starting/stopping.
             log.exception("%s: %s operation crashed", self.service.id, op.kind)
             if op.kind != "observe":
@@ -975,6 +1117,7 @@ class ServiceLifecycle:
         deadline = time.monotonic() + self.service.start_timeout_s
         try:
             await self._driver.start(deadline)
+            op.launched = True
             ready = await self._health.wait_ready(deadline)
         except OperationError as e:
             await self._start_failed(op, e)
@@ -1084,6 +1227,16 @@ class ServiceLifecycle:
         # A look owed to a launch that may still take effect: seeing the
         # service down now doesn't settle it, so a stop that ends `cold`
         # keeps it.
+        if op.cancels is not None:
+            await self._start_ended(op.cancels)
+            if not op.cancels.launched:
+                # Its command was cut short: the launch may still take effect,
+                # after the stop below has found nothing to stop.
+                self._owed = "look"
+                self._recheck_from = time.monotonic()
+                self._look_not_before = (
+                    self._recheck_from + self.service.start_timeout_s
+                )
         look_owed = self._owed == "look"
         while not op.force and self._activity.in_flight > 0:
             op.drain_wake.clear()
@@ -1104,7 +1257,7 @@ class ServiceLifecycle:
                     op.error = e
                 self._settle(look)
                 self._cold_keeps_look(look_owed)
-                self._move_if_down(op)
+                self._adopt_if_down(op)
             return
         obs = await self._health.confirm_stopped(self.service.stop_confirm_s)
         self._last_observation = obs
@@ -1113,7 +1266,7 @@ class ServiceLifecycle:
                 self._last_error = None
                 self._set_state(LifecycleState.COLD)
                 self._cold_keeps_look(look_owed)
-                self._move_if_down(op)
+                self._adopt_if_down(op)
                 return
             op.error = self._last_error = OperationError(
                 "stop_unconfirmed",
@@ -1124,6 +1277,14 @@ class ServiceLifecycle:
             # a control action or `recheck_if_due`) assesses readiness.
             self._set_state(LifecycleState.UNKNOWN)
 
+    async def _start_ended(self, start: _Operation) -> None:
+        """Wait until a cancelled start has ended its command."""
+        assert start.task is not None
+        await asyncio.wait([start.task])
+        if not start.done.is_set():
+            # Cancelled before its first step: its own cleanup never ran.
+            self._finish_cancelled(start)
+
     def _cold_keeps_look(self, look_owed: bool) -> None:
         # Under the lock, after a stop settled: `cold` drops what was owed,
         # but not a look owed before the stop (`_recheck_from` and the start
@@ -1131,9 +1292,9 @@ class ServiceLifecycle:
         if look_owed and self._state is LifecycleState.COLD:
             self._owed = "look"
 
-    def _move_if_down(self, op: _Operation) -> None:
-        if op.next_node is not None and self._state is LifecycleState.COLD:
-            self._switch_node(op.next_node)
+    def _adopt_if_down(self, op: _Operation) -> None:
+        if self._state is LifecycleState.COLD:
+            self._adopt(op.choice)
 
     async def _run_observe(self, op: _Operation) -> None:
         generation = self._generation

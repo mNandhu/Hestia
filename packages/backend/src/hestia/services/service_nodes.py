@@ -3,18 +3,14 @@
 A service with `nodes:` can run on any one of them. Its commands name the
 machine as `{node}`; the node in use is a choice of its owner, made while the
 service is down and kept across restarts in a small file next to the registry
-(`NodeStore`). The choice is a preference, not a record of what runs: before a
+(`state_store.py`). The choice is a preference, not a record of what runs: before a
 start, and whenever Hestia assesses the service, the other nodes are asked too
 (`NodeDriver`, `locate`), and a copy found running there is taken over.
 """
 
 import asyncio
-import json
 import logging
-import os
-import threading
 from collections.abc import Callable
-from pathlib import Path
 
 from hestia.services.driver_base import (
     Observation,
@@ -131,55 +127,3 @@ class NodeDriver:
 
     async def aclose(self) -> None:
         await self._commands.aclose()
-
-
-class NodeStore:
-    """The chosen nodes by service id, in a JSON file. Losing it costs only
-    the preference, so a file that can't be read or written is a warning."""
-
-    def __init__(self, path: Path):
-        self._path = path
-        self._nodes: dict[str, str] = {}
-        self._dirty = False
-        self._lock = threading.Lock()
-
-    def load(self) -> None:
-        try:
-            nodes = json.loads(self._path.read_bytes())["nodes"]
-            self._nodes = {str(k): str(v) for k, v in nodes.items()}
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-            log.warning("cannot read %s, using default nodes: %r", self._path, e)
-
-    def get(self, service_id: str) -> str | None:
-        return self._nodes.get(service_id)
-
-    def set(self, service_id: str, node: str) -> bool:
-        """True if there is something to save."""
-        if self._nodes.get(service_id) == node:
-            return False
-        self._nodes = {**self._nodes, service_id: node}
-        self._dirty = True
-        return True
-
-    async def save(self) -> None:
-        if self._dirty:
-            await asyncio.to_thread(self._write)
-
-    def _write(self) -> None:
-        # One writer at a time, each with the newest choices: a save that was
-        # abandoned (shutdown) can't put older ones back.
-        with self._lock:
-            self._dirty = False
-            tmp = self._path.with_name(self._path.name + ".tmp")
-            try:
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump({"nodes": self._nodes}, f, indent=2)
-                    f.write("\n")
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp, self._path)
-            except OSError as e:
-                self._dirty = True
-                log.warning("cannot save the chosen nodes to %s: %s", self._path, e)

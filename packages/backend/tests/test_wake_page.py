@@ -244,3 +244,20 @@ async def test_the_page_of_a_held_service_does_not_wake_it(make_client, tmp_path
         s = (await c.get("/_hestia/status/cmd")).json()
         assert s["held"] is True and s["waking"] is False and s["state"] == "cold"
         assert m.starts == 0
+
+
+@pytest.mark.parametrize(
+    "icon", ["favicon.ico", "apple-touch-icon.png", "apple-touch-icon-120x120.png"]
+)
+async def test_an_icon_request_does_not_wake_it(make_client, tmp_path, web, icon):
+    # The browser sends it by itself as soon as it shows the page.
+    m = Marker(tmp_path)
+    services = {"services": {"cmd": m.service()}}
+    async with make_client(ok_upstream(), services, web_dir=web) as (c, app):
+        await app.state.runtime.instance("cmd").lifecycle.reconcile()
+        r = await c.get(f"/services/cmd/{icon}")
+        assert (r.status_code, r.json()["kind"]) == (503, "asleep")
+        assert r.headers["cache-control"] == "no-store"
+        assert m.starts == 0 and app_state(app) == "cold"
+        assert (await c.get(f"/services/cmd/img/{icon}")).text == "the app"
+        assert (await c.get(f"/services/cmd/{icon}")).text == "the app"

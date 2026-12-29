@@ -10,7 +10,7 @@ from starlette.routing import WebSocketRoute
 from starlette.types import Receive, Scope, Send
 
 from hestia.api.errors import error_response as api_error_response
-from hestia.api.wake import wake_page, wants_wake_page
+from hestia.api.wake import is_icon_request, no_icon, wake_page, wants_wake_page
 from hestia.core.config import PROXY_PREFIX
 from hestia.services.lifecycle_service import AdmissionError
 from hestia.services.proxy_socket import ProxySocket
@@ -38,6 +38,8 @@ async def proxy(
         )
     if wants_wake_page(request, inst):
         return wake_page(rt, inst)
+    if is_icon_request(path, inst):
+        return no_icon()
     # Lazy: admission and forwarding run when the server sends the response.
     # Metrics go through the instance's report channel: a request that outlives
     # its instance (a config edit) counts for nobody.

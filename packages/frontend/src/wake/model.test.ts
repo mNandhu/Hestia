@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { pickedStatus, READY_MS, STALLED_MS, span, view, type WakeStatus } from './model'
 import { layoutName } from './nameLayout'
 
-const s = (over: Partial<WakeStatus>): WakeStatus => ({ id: 'comfyui', state: 'cold', held: false, for_s: 0, expected_s: null, error: null, retry_in_s: 0, waking: true, node: null, nodes: null, ...over })
+const s = (over: Partial<WakeStatus>): WakeStatus => ({ id: 'comfyui', state: 'cold', held: false, for_s: 0, expected_s: null, error: null, retry_in_s: 0, waking: true, node: null, nodes: null, arguments: null, cancelled: false, ...over })
 
 describe('wake view', () => {
   it('measures a start against how long it usually takes', () => {
@@ -75,6 +75,41 @@ describe('a service that is kept off', () => {
 
   it('still opens while it is up', () => {
     expect(view(s({ state: 'ready', held: true })).reloadAfterMs).toBe(READY_MS)
+  })
+})
+
+describe('a start that was stopped', () => {
+  it('can be cancelled only while it is starting', () => {
+    expect(view(s({ state: 'starting' })).cancel).toBe(true)
+    for (const state of ['cold', 'ready', 'stopping', 'failed', 'unknown'] as const) expect(view(s({ state })).cancel).toBe(false)
+  })
+
+  it('stays down until someone asks', () => {
+    const v = view(s({ state: 'cold', cancelled: true, waking: false }))
+    expect(v).toMatchObject({ title: 'comfyui was stopped', retry: true, reloadAfterMs: null })
+    expect(view(s({ state: 'stopping', cancelled: true })).line).toBe('The start was cancelled')
+    // woken again meanwhile
+    expect(view(s({ state: 'cold', cancelled: true, waking: true })).title).toBe('Waking comfyui')
+  })
+})
+
+describe('choosing arguments', () => {
+  const gpu = { name: 'gpu', label: 'GPU', value: '1', choices: ['0', '1'] }
+  const asking = { arguments: [gpu], waking: false }
+
+  it('offers them with Start, and shows what was selected', () => {
+    const v = view(s({ state: 'cold', ...asking }), null, { gpu: '0' })
+    expect(v).toMatchObject({ title: 'Select options for comfyui', nodes: null, start: { disabled: false }, reloadAfterMs: null, note: null })
+    expect(v.arguments).toEqual([{ ...gpu, value: '0' }])
+  })
+
+  it('holds back only the choice that is backing off', () => {
+    const failed = s({ state: 'failed', error: { kind: 'command_failed', exit_code: 1 }, retry_in_s: 9, ...asking })
+    expect(view(failed)).toMatchObject({ start: { disabled: true }, note: 'The same options are available again in 9s.', retry: false })
+    expect(view(failed, null, { gpu: '0' }).start).toEqual({ disabled: false })
+    const nodes = { ...failed, node: 'a', nodes: ['a', 'b'] }
+    expect(view(nodes).nodes!.map(n => n.disabled)).toEqual([true, false])
+    expect(view(nodes, null, { gpu: '0' })).toMatchObject({ start: null, nodes: [{ disabled: false }, { disabled: false }] })
   })
 })
 

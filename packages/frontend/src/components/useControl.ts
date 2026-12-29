@@ -6,46 +6,61 @@
 // brings the new state. Runs are mutations in the shared cache, so a button keeps its loader (and the toast
 // still comes) after you navigate away, but not after you sign out: a run belongs to the session that started
 // it (`sessionEpoch`), and the next session starts with no runs, locks or toasts of the last one.
+// A stop while the service is starting cancels the start (D42), and another node or argument begins it again: those
+// go past the start that is still running here, so they are locked apart from it (`cancel`).
 // "Keep off" (D34) is a stop with `hold`: requests don't start the service until it's started or resumed.
 import { useMutation, useMutationState } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { ApiError, api, unwrap, type Schemas, type ServiceView } from '../api/client'
 import { useConnection, type LiveService } from '../api/liveState'
 import { keys, queryClient, sessionEpoch } from '../api/query'
-import { can, canHold, canMove, managed, plural, secs, type Action } from '../lib/state'
+import { can, canChange, canHold, managed, plural, secs, type Action } from '../lib/state'
 import { errorLine } from '../lib/look'
 import { useDialog } from '../ui/dialogContext'
 import { useToast } from '../ui/toastContext'
 
 // `now`: a "Stop now" / "Restart now" override of a waiting stop, locked apart from the run it overrides.
-type Vars = { id: string; action: Action; force: boolean; epoch: number; now?: boolean; hold?: boolean; node?: string }
+type Vars = { id: string; action: Action; force: boolean; epoch: number; now?: boolean; cancel?: boolean; hold?: boolean; change?: Change }
+/** Another node, or a value for one argument. */
+type Change = { node: string } | { argument: string; value: string }
 type Result = Schemas['OperationResultView']
 
 // Services with an action asked for or running, taken synchronously before the confirm and the POST: two quick
 // presses (or a key and a click) can't both get through before the pending state renders. Keyed by session
 // too, so a run left over from a session that ended can't hold the lock in the next one.
 const locked = new Set<string>()
-const lock = (epoch: number, id: string, now = false) => `${epoch}:${id}${now ? ':now' : ''}`
+const lock = (epoch: number, id: string, apart = '') => `${epoch}:${id}${apart}`
+const apart = (v: Pick<Vars, 'action' | 'now' | 'cancel'>) => (v.now ? ':now' : v.cancel ? `:cancel-${v.action}` : '')
 
 const latest = (id: string) => queryClient.getQueryData<LiveService[]>(keys.services)?.find(x => x.id === id)
 
-function call({ id, action, force, hold, node }: Vars): Promise<Result> {
+function call({ id, action, force, hold, change }: Vars): Promise<Result> {
   const path = { service_id: id }
   if (action === 'start') return unwrap(api.POST('/api/v1/services/{service_id}/start', { params: { path } }))
   if (action === 'stop') return unwrap(api.POST('/api/v1/services/{service_id}/stop', { params: { path, query: { force, hold } } }))
-  return unwrap(api.POST('/api/v1/services/{service_id}/restart', { params: { path, query: { force, node } } }))
+  return unwrap(api.POST('/api/v1/services/{service_id}/restart', {
+    params: { path, query: { force, node: change && 'node' in change ? change.node : undefined } },
+    body: change && 'argument' in change ? { arguments: { [change.argument]: change.value } } : undefined,
+  }))
 }
 
 const DONE = { start: 'woke up', stop: 'went to sleep', restart: 'restarted' } as const
 const STILL = { start: 'Still waking', stop: 'Still putting', restart: 'Still restarting' } as const
 
-function outcome(r: Result, { id, action, hold, node }: Vars): string {
+function outcome(r: Result, { id, action, hold, change }: Vars): string {
   if (hold && r.ok) return `${id} is kept off`
   if (r.pending) return action === 'stop' ? `${STILL.stop} ${id} to sleep. The page updates when it's done.` : `${STILL[action]} ${id}. The page updates when it's done.`
-  if (r.ok && node) return `${id} restarted on ${r.service.node} in ${secs(r.duration_s)}`
+  if (r.ok && change) return `${id} restarted ${'node' in change ? 'on' : 'with'} ${changeText(r.service, change)} in ${secs(r.duration_s)}`
   if (r.ok) return action === 'stop' ? `${id} ${DONE.stop}` : `${id} ${DONE[action]} in ${secs(r.duration_s)}`
   return `${id} didn't ${action}: ${r.error ? errorLine(r.error) : 'it failed'}`
 }
+
+const labelOf = (s: ServiceView, name: string) => s.arguments.find(a => a.name === name)?.label ?? name
+/** "compute2", "GPU 1". */
+const changeText = (s: ServiceView, c: Change) => ('node' in c ? c.node : `${labelOf(s, c.argument)} ${c.value}`)
+/** What the change replaces. */
+const current = (s: ServiceView, c: Change) => ('node' in c ? s.node : s.arguments.find(a => a.name === c.argument)?.value)
+const locks = (s: ServiceView, c: Change) => ('node' in c ? s.node_locked : s.arguments_locked)
 
 export function useControl() {
   const conn = useConnection()
@@ -62,8 +77,12 @@ export function useControl() {
     mutationKey: keys.control,
     mutationFn: call,
     onSuccess: (r, v) => v.epoch === sessionEpoch() && toast(outcome(r, v)),
-    onError: (e, v) => v.epoch === sessionEpoch() && toast(e instanceof ApiError ? `${v.id}: ${e.kind}: ${e.message}` : `${v.id}: ${e.message}`),
-    onSettled: (_r, _e, v) => locked.delete(lock(v.epoch, v.id, v.now)),
+    onError: (e, v) => {
+      // The stop that cancelled it says so.
+      if (v.epoch !== sessionEpoch() || (e instanceof ApiError && e.kind === 'start_cancelled')) return
+      toast(e instanceof ApiError ? `${v.id}: ${e.kind}: ${e.message}` : `${v.id}: ${e.message}`)
+    },
+    onSettled: (_r, _e, v) => locked.delete(lock(v.epoch, v.id, apart(v))),
   })
   // endSession() removes the runs of the session that ended from the cache, so these are all this session's.
   const pending = useMutationState({ filters: { mutationKey: keys.control, status: 'pending' }, select: x => x.state.variables as Vars })
@@ -74,17 +93,25 @@ export function useControl() {
     onError: (e, v) => v.epoch === sessionEpoch() && toast(e instanceof ApiError ? `${v.id}: ${e.kind}: ${e.message}` : `${v.id}: ${e.message}`),
   })
   const choosing = useMutation({
-    mutationFn: ({ id, node }: { id: string; node: string; epoch: number }) =>
-      unwrap(api.PUT('/api/v1/services/{service_id}/node', { params: { path: { service_id: id } }, body: { node } })),
-    onSuccess: (_r, v) => v.epoch === sessionEpoch() && toast(`${v.id} starts on ${v.node} from now on`),
+    mutationFn: ({ id, change }: { id: string; change: Change; epoch: number }) => {
+      const params = { path: { service_id: id } }
+      return unwrap('node' in change
+        ? api.PUT('/api/v1/services/{service_id}/node', { params, body: { node: change.node } })
+        : api.PUT('/api/v1/services/{service_id}/arguments', { params, body: { arguments: { [change.argument]: change.value } } }))
+    },
+    onSuccess: (r, v) => v.epoch === sessionEpoch() && toast(`${v.id} starts ${'node' in v.change ? 'on' : 'with'} ${changeText(r, v.change)} from now on`),
     onError: (e, v) => v.epoch === sessionEpoch() && toast(e instanceof ApiError ? `${v.id}: ${e.kind}: ${e.message}` : `${v.id}: ${e.message}`),
   })
   const running = (id: string, action?: Action, now?: boolean) =>
     pending.some(p => p.id === id && (!action || p.action === action) && (now === undefined || !!p.now === now))
 
+  /** Whether a run that is still going keeps this action from being taken. */
+  const taken = (s: ServiceView, a: Action) =>
+    cancels(s, a) ? running(s.id, 'stop') || pending.some(p => p.id === s.id && p.cancel && p.action === a) : running(s.id)
+
   /** Whether the action's button is enabled. */
   const enabled = (s: ServiceView, a: Action) =>
-    conn === 'live' && (overrides(s, a) ? !running(s.id, a, true) : can(s, a) && !running(s.id))
+    conn === 'live' && (overrides(s, a) ? !running(s.id, a, true) : can(s, a) && !taken(s, a))
 
   /** Whether the button shows a loader: the override's own run, or the run it would override. */
   const busy = (s: ServiceView, a: Action) => (overrides(s, a) ? running(s.id, a, true) : running(s.id, a))
@@ -92,7 +119,7 @@ export function useControl() {
   /** Skip a waiting stop: open sockets are closed, requests in flight may break. */
   async function forceNow(s: ServiceView, action: Action) {
     const epoch = sessionEpoch()
-    const held = lock(epoch, s.id, true)
+    const held = lock(epoch, s.id, ':now')
     if (locked.has(held) || running(s.id, action, true)) return
     locked.add(held)
     let sent = false
@@ -108,12 +135,13 @@ export function useControl() {
     }
   }
 
-  async function run(s: ServiceView, action: Action, hold = false, node?: string) {
-    const allowed = (x: ServiceView) => (node ? canMove(x) && x.node_locked && x.node === s.node : hold ? canHold(x) : can(x, action))
+  async function run(s: ServiceView, action: Action, hold = false, change?: Change) {
+    const allowed = (x: ServiceView) => (change ? canChange(x) && locks(x, change) && current(x, change) === current(s, change) : hold ? canHold(x) : can(x, action))
     const epoch = sessionEpoch()
-    const held = lock(epoch, s.id)
-    if (conn === 'live' && !hold && !node && overrides(s, action)) return forceNow(s, action)
-    if (conn !== 'live' || running(s.id) || locked.has(held)) return
+    const cancel = cancels(s, action)
+    const held = lock(epoch, s.id, apart({ action, cancel }))
+    if (conn === 'live' && !hold && !change && overrides(s, action)) return forceNow(s, action)
+    if (conn !== 'live' || taken(s, action) || locked.has(held)) return
     if (!managed(s)) {
       toast(`${s.id} is not managed: Hestia doesn't start or stop it`)
       return
@@ -126,8 +154,8 @@ export function useControl() {
     let force = false, sent = false
     try {
       // Moving always asks: a slip in the list would end what runs there.
-      if (action !== 'start' && (node || s.in_flight + s.waiting > 0)) {
-        const choice = await ask(drainQuestion(s, action, hold, node))
+      if (action !== 'start' && (change || s.in_flight + s.waiting > 0)) {
+        const choice = await ask(drainQuestion(s, action, hold, change))
         if (!choice) return
         force = choice === 'force'
         // The world may have moved on while the question was open: check again against now. The session may have
@@ -139,7 +167,7 @@ export function useControl() {
           return
         }
       }
-      m.mutate({ id: s.id, action, force, epoch, hold, node })
+      m.mutate({ id: s.id, action, force, epoch, cancel, hold, change })
       sent = true // onSettled unlocks
     } finally {
       if (!sent) locked.delete(held)
@@ -158,7 +186,7 @@ export function useControl() {
 
   /** "Keep off", or "Resume" while it's kept off. */
   const holdOff = (s: ServiceView) => {
-    const on = conn === 'live' && !running(s.id) && !resuming.isPending && (s.held || canHold(s))
+    const on = conn === 'live' && !taken(s, 'stop') && !resuming.isPending && (s.held || canHold(s))
     return {
       'aria-disabled': !on,
       onClick: () => {
@@ -169,18 +197,19 @@ export function useControl() {
     }
   }
 
-  /** The node list (D40): a service that is down uses the choice from its next start on, one that is up is
-   * restarted there. */
-  const nodeChoice = (s: ServiceView) => ({
-    disabled: conn !== 'live' || running(s.id) || choosing.isPending || !canMove(s),
-    choose: (node: string) => {
-      if (node === s.node) return
-      if (s.node_locked) void run(s, 'restart', false, node)
-      else choosing.mutate({ id: s.id, node, epoch: sessionEpoch() })
+  /** The node (D40) and the arguments (D41): a service that is down uses the choice from its next start on, one
+   * that is up, or starting, is restarted with it. */
+  const choices = (s: ServiceView) => ({
+    disabled: conn !== 'live' || taken(s, 'restart') || choosing.isPending || !canChange(s),
+    choose: (change: Change) => {
+      const now = current(s, change)
+      if (now === undefined || now === ('node' in change ? change.node : change.value)) return
+      if (locks(s, change)) void run(s, 'restart', false, change)
+      else choosing.mutate({ id: s.id, change, epoch: sessionEpoch() })
     },
   })
 
-  return { nodeChoice, run, running, busy, enabled, label: labelFor, button, holdOff }
+  return { choices, run, running, busy, enabled, label: labelFor, button, holdOff }
 }
 
 function cant(s: ServiceView, action: Action): string {
@@ -191,7 +220,7 @@ function cant(s: ServiceView, action: Action): string {
 
 /** Stop or restart with requests around: drain (the requests in flight finish first) or force. Queued requests
  * aren't drained: they keep waiting, and wake it again once it's down. */
-function drainQuestion(s: ServiceView, action: Exclude<Action, 'start'>, hold: boolean, node?: string) {
+function drainQuestion(s: ServiceView, action: Exclude<Action, 'start'>, hold: boolean, change?: Change) {
   const verb = action === 'stop' ? 'Stop' : 'Restart'
   const requests = s.in_flight - s.open_sockets
   const what = listed([
@@ -204,10 +233,11 @@ function drainQuestion(s: ServiceView, action: Exclude<Action, 'start'>, hold: b
     ? ` Open sockets don't end on their own: a stop that waits shows "Waiting for sockets to close" until they do, and you can still ${action} it now from there.`
     : ''
   const flight = s.in_flight && !s.open_sockets ? ` Hestia lets the ${s.in_flight === 1 ? 'one' : 'ones'} in flight finish first, unless you ${action} it now.` : ''
-  const queued = s.waiting && action === 'stop' ? (hold ? ' Queued requests are refused.' : ' Queued requests keep waiting and wake it again.') : ''
+  const starting = s.state === 'starting'
+  const queued = s.waiting && action === 'stop' ? (hold || starting ? ' Queued requests are refused.' : ' Queued requests keep waiting and wake it again.') : ''
   const until = s.open_sockets && requests ? 'they end' : s.open_sockets ? 'they close' : 'they finish'
   return {
-    text: `${verb} *${s.id}*${node ? ` on *${node}*` : ''}${hold ? ' and keep it off' : ''}?${node ? ` It is running on ${s.node}.` : ''}${what && ` It has ${what}.`}${sockets}${flight}${queued}`,
+    text: `${verb} *${s.id}*${change ? ` ${'node' in change ? 'on' : 'with'} *${changeText(s, change)}*` : ''}${hold ? ' and keep it off' : ''}?${change ? ` It is ${starting ? 'starting' : 'running'} ${'node' in change ? `on ${s.node}` : `with ${current(s, change)}`}.` : ''}${what && ` It has ${what}.`}${sockets}${flight}${queued}`,
     buttons: [
       { label: s.in_flight ? `${verb} when ${until}` : verb, value: 'drain', primary: true },
       ...(s.in_flight ? [{ label: `${verb} now`, value: 'force' }] : []),
@@ -236,6 +266,9 @@ export function listed(parts: (string | number | false | null | undefined)[]): s
   const xs = parts.filter((x): x is string => typeof x === 'string' && x !== '')
   return xs.length < 2 ? (xs[0] ?? '') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`
 }
+
+/** Whether the action cancels a start in progress. */
+const cancels = (s: ServiceView, a: Action) => s.state === 'starting' && a !== 'start'
 
 /** Whether the action's button is the override of a waiting stop: the server names the action that waits. */
 export const overrides = (s: ServiceView, a: Action) => s.draining === a

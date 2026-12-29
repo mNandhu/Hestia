@@ -112,3 +112,26 @@ test('a node is chosen before the start, and a running service moves with a rest
   await expect(page.getByText(/roamer restarted on beta/)).toBeVisible({ timeout: 15_000 })
   await expect(node).toHaveValue('beta')
 })
+
+test('an argument is chosen before a start, a start can be stopped, and changing one mid-start begins it again', async ({ page, signIn }) => {
+  await signIn('/services/tunable')
+  const speed = page.getByLabel('Speed')
+  const stop = page.getByRole('button', { name: 'Stop', exact: true })
+  await expect(speed).toHaveValue('fast')
+  await speed.selectOption('slow')
+  await expect(page.getByText('tunable starts with Speed slow from now on')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Start', exact: true }).click()
+  await expect(page.getByText('Waking', { exact: true })).toBeVisible()
+  await stop.click()
+  await expect(page.getByText('Asleep', { exact: true })).toBeVisible()
+  await expect(page.getByText('Start cancelled')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Start', exact: true }).click()
+  await expect(page.getByText('Waking', { exact: true })).toBeVisible()
+  await speed.selectOption('fast')
+  await expect(page.getByText('It is starting with slow.')).toBeVisible()
+  await page.getByRole('button', { name: 'Restart', exact: true }).last().click()
+  await expect(page.getByText('Awake', { exact: true })).toBeVisible({ timeout: 15_000 })
+  await expect(speed).toHaveValue('fast')
+})

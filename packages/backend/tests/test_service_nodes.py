@@ -8,8 +8,9 @@ import pytest
 
 from hestia.services import service_nodes
 from hestia.services.instance_set import ServiceBusyError
-from hestia.services.registry import Registry, RegistryError, for_node
-from hestia.services.service_nodes import NodeStore
+from hestia.services.registry import Registry, RegistryError, fill_in
+from hestia.services.service_arguments import Choice
+from hestia.services.state_store import StateStore
 
 from command_service import wait_for
 from fake_upstream import FakeUpstream
@@ -101,8 +102,12 @@ async def put_node(c, node):
 
 
 def test_the_placeholder_is_filled_in_only_with_nodes():
-    assert for_node(["ssh", "{node}", "run {node}"], "a") == ["ssh", "a", "run a"]
-    assert for_node(["awk", "{node}"], None) == ["awk", "{node}"]
+    assert fill_in(["ssh", "{node}", "run {node}"], {"node": "a"}) == [
+        "ssh",
+        "a",
+        "run a",
+    ]
+    assert fill_in(["awk", "{node}"], {}) == ["awk", "{node}"]
 
 
 @pytest.mark.parametrize(
@@ -172,16 +177,16 @@ async def test_the_choice_survives_a_restart_of_hestia(make_client, cluster, tmp
 def test_an_unreadable_state_file_is_ignored(tmp_path, content):
     path = tmp_path / "s.json"
     path.write_text(content, encoding="latin-1")
-    store = NodeStore(path)
+    store = StateStore(path)
     store.load()
-    assert store.get("cmd") is None
+    assert store.node("cmd") is None
 
 
 async def test_a_state_file_that_cannot_be_written_is_only_a_warning(tmp_path):
-    store = NodeStore(tmp_path / "missing" / "s.json")
-    assert store.set("cmd", "a")
+    store = StateStore(tmp_path / "missing" / "s.json")
+    assert store.set_node("cmd", "a")
     await store.save()
-    assert store.get("cmd") == "a"
+    assert store.node("cmd") == "a"
 
 
 async def test_a_running_service_only_moves_with_a_restart(make_client, cluster):
@@ -219,7 +224,7 @@ async def test_a_request_during_a_move_never_restarts_the_old_node(
         # The stop alone, with requests already waiting for the next start: it
         # drains until the lease goes.
         lease = await inst.lifecycle.acquire()
-        stop = asyncio.create_task(inst.lifecycle.stop(node="c"))
+        stop = asyncio.create_task(inst.lifecycle.stop(choice=Choice("c")))
         await wait_for(lambda: inst.lifecycle.state == "stopping")
         waiting = [asyncio.create_task(c.get("/services/cmd/")) for _ in range(3)]
         await wait_for(lambda: inst.lifecycle.waiting == 3)
@@ -333,7 +338,7 @@ async def test_a_replaced_instance_does_not_save_its_node(
         edited = Registry.from_dict(config(cluster, nodes=["a", "c"]))
         rt.instance_set.reconfigure(edited, lambda: None)
         old.nodes.use("b")
-        assert rt.nodes.get("cmd") is None
+        assert rt.choices.node("cmd") is None
     assert not (tmp_path / "hestia.state.json").exists()
 
 
@@ -509,7 +514,7 @@ async def test_a_pick_is_dropped_once_the_service_is_kept_off(
     async with make_client(app_upstream(), services, web_dir=web) as (_, app):
         inst = await settled(app)
         rt = app.state.runtime
-        rt.wake_soon(inst, "b")
+        rt.wake_soon(inst, Choice("b"))
         inst.lifecycle.hold()
         await wait_for(lambda: not rt.waking(inst))
         assert cluster.ran == [] and inst.nodes.current == "a"

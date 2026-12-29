@@ -79,6 +79,16 @@ services:
   #   # nodes: [gpu-box-1, gpu-box-2]
   #   # ask_node: true                   # default false: use the last one
   #   # start: [ssh, "{node}", "cd ComfyUI && tmux new-session -d -s comfyui ./run.sh"]
+  #   # Values chosen before a start (D41): `{gpu}` in the commands is the one in use.
+  #   # Changed on the service page and remembered. Without choices any plain word is
+  #   # accepted, and a default is needed.
+  #   # arguments:
+  #   #   gpu:
+  #   #     label: GPU                   # default: the name
+  #   #     choices: [0, 1]
+  #   #     default: 1                   # default: the first choice
+  #   #     ask: true                    # also ask on the starting-up page
+  #   # start: [ssh, gpu-box, "cd ComfyUI && tmux new-session -d -s comfyui './run.sh {gpu}'"]
 
   # A container on an Engine Hestia can reach directly (D36). It must exist
   # already. Access to the Engine is root on its host: see deploy/README.md.

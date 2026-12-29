@@ -55,15 +55,17 @@ export type Group = keyof typeof groups
 export function can(s: ServiceView, a: Action): boolean {
   if (!managed(s)) return false
   if (a === 'start') return s.state === 'cold' || s.state === 'failed' || s.state === 'unknown'
-  if (a === 'stop') return s.state === 'ready' || s.state === 'unknown' || s.state === 'failed'
+  // while starting, a stop cancels the start (D42)
+  if (a === 'stop') return s.state === 'ready' || s.state === 'unknown' || s.state === 'failed' || s.state === 'starting'
   return s.state === 'ready'
 }
 
 /** Whether "Keep off" makes sense now: a stop that also holds, so an asleep service can take it too. */
 export const canHold = (s: ServiceView) => managed(s) && !s.held && (s.state === 'cold' || can(s, 'stop'))
 
-/** Whether another node can be chosen now (D40): not while it is starting or stopping. */
-export const canMove = (s: ServiceView) => s.nodes.length > 1 && s.current_operation === null
+/** Whether another node (D40) or other arguments (D41) can be chosen now: not while it is stopping. A start in
+ * progress is cancelled and begun again with them. */
+export const canChange = (s: ServiceView) => managed(s) && (s.current_operation === null || s.current_operation === 'start')
 
 /** 45s, 4m 48s, 3h 12m. */
 export function dur(sec: number): string {

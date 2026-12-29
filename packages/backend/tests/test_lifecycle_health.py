@@ -386,9 +386,9 @@ async def test_start_without_a_command_slot_settles_at_once(tmp_path):
             began = time.monotonic()
             start = asyncio.create_task(lc.start())
             await bounded(wait_for(lambda: lc.state is S.STARTING))
-            stop = asyncio.create_task(lc.stop(force=True))
             with pytest.raises(OperationError) as e:
                 await bounded(start)
+            stop = asyncio.create_task(lc.stop(force=True))
             assert e.value.kind == "command_timeout" and e.value.spawned is False
             assert time.monotonic() - began < 0.6
             assert marker.starts == 0

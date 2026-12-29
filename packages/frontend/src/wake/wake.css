@@ -7,6 +7,9 @@
 .wake .wake-line { margin-top: 16px; font-size: 15px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .wake .wake-note { margin-top: 6px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .wake .btn { margin-top: 18px; }
+.wake-args { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 16px; margin-top: 18px; padding: 0 16px; }
+.wake-args label { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 14px; }
+.wake-args select { height: 40px; padding: 0 10px; border: 0; background: var(--sunk); color: var(--ink); font-size: 14px; }
 .wake-nodes { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 0 16px; }
 .wake-nodes .btn { min-height: 40px; }
 .wake-nodes small { font-size: 12px; opacity: .7; }

@@ -40,6 +40,7 @@ from hestia.services.runtime import (
     UnknownServiceError,
     get_runtime,
 )
+from hestia.services.service_arguments import Choice
 from hestia.services.service_instance import ServiceInstance
 
 router = APIRouter(prefix="/services", tags=["services"])
@@ -51,6 +52,9 @@ _LIFECYCLE_STATUS = {
     "closed": 503,
     "unknown_node": 400,
     "node_in_use": 409,
+    "bad_argument": 400,
+    "arguments_in_use": 409,
+    "start_cancelled": 409,
 }
 
 
@@ -98,10 +102,10 @@ async def _control(
     force: bool,
     response: Response,
     hold: bool = False,
-    node: str | None = None,
+    choice: Choice | None = None,
 ) -> OperationResultView:
     try:
-        r = await rt.control(service_id, action, force, hold, node)
+        r = await rt.control(service_id, action, force, hold, choice)
     except UnknownServiceError:
         raise _unknown(service_id) from None
     except LifecycleError as e:
@@ -200,7 +204,8 @@ async def start_service(
     service_id: str, response: Response, rt: Runtime = Depends(get_runtime)
 ):
     """Waits for readiness and joins any start already in progress. A manual start
-    bypasses the cooldown after a failed attempt."""
+    bypasses the cooldown after a failed attempt. Returns 409 `start_cancelled` if a
+    stop ended the start."""
     return await _control(rt, service_id, "start", False, response)
 
 
@@ -222,7 +227,8 @@ async def stop_service(
     ),
     rt: Runtime = Depends(get_runtime),
 ):
-    """Waits for in-flight requests unless `force` is set. The next proxied request
+    """Waits for in-flight requests unless `force` is set. A start in progress is
+    cancelled, and requests waiting for it get 503 `start_cancelled`. The next proxied request
     can wake the service again, unless `hold` is set: requests then get 503 `held`
     until a manual start or a resume. Restarting Hestia also ends a hold."""
     return await _control(rt, service_id, "stop", force, response, hold)
@@ -245,6 +251,19 @@ async def resume_service(service_id: str, rt: Runtime = Depends(get_runtime)):
         raise ApiError(_LIFECYCLE_STATUS[e.kind], e.kind, e.message) from None
 
 
+class ArgumentChoice(BaseModel):
+    arguments: dict[str, str] = Field(
+        description="Values by argument name. Arguments left out keep theirs."
+    )
+
+
+class RestartOptions(BaseModel):
+    arguments: dict[str, str] = Field(
+        default_factory=dict,
+        description="Values by argument name. Arguments left out keep theirs.",
+    )
+
+
 @router.post(
     "/{service_id}/restart",
     summary="Restart a service",
@@ -255,6 +274,7 @@ async def resume_service(service_id: str, rt: Runtime = Depends(get_runtime)):
 async def restart_service(
     service_id: str,
     response: Response,
+    body: RestartOptions | None = None,
     force: bool = Query(
         False, description="Skip the wait for in-flight proxy requests."
     ),
@@ -263,8 +283,10 @@ async def restart_service(
     ),
     rt: Runtime = Depends(get_runtime),
 ):
-    """Starts the service only if the stop succeeds."""
-    return await _control(rt, service_id, "restart", force, response, node=node)
+    """Starts the service only if the stop succeeds. `arguments` in the body apply
+    from this start on. A start in progress is cancelled and begun again."""
+    choice = Choice(node, body.arguments if body else {})
+    return await _control(rt, service_id, "restart", force, response, choice=choice)
 
 
 class NodeChoice(BaseModel):
@@ -283,8 +305,27 @@ async def set_service_node(
     """The service uses this node from its next start on, whatever starts it. The
     choice survives a restart of Hestia. While the service is up this returns 409
     `node_in_use`; a restart with `node` moves it."""
+    return await _choose(rt, service_id, Choice(choice.node))
+
+
+@router.put(
+    "/{service_id}/arguments",
+    summary="Choose the arguments of a service",
+    response_model=ServiceView,
+    responses=errors(400, 403, 404, 409, 415, 503),
+)
+async def set_service_arguments(
+    service_id: str, choice: ArgumentChoice, rt: Runtime = Depends(get_runtime)
+):
+    """The service's commands use these values from its next start on, whatever
+    starts it. They survive a restart of Hestia. While the service is up this returns
+    409 `arguments_in_use`; a restart with `arguments` changes them."""
+    return await _choose(rt, service_id, Choice(arguments=choice.arguments))
+
+
+async def _choose(rt: Runtime, service_id: str, choice: Choice) -> ServiceView:
     try:
-        return service_view(await rt.use_node(service_id, choice.node))
+        return service_view(await rt.choose(service_id, choice))
     except UnknownServiceError:
         raise _unknown(service_id) from None
     except LifecycleError as e:

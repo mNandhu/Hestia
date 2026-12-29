@@ -84,6 +84,18 @@ class TunnelView(BaseModel):
     )
 
 
+class ArgumentView(BaseModel):
+    """A value chosen for a service's commands (D41)."""
+
+    name: str
+    label: str
+    value: str = Field(description="In use now, or from the next start on.")
+    default: str
+    choices: list[str] = Field(
+        description="The values it can have. Empty: typed freely."
+    )
+
+
 class ServiceView(BaseModel):
     id: str
     upstream: str
@@ -123,6 +135,10 @@ class ServiceView(BaseModel):
     node: str | None
     # It is up, or on its way up or down: moving it takes a restart.
     node_locked: bool
+    # The values chosen for its commands (D41), and whether it takes a restart
+    # to change them.
+    arguments: list[ArgumentView]
+    arguments_locked: bool
     # It has a `logs` command (D39): `GET .../logs` answers.
     has_logs: bool
     problems: list[ServiceProblemView]
@@ -183,6 +199,22 @@ def idle_command_view(inst: ServiceInstance) -> IdleCommandView | None:
     )
 
 
+def argument_views(inst: ServiceInstance) -> list[ArgumentView]:
+    if inst.arguments is None:
+        return []
+    values = inst.arguments.values
+    return [
+        ArgumentView(
+            name=name,
+            label=a.label or name,
+            value=values[name],
+            default=a.initial,
+            choices=a.choices,
+        )
+        for name, a in inst.arguments.definitions.items()
+    ]
+
+
 def service_view(inst: ServiceInstance) -> ServiceView:
     s, lc = inst.service, inst.lifecycle
     return ServiceView(
@@ -212,7 +244,9 @@ def service_view(inst: ServiceInstance) -> ServiceView:
         tunnel=tunnel_view(inst.upstream.tunnel),
         nodes=[] if inst.nodes is None else list(inst.nodes.all),
         node=None if inst.nodes is None else inst.nodes.current,
-        node_locked=inst.nodes is not None and lc.node_locked,
+        node_locked=inst.nodes is not None and lc.choice_locked,
+        arguments=argument_views(inst),
+        arguments_locked=inst.arguments is not None and lc.choice_locked,
         has_logs=s.logs is not None,
         problems=[
             ServiceProblemView(

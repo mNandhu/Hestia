@@ -62,12 +62,13 @@ def _busy(inst: ServiceInstance) -> bool:
 
 
 def _strands(inst: ServiceInstance, edited: Service) -> bool:
-    """The edit drops the node the service is up on (D40): nothing could
-    find or stop it there any more. It has to be stopped or moved first."""
-    return (
-        inst.nodes is not None
-        and inst.nodes.current not in edited.nodes
-        and inst.lifecycle.node_locked
+    """The edit drops the node the service is up on (D40), so nothing could
+    find or stop it there any more, or changes the value of an argument it was
+    started with (D41). It has to be stopped or restarted first."""
+    if not inst.lifecycle.choice_locked:
+        return False
+    return (inst.nodes is not None and inst.nodes.current not in edited.nodes) or (
+        inst.arguments is not None and not inst.arguments.keeps(edited.arguments)
     )
 
 

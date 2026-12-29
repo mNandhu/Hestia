@@ -180,6 +180,16 @@ ${commandService(join(home, 'broken.up'), 'exit 1')}
     stop: [rm, -f, '${join(home, 'roamer.{node}')}']
     status: [test, -e, '${join(home, 'roamer.{node}')}']
     stopped_exit_codes: [1]
+  tunable:
+    upstream: ${upstreamUrl}
+    driver: command
+    readiness: command
+    arguments:
+      speed: {label: Speed, choices: [fast, slow], ask: true}
+    start: [sh, -c, '[ "$2" = fast ] || sleep 60; touch "$1"', sh, '${join(home, 'tunable.up')}', '{speed}']
+    stop: [rm, -f, '${join(home, 'tunable.up')}']
+    status: [test, -e, '${join(home, 'tunable.up')}']
+    stopped_exit_codes: [1]
 `)
     let current = await launch(home, apiKey, '0', '0')
     server = current

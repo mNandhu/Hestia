@@ -35,6 +35,13 @@ CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 # A node's name goes into commands (D40): never an option or a shell word.
 NODE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
 NODE_PLACEHOLDER = "{node}"
+# `{name}` in commands for each of a service's `arguments` (D41).
+ARGUMENT_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+# What may be typed for an argument without `choices`. A command may hand it to
+# a shell (`ssh box "run.sh {gpu}"`): never an option, a space or a character a
+# shell would act on.
+ARGUMENT_VALUE = re.compile(r"^[A-Za-z0-9_./][A-Za-z0-9_.,:/@%+=-]{0,254}$")
+_PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 MAC_ADDRESS = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 # `${NAME}` in a request's url, headers or body (D37).
 ENV_PLACEHOLDER = re.compile(r"\$\{([^}]*)\}")
@@ -70,6 +77,7 @@ DRIVER_OPTIONS = frozenset(
         "wake_on_lan",
         "nodes",
         "ask_node",
+        "arguments",
     }
 )
 
@@ -89,6 +97,8 @@ ONLY_WITH_DRIVER: dict[str, tuple[DriverKind, ...]] = {
     "wake_on_lan": ("command", "docker", "http"),
     "nodes": ("command",),
     "ask_node": ("command",),
+    # Those that start it with a command line.
+    "arguments": ("command", "process"),
 }
 
 # Of those, the ones a `tunnel` or `logs` command on a `driver: none` service
@@ -147,6 +157,7 @@ FIELD_TIERS: dict[str, EditTier] = {
     "stop_request": "exec",
     "wake_on_lan": "exec",
     "nodes": "exec",
+    "arguments": "exec",
 }
 
 
@@ -283,6 +294,59 @@ class WakeOnLan(BaseModel):
         return v
 
 
+class Argument(BaseModel):
+    """A value the owner chooses for the service's commands (D41): `{name}` in
+    them is replaced by the one chosen last, else the default."""
+
+    # A bare number in the file (`choices: [0, 1]`) means its text.
+    model_config = ConfigDict(
+        extra="forbid", hide_input_in_errors=True, coerce_numbers_to_str=True
+    )
+
+    # What the dashboard calls it; its name if left out.
+    label: str | None = Field(default=None, min_length=1, max_length=40)
+    # Left out: the first of `choices`.
+    default: str | None = None
+    # The values to choose from. Empty: anything ARGUMENT_VALUE accepts.
+    choices: list[str] = Field(default_factory=list)
+    # The starting-up page asks for it too, as `ask_node` does for the node.
+    ask: bool = False
+
+    @field_validator("label", "default")
+    @classmethod
+    def _text(cls, v: str | None) -> str | None:
+        if v is not None and _CONTROL_CHARS.search(v):
+            raise ValueError("must not contain control characters")
+        return v
+
+    @model_validator(mode="after")
+    def _values(self) -> Self:
+        values = [*self.choices, *([] if self.default is None else [self.default])]
+        if not values:
+            raise ValueError("needs choices or a default")
+        if any(not v or len(v) > 255 or _CONTROL_CHARS.search(v) for v in values):
+            raise ValueError(
+                "values must be 1 to 255 characters, without control characters"
+            )
+        if len(set(self.choices)) != len(self.choices):
+            raise ValueError("choices must not list a value twice")
+        if self.choices and self.default not in (None, *self.choices):
+            raise ValueError("default must be one of the choices")
+        if self.ask and not self.choices:
+            # That page is open to anyone who can reach the service.
+            raise ValueError("ask needs choices")
+        return self
+
+    @property
+    def initial(self) -> str:
+        return self.choices[0] if self.default is None else self.default
+
+    def allows(self, value: str) -> bool:
+        if self.choices:
+            return value in self.choices
+        return value == self.default or bool(ARGUMENT_VALUE.fullmatch(value))
+
+
 class Service(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -352,6 +416,9 @@ class Service(BaseModel):
     # A browser opening a page while it sleeps is asked which node to use.
     # Other requests start it on the node last used.
     ask_node: bool = False
+    # Values chosen before a start, by name (D41), e.g. which GPU to use:
+    # `{gpu}` in the commands is the one chosen last, else its default.
+    arguments: dict[str, Argument] = Field(default_factory=dict)
     # Names of env vars passed through to commands (values from Hestia's env).
     env: list[str] = Field(default_factory=list)
     # Pass SSH_AUTH_SOCK to commands (D16).
@@ -442,6 +509,15 @@ class Service(BaseModel):
             raise ValueError("must not name a node twice")
         return v
 
+    @field_validator("arguments")
+    @classmethod
+    def _argument_names(cls, v: dict[str, Argument]) -> dict[str, Argument]:
+        if not all(ARGUMENT_NAME.fullmatch(n) and n != "node" for n in v):
+            raise ValueError(
+                "names must be lowercase letters, digits and '_' (and not 'node')"
+            )
+        return v
+
     @field_validator("health_ok_status")
     @classmethod
     def _status_codes(cls, v: list[int] | None) -> list[int] | None:
@@ -501,6 +577,7 @@ class Service(BaseModel):
                 )
             self._requests_and_waking()
         self._node_options()
+        self._argument_options()
         if (self.idle_command is None) != (self.idle_command_after_s is None):
             raise ValueError("idle_command and idle_command_after_s go together")
         if (
@@ -546,6 +623,19 @@ class Service(BaseModel):
             raise ValueError("wake_on_lan names one machine: it can't go with nodes")
         if not self.wake_page and self.ask_node:
             raise ValueError("ask_node needs wake_page: that page asks")
+
+    def _argument_options(self) -> None:
+        launch = [*(self.start or []), *(self.run or [])]
+        for name, argument in self.arguments.items():
+            if not any(f"{{{name}}}" in a for a in launch):
+                command = "run" if self.driver == "process" else "start"
+                raise ValueError(
+                    f"argument {name!r}: {command} must contain {{{name}}}"
+                )
+            if argument.ask and not self.wake_page:
+                raise ValueError(
+                    f"argument {name!r}: ask needs wake_page: that page asks"
+                )
 
     def _requests_and_waking(self) -> None:
         for name in ("start_request", "stop_request"):
@@ -604,6 +694,7 @@ class Service(BaseModel):
             self.stop_request,
             self.wake_on_lan,
             tuple(self.nodes),
+            self.arguments,
         )
 
     def changed_fields(self, other: "Service") -> list[str]:
@@ -653,11 +744,11 @@ def _is_loopback(host: str | None) -> bool:
         return False
 
 
-def for_node(argv: Argv, node: str | None) -> Argv:
-    """The command as it runs on `node` (D40); as written without one."""
-    if node is None:
-        return argv
-    return [a.replace(NODE_PLACEHOLDER, node) for a in argv]
+def fill_in(argv: Argv, values: Mapping[str, str]) -> Argv:
+    """The command with `{name}` replaced for each of `values`: the node in use
+    (D40) and the arguments (D41). Other braces stay as written, and so does
+    whatever a value itself contains."""
+    return [_PLACEHOLDER.sub(lambda m: values.get(m[1], m[0]), a) for a in argv]
 
 
 def field_defaults() -> dict[str, object]:

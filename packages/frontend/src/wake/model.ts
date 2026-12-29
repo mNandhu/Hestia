@@ -23,7 +23,14 @@ export type WakeStatus = {
   node: string | null
   /** The nodes to choose from: set while the page is to ask, null otherwise. */
   nodes: string[] | null
+  /** The arguments to choose (D41), likewise. */
+  arguments: { name: string; label: string; value: string; choices: string[] }[] | null
+  /** A stop ended the last start (D42). */
+  cancelled: boolean
 }
+
+/** What was selected on this page, by argument name. */
+export type Picks = Record<string, string>
 
 export type WakeView = Look & {
   /** The heading for screen readers and the tab; on screen the picture and the big name say it. */
@@ -38,6 +45,12 @@ export type WakeView = Look & {
   retry: boolean
   /** Offer these nodes; picking one starts the service there. */
   nodes: { name: string; last: boolean; disabled: boolean }[] | null
+  /** Offer these arguments, with what is selected. */
+  arguments: { name: string; label: string; value: string; choices: string[] }[] | null
+  /** Offer "Start": there are arguments to select but no node to pick. */
+  start: { disabled: boolean } | null
+  /** Offer "Cancel start": it is starting. */
+  cancel: boolean
 }
 
 const two = (n: number) => String(n).padStart(2, '0')
@@ -58,36 +71,50 @@ export const READY_MS = 700
 export const STALLED_MS = 4000
 
 /** `tookS`: how long the start took, if this page saw it through. */
-export function view(s: WakeStatus, tookS: number | null = null): WakeView {
+export function view(s: WakeStatus, tookS: number | null = null, picks: Picks = {}): WakeView {
   const v = viewFor(s, tookS)
-  if (s.nodes) return choice(s, v, s.nodes)
-  const stalled = !s.waking && !s.held && (s.state === 'cold' || s.state === 'unknown')
+  if (s.nodes || s.arguments) return choice(s, v, picks)
+  // One that was stopped on purpose stays down until someone asks.
+  const stalled = !s.waking && !s.held && !s.cancelled && (s.state === 'cold' || s.state === 'unknown')
   return stalled ? { ...v, reloadAfterMs: STALLED_MS } : v
 }
 
 /** What the status will say once the pick is taken. */
-export const pickedStatus = (s: WakeStatus, node: string): WakeStatus => ({ ...s, state: 'starting', for_s: 0, error: null, retry_in_s: 0, waking: true, node, nodes: null })
+export const pickedStatus = (s: WakeStatus, node: string | null): WakeStatus => ({ ...s, state: 'starting', for_s: 0, error: null, retry_in_s: 0, waking: true, node, nodes: null, arguments: null })
 
-/** Waiting for a node to be picked. A failed start is still explained; its node has to sit out the backoff. */
-function choice(s: WakeStatus, v: WakeView, names: string[]): WakeView {
+/** Waiting for a choice. A failed start is still explained; the same choice has to sit out the backoff. */
+function choice(s: WakeStatus, v: WakeView, picks: Picks): WakeView {
   const failed = s.state === 'failed'
+  const args = s.arguments?.map(a => ({ ...a, value: own(picks, a.name) ?? a.value })) ?? null
+  const same = !s.arguments?.some((a, i) => args![i].value !== a.value)
+  const backingOff = failed && same && s.retry_in_s > 0
+  const again = s.retry_in_s > 0 ? `available again in ${span(Math.ceil(s.retry_in_s))}` : ''
+  const note = s.nodes
+    ? `Last attempt on ${s.node}${again && `, ${again}`}. Select a node to try again.`
+    : `The same options are ${again}.`
   return {
     ...v,
     phase: failed ? 'fail' : 'wait',
-    title: `Select a node for ${s.id}`,
-    line: failed ? v.line : 'Select a node to start the service',
-    note: failed ? `Last attempt on ${s.node}${s.retry_in_s > 0 ? `, available again in ${span(Math.ceil(s.retry_in_s))}` : ''}. Select a node to try again.` : null,
+    title: s.nodes ? `Select a node for ${s.id}` : `Select options for ${s.id}`,
+    line: failed ? v.line : s.nodes ? 'Select a node to start the service' : 'Select options and start the service',
+    note: failed && (s.nodes || again) ? note : null,
     progress: null,
     reloadAfterMs: null,
     retry: false,
-    nodes: names.map(name => ({ name, last: name === s.node, disabled: failed && name === s.node && s.retry_in_s > 0 })),
+    nodes: s.nodes?.map(name => ({ name, last: name === s.node, disabled: backingOff && name === s.node })) ?? null,
+    arguments: args,
+    start: s.nodes ? null : { disabled: backingOff },
   }
 }
 
 function viewFor(s: WakeStatus, tookS: number | null): WakeView {
-  const base = { progress: null, note: null, reloadAfterMs: null, retry: false, nodes: null }
+  const base = { progress: null, note: null, reloadAfterMs: null, retry: false, nodes: null, arguments: null, start: null, cancel: false }
   if (s.held && (s.state === 'cold' || s.state === 'failed' || s.state === 'stopping'))
     return { ...base, phase: 'wait', title: `${s.id} is kept off`, line: 'This service is kept off', note: 'It can be started or resumed from the dashboard.' }
+  if (s.cancelled && !s.waking && s.state === 'cold')
+    return { ...base, phase: 'wait', title: `${s.id} was stopped`, line: 'The service was stopped while it was starting', retry: true }
+  if (s.cancelled && s.state === 'stopping')
+    return { ...base, phase: 'wait', title: `${s.id} is being stopped`, line: 'The start was cancelled' }
   switch (s.state) {
     case 'ready':
     case null: // not managed: nothing to wait for
@@ -113,6 +140,7 @@ function viewFor(s: WakeStatus, tookS: number | null): WakeView {
       return {
         ...base,
         phase: 'wind',
+        cancel: s.state === 'starting',
         title: `Waking ${s.id}`,
         line: usual ? `${soFar}, usually takes ${span(Math.max(1, Math.round(usual)))}` : soFar,
         // short of full until it really is up

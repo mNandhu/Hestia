@@ -152,6 +152,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/services/{service_id}/arguments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Choose the arguments of a service
+         * @description The service's commands use these values from its next start on, whatever
+         *     starts it. They survive a restart of Hestia. While the service is up this returns
+         *     409 `arguments_in_use`; a restart with `arguments` changes them.
+         */
+        put: operations["set_service_arguments"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/services/{service_id}/health": {
         parameters: {
             query?: never;
@@ -249,7 +271,8 @@ export interface paths {
         put?: never;
         /**
          * Restart a service
-         * @description Starts the service only if the stop succeeds.
+         * @description Starts the service only if the stop succeeds. `arguments` in the body apply
+         *     from this start on. A start in progress is cancelled and begun again.
          */
         post: operations["restart_service"];
         delete?: never;
@@ -291,7 +314,8 @@ export interface paths {
         /**
          * Start a service
          * @description Waits for readiness and joins any start already in progress. A manual start
-         *     bypasses the cooldown after a failed attempt.
+         *     bypasses the cooldown after a failed attempt. Returns 409 `start_cancelled` if a
+         *     stop ended the start.
          */
         post: operations["start_service"];
         delete?: never;
@@ -311,7 +335,8 @@ export interface paths {
         put?: never;
         /**
          * Stop a service
-         * @description Waits for in-flight requests unless `force` is set. The next proxied request
+         * @description Waits for in-flight requests unless `force` is set. A start in progress is
+         *     cancelled, and requests waiting for it get 503 `start_cancelled`. The next proxied request
          *     can wake the service again, unless `hold` is set: requests then get 503 `held`
          *     until a manual start or a resume. Restarting Hestia also ends a hold.
          */
@@ -395,9 +420,41 @@ export interface components {
              * Refused
              * @description Set if the lifecycle refused the action (e.g. `state_unknown`).
              */
-            refused: ("no_driver" | "state_unknown" | "closed" | "reconfigured" | "unknown_node" | "node_in_use") | null;
+            refused: ("no_driver" | "state_unknown" | "closed" | "reconfigured" | "unknown_node" | "node_in_use" | "bad_argument" | "arguments_in_use" | "start_cancelled") | null;
             /** Service Id */
             service_id: string;
+        };
+        /** ArgumentChoice */
+        ArgumentChoice: {
+            /**
+             * Arguments
+             * @description Values by argument name. Arguments left out keep theirs.
+             */
+            arguments: {
+                [key: string]: string;
+            };
+        };
+        /**
+         * ArgumentView
+         * @description A value chosen for a service's commands (D41).
+         */
+        ArgumentView: {
+            /**
+             * Choices
+             * @description The values it can have. Empty: typed freely.
+             */
+            choices: string[];
+            /** Default */
+            default: string;
+            /** Label */
+            label: string;
+            /** Name */
+            name: string;
+            /**
+             * Value
+             * @description In use now, or from the next start on.
+             */
+            value: string;
         };
         /**
          * ConfigChangeView
@@ -769,6 +826,16 @@ export interface components {
             /** V */
             v: number;
         };
+        /** RestartOptions */
+        RestartOptions: {
+            /**
+             * Arguments
+             * @description Values by argument name. Arguments left out keep theirs.
+             */
+            arguments?: {
+                [key: string]: string;
+            };
+        };
         /** ServiceMetricsView */
         ServiceMetricsView: {
             /** Errors */
@@ -827,6 +894,10 @@ export interface components {
         };
         /** ServiceView */
         ServiceView: {
+            /** Arguments */
+            arguments: components["schemas"]["ArgumentView"][];
+            /** Arguments Locked */
+            arguments_locked: boolean;
             /** Cooldown S */
             cooldown_s: number;
             /** Current Operation */
@@ -1645,6 +1716,113 @@ export interface operations {
             };
         };
     };
+    set_service_arguments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                service_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArgumentChoice"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     service_health: {
         parameters: {
             query?: never;
@@ -1967,7 +2145,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RestartOptions"] | null;
+            };
+        };
         responses: {
             /** @description The action finished. Check ok and error for the outcome. */
             200: {

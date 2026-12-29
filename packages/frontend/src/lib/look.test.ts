@@ -34,6 +34,8 @@ const starting: LiveService = {
   nodes: [],
   node: null,
   node_locked: false,
+  arguments: [],
+  arguments_locked: false,
   at: 30_000,
   served: 0,
 }
@@ -104,11 +106,12 @@ describe('a service that is kept off', () => {
     expect(stateLabel({ ...cold, held: false })).toBe('Asleep')
   })
 
-  it('can be kept off when up or asleep, not while changing or not managed', () => {
+  it('can be kept off when up or asleep, not while stopping or not managed', () => {
     const free = { ...cold, held: false }
     expect(canHold(free)).toBe(true)
     expect(canHold({ ...free, state: 'ready' })).toBe(true)
-    expect(canHold({ ...free, state: 'starting' })).toBe(false)
+    expect(canHold({ ...free, state: 'starting' })).toBe(true)
+    expect(canHold({ ...free, state: 'stopping' })).toBe(false)
     expect(canHold({ ...free, driver: 'none', state: null })).toBe(false)
     expect(canHold(cold)).toBe(false)
   })

@@ -139,7 +139,18 @@ Owner: `services/runtime.py` (`read_logs`), text cleanup in `services/service_lo
 (`node_locked` otherwise) or when it is found running on another. The choice is
 kept in `hestia.state.json`; it is a preference, not a record of what runs.
 Owner: `services/service_nodes.py`, changed through `services/lifecycle_service.py`
-(`use_node`, `stop(node=)`).
+(`choose`, `stop(choice=)`).
+
+**Argument** — a value the owner chooses for a Service's commands (`arguments`,
+D41), named as `{name}` in them, such as the GPU to use. Like the Node it changes
+only while the Service is down, or with a restart, and is kept in
+`hestia.state.json`. A `Choice` is a node and argument values picked together.
+Owner: `services/service_arguments.py`, changed through
+`services/lifecycle_service.py`; saved by `services/state_store.py`.
+
+**Cancelled start** — a start ended by a stop or restart (D42). A stop refuses the
+requests that waited on it (`start_cancelled`); a restart keeps them waiting.
+Owner: `services/lifecycle_service.py` (`_cancel_start`).
 
 **Hold** — "Keep off" in the dashboard (D34): requests get 503 `held` instead of
 starting the Service, until it is resumed or started by hand. In memory only.

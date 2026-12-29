@@ -31,3 +31,31 @@ test('A service with several nodes asks for one, and starts there', async ({ pag
   await expect(page.locator('body')).toHaveText('ok', { timeout: 15_000 })
   expect((await status()).node).toBe('beta')
 })
+
+test('A start can be stopped, and the page asks for the options again', async ({ page, hestia, request }) => {
+  const api = (path: string, options = {}) =>
+    request.fetch(hestia.adminUrl + '/api/v1/services/tunable' + path, { headers: { Authorization: `Bearer ${hestia.apiKey}` }, ...options })
+  await page.goto(hestia.proxyUrl + '/services/tunable/')
+  await expect(page.getByRole('heading', { name: 'Select options for tunable' })).toBeVisible()
+  await page.getByLabel('Speed').selectOption('slow')
+  await page.getByRole('button', { name: 'Start' }).click()
+  await expect(page.getByRole('heading', { name: 'Waking tunable' })).toBeVisible()
+  await expect.poll(async () => (await (await api('')).json()).state).toBe('starting')
+
+  expect((await (await api('/stop', { method: 'POST' })).json()).ok).toBe(true)
+  await expect(page.getByRole('heading', { name: 'Select options for tunable' })).toBeVisible()
+  await expect(page.getByLabel('Speed')).toHaveValue('slow')
+  await page.getByLabel('Speed').selectOption('fast')
+  await page.getByRole('button', { name: 'Start' }).click()
+  await expect(page.locator('body')).toHaveText('ok', { timeout: 15_000 })
+})
+
+test('The page can cancel the start it is showing', async ({ page, hestia, request }) => {
+  await page.goto(hestia.proxyUrl + '/services/tunable/')
+  await page.getByLabel('Speed').selectOption('slow')
+  await page.getByRole('button', { name: 'Start' }).click()
+  await page.getByRole('button', { name: 'Cancel start' }).click()
+  await expect(page.getByRole('heading', { name: 'Select options for tunable' })).toBeVisible()
+  const status = await request.get(hestia.proxyUrl + '/_hestia/status/tunable').then(r => r.json())
+  expect(status).toMatchObject({ state: 'cold', cancelled: true })
+})
