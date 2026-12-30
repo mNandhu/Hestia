@@ -43,6 +43,7 @@ from hestia.services.lifecycle_service import ServiceLifecycle
 from hestia.services.registry import Service, upstream_ssl
 from hestia.services.service_arguments import ServiceArguments
 from hestia.services.service_nodes import NodeDriver, ServiceNodes, locate
+from hestia.services.service_options import ChoosingDriver, ServiceOptions
 from hestia.services.upstream_tunnel import Tunnel
 
 # A finished proxied request: status sent (0 before headers), error kind, duration.
@@ -103,7 +104,7 @@ class Problem:
     command's executable missing from PATH."""
 
     kind: str
-    purpose: str  # start / stop / status / idle / run / tunnel
+    purpose: str  # choose / start / stop / status / idle / run / tunnel
     message: str
     hint: str | None = None
 
@@ -180,6 +181,8 @@ class ServiceInstance:
     nodes: ServiceNodes | None = None
     # The values chosen for its commands (D41), if it has `arguments:`.
     arguments: ServiceArguments | None = None
+    # Its `choose` command (D43), if it has one.
+    options: ServiceOptions | None = None
     # Control actions (start/stop/restart) accepted for this instance and not
     # yet finished. Taken synchronously when the route accepts the action, so
     # a config edit sees the instance as busy before its operation is claimed.
@@ -233,10 +236,14 @@ def build_instance(
     node_chosen: Callable[[str], None] = lambda node: None,
     argument_values: Mapping[str, str] | None = None,
     arguments_chosen: Callable[[Mapping[str, str]], None] = lambda values: None,
+    pinned: bool = False,
+    pin_changed: Callable[[bool], None] = lambda pinned: None,
 ) -> ServiceInstance:
     """`node`: the one chosen earlier, if any; `node_chosen` is told when
     another one is in use from now on (D40). `argument_values` and
-    `arguments_chosen` are the same for its arguments (D41). The lifecycle reports through `reports`: state, counter and operation
+    `arguments_chosen` are the same for its arguments (D41), `pinned` and
+    `pin_changed` for whether they stand against its `choose` command (D43). The
+    lifecycle reports through `reports`: state, counter and operation
     changes (deferred, coalesced) and each finished start or stop (deferred)."""
     reports = reports or ReportChannel()
     inst: ServiceInstance | None = None
@@ -271,6 +278,7 @@ def build_instance(
             service.id, service.arguments, argument_values, set_to
         )
 
+    options: ServiceOptions | None = None
     driver: Driver
     problems: tuple[Problem, ...] = ()
     if service.has_driver:
@@ -305,8 +313,27 @@ def build_instance(
                 environ=environ,
                 on_exit=exited,
             )
+        if service.choose is not None:
+
+            def set_pinned(now: bool) -> None:
+                if reports.is_open:
+                    pin_changed(now)
+                reports.changed()
+
+            options = ServiceOptions(
+                service.id,
+                commands,
+                nodes,
+                arguments,
+                pinned=pinned and _keeps_pin(service, node, argument_values or {}),
+                pin_changed=set_pinned,
+            )
+            if nodes is None:
+                driver = ChoosingDriver(options, driver)
         if nodes is not None:
-            driver = NodeDriver(nodes, commands)
+            driver = NodeDriver(
+                nodes, commands, options.choose if options is not None else None
+            )
             find_node = partial(_locate, nodes, commands)
         if service.wake_on_lan is not None:
             driver = WakingDriver(definition, driver)
@@ -342,13 +369,25 @@ def build_instance(
             on_operation=reports.operation,
             nodes=nodes,
             arguments=arguments,
+            options=options,
         ),
         reports=reports,
         problems=problems,
         nodes=nodes,
         arguments=arguments,
+        options=options,
     )
     return inst
+
+
+def _keeps_pin(service: Service, node: str | None, values: Mapping[str, str]) -> bool:
+    """What its owner pinned (D43) is still possible: an edit that took it
+    away must not leave the service pinned to a default nobody chose."""
+    return (node is None or node in service.nodes) and all(
+        service.arguments[n].allows(v)
+        for n, v in values.items()
+        if n in service.arguments
+    )
 
 
 def _command_values(

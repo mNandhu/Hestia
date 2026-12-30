@@ -29,6 +29,7 @@ const op = (kind: 'start' | 'stop', started_at: number, extra: Partial<Operation
   force: false,
   trigger: 'request',
   error: null,
+  choice: null,
   ...extra,
 })
 const starts = (n: number, from = 0) => Array.from({ length: n }, (_, i) => op('start', from + i))

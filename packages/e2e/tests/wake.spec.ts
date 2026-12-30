@@ -59,3 +59,17 @@ test('The page can cancel the start it is showing', async ({ page, hestia, reque
   const status = await request.get(hestia.proxyUrl + '/_hestia/status/tunable').then(r => r.json())
   expect(status).toMatchObject({ state: 'cold', cancelled: true })
 })
+
+test('The page lists what the choose command offers, and starts with the pick', async ({ page, hestia, request }) => {
+  await page.goto(hestia.proxyUrl + '/services/picky/')
+  await expect(page.getByRole('heading', { name: 'Select an option for picky' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'beta, GPU 1 Best match 21.4 GB free' })).toBeVisible()
+  await expect(page.getByLabel('GPU')).toBeHidden()
+  await page.getByText('Other options').click()
+  await expect(page.getByLabel('GPU')).toBeVisible()
+  await page.getByRole('button', { name: /alpha, GPU 0/ }).click()
+  await expect(page.getByText('Starting with alpha, GPU 0')).toBeVisible()
+  await expect(page.locator('body')).toHaveText('ok', { timeout: 15_000 })
+  const status = await request.get(hestia.proxyUrl + '/_hestia/status/picky').then(r => r.json())
+  expect(status).toMatchObject({ state: 'ready', node: 'alpha' })
+})

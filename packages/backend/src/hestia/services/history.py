@@ -12,6 +12,7 @@ from hestia.services.driver_base import OperationError
 if TYPE_CHECKING:
     # Type-only: lifecycle_service imports this module.
     from hestia.services.lifecycle_service import LifecycleState
+    from hestia.services.service_options import Option
 
 HISTORY_LIMIT = 50
 # "Usually takes" is the median of this many recent good starts.
@@ -35,6 +36,8 @@ class OperationRecord:
     final_state: "LifecycleState"
     error: OperationError | None = None
     force: bool = False  # stop only: skipped the drain
+    # start only: what its `choose` command decided, and why (D43)
+    choice: "Option | None" = None
 
 
 @dataclass(frozen=True)

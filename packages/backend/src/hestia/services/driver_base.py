@@ -58,6 +58,8 @@ OperationErrorKind = Literal[
     "process_exited",  # ended by itself
     # wake-on-LAN (D38)
     "machine_unreachable",
+    # the `choose` command (D43): failed, or printed something unusable
+    "choose_failed",
     # lifecycle
     "start_timeout",  # readiness didn't pass within start_timeout_s
     "stop_unconfirmed",  # stop exited 0 but `stopped` wasn't observed (D11)
@@ -77,6 +79,7 @@ class OperationError(Exception):
         output_tail: str | None = None,
         hint: str | None = None,
         spawned: bool | None = None,
+        reason: str | None = None,
     ):
         super().__init__(message)
         self.kind = kind
@@ -88,6 +91,9 @@ class OperationError(Exception):
         # deadline, executable missing, spawn failed), so it changed nothing.
         # None: not known, or not a command error.
         self.spawned = spawned
+        # Why, in the words of the owner's `choose` command (D43): like
+        # `output_tail`, only for authenticated views.
+        self.reason = reason
 
 
 class Driver(Protocol):

@@ -10,6 +10,7 @@ too.
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import Literal
 
 from hestia.services.registry import Argument
 
@@ -19,17 +20,31 @@ log = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class Choice:
     """What an owner picks for the next start: a node (None: leave it) and
-    values for some of the arguments."""
+    values for some of the arguments. With a `choose` command (D43), `how` it
+    counts: from now on (`pin`), for one start (`once`), or not at all: the
+    command decides again (`automatic`, without values)."""
 
     node: str | None = None
     arguments: Mapping[str, str] = field(default_factory=dict)
+    how: Literal["pin", "once", "automatic"] = "pin"
 
     def __bool__(self) -> bool:
-        return self.node is not None or bool(self.arguments)
+        return self.node is not None or bool(self.arguments) or self.how == "automatic"
+
+    def same_values(self, other: "Choice") -> bool:
+        return self.node == other.node and self.arguments == other.arguments
 
     def then(self, later: "Choice") -> "Choice":
         """Both, where they differ the later one."""
-        return Choice(later.node or self.node, {**self.arguments, **later.arguments})
+        if not later:
+            return self
+        if later.how == "automatic":
+            return later
+        return Choice(
+            later.node or self.node,
+            {**self.arguments, **later.arguments},
+            later.how,
+        )
 
 
 class ServiceArguments:

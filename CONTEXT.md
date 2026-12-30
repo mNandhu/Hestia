@@ -148,6 +148,13 @@ only while the Service is down, or with a restart, and is kept in
 Owner: `services/service_arguments.py`, changed through
 `services/lifecycle_service.py`; saved by `services/state_store.py`.
 
+**Option** — a combination of node and argument values a Service's `choose` command
+offers (D43), best first, with an optional reason. A Service is *automatic* when a
+start uses the first Option, *pinned* once its owner chose; a pick on the
+starting-up page counts for one start.
+Owner: `services/service_options.py`, changed through
+`services/lifecycle_service.py`; the pin is saved by `services/state_store.py`.
+
 **Cancelled start** — a start ended by a stop or restart (D42). A stop refuses the
 requests that waited on it (`start_cancelled`); a restart keeps them waiting.
 Owner: `services/lifecycle_service.py` (`_cancel_start`).

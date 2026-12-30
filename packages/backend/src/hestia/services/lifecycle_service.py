@@ -81,6 +81,7 @@ from hestia.services.history import OperationRecord, OperationTrigger
 from hestia.services.registry import Service
 from hestia.services.service_arguments import Choice, ServiceArguments
 from hestia.services.service_nodes import ServiceNodes
+from hestia.services.service_options import ServiceOptions
 
 log = logging.getLogger(__name__)
 
@@ -120,6 +121,7 @@ LifecycleErrorKind = Literal[
     "node_in_use",  # the node can only change while the service is down
     "bad_argument",  # not one of its `arguments:`, or not a value for it (D41)
     "arguments_in_use",  # as `node_in_use`
+    "no_choose",  # no `choose` command that could decide (D43)
     "start_cancelled",  # a stop ended the start (D42)
 ]
 
@@ -233,6 +235,7 @@ class ServiceLifecycle:
         on_operation: Callable[[OperationRecord], None] | None = None,
         nodes: ServiceNodes | None = None,
         arguments: ServiceArguments | None = None,
+        options: ServiceOptions | None = None,
         backoff_base_s: float = BACKOFF_BASE_S,
         backoff_cap_s: float = BACKOFF_CAP_S,
     ):
@@ -245,6 +248,7 @@ class ServiceLifecycle:
         self._on_operation = on_operation
         self._nodes = nodes
         self._arguments = arguments
+        self._options = options
         self._backoff_base_s = backoff_base_s
         self._backoff_cap_s = backoff_cap_s
 
@@ -611,6 +615,10 @@ class ServiceLifecycle:
     def check_choice(self, choice: Choice) -> None:
         """Raises LifecycleError if the service can't use it at all."""
         self._require_managed()
+        if choice.how == "automatic" and self._options is None:
+            raise LifecycleError(
+                "no_choose", f"{self.service.id!r} has no choose command"
+            )
         if choice.node is not None and (
             self._nodes is None or choice.node not in self._nodes.all
         ):
@@ -676,12 +684,23 @@ class ServiceLifecycle:
         went wrong on another node or with other arguments says nothing about
         these: no backoff. Another node also owes nothing."""
         moves, changes = self._moves(choice), self.changes(choice)
+        if (
+            choice
+            and choice.how != "automatic"
+            and not self.choice_locked
+            and self._last_error is not None
+            and self._last_error.kind == "choose_failed"
+        ):
+            # Only the choosing failed (D43): these values weren't even tried.
+            changes = True
         if choice.node is not None:
             assert self._nodes is not None
             self._nodes.use(choice.node)
         if choice.arguments:
             assert self._arguments is not None
             self._arguments.use(choice.arguments)
+        if choice and self._options is not None:
+            self._options.adopt(choice)
         if not changes:
             return
         self._failures = 0
@@ -1013,6 +1032,8 @@ class ServiceLifecycle:
         self._op = op
         if kind == "start":
             self._start_cancelled = False
+            if self._options is not None:
+                self._options.begin()
         if state is not None:
             self._set_state(state)
         else:
@@ -1077,6 +1098,11 @@ class ServiceLifecycle:
             final_state=self._state,
             error=op.error,
             force=op.force,
+            choice=(
+                self._options.used
+                if self._options is not None and op.kind == "start"
+                else None
+            ),
         )
         try:
             loop = asyncio.get_running_loop()

@@ -51,7 +51,8 @@ export const sections: Section[] = [
     fields: [
       { key: 'driver', tier: 'exec', label: 'Management' },
       { key: 'nodes', tier: 'exec', label: 'Nodes', kind: 'nodes', driverOnly: true, drivers: ['command'], empty: 'None', hint: 'Optional. Machines on which the service can run, one at a time, for example node1, node2. In commands, {node} is replaced with the selected machine.' },
-      { key: 'ask_node', tier: 'tuning', label: 'Node selection', driverOnly: true, drivers: ['command'], options: { false: 'Use the last node', true: 'Ask in the browser' }, hint: 'Applies when the page of a stopped service is opened in a browser. Other requests always use the last node.' },
+      { key: 'ask_node', tier: 'tuning', label: 'Node selection', driverOnly: true, drivers: ['command'], options: { false: 'Use the last node', true: 'Ask in the browser' }, hint: 'Applies when the page of a stopped service is opened in a browser. Other requests always use the last node, or the first option of the selection command.' },
+      { key: 'choose', tier: 'exec', label: 'Selection command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['command', 'process'], empty: 'None', hint: 'Optional. Selects the node and arguments before each start. Prints lines such as node=node1 and reason=8 GB free, with a blank line between options and the best option first.' },
       { key: 'start', tier: 'exec', label: 'Start command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['command'], hint: 'Must exit once the service has been launched.' },
       { key: 'stop', tier: 'exec', label: 'Stop command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['command'] },
       { key: 'status', tier: 'exec', label: 'Status command', kind: 'argv', nullable: true, unset: true, driverOnly: true, drivers: ['command', 'http'], empty: 'None', hint: 'Optional. Exit code 0 indicates that the service is running.' },

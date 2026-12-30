@@ -23,6 +23,10 @@ With `ask_node` (D40), or an argument with `ask` (D41), the page doesn't wake
 the service: it asks first and starts it with `POST /_hestia/start/<id>`. That is
 as open as the rest, so it only takes one of the service's own nodes and listed
 choices, only while the page would ask, and only from a page of the same host.
+With a `choose` command (D43) either setting asks for the whole combination: the
+page lists what the command offers, reasons included, and picks for one start.
+The command runs when the page is opened and once more whenever it starts asking
+again, never per poll. A failure shows the command's `reason`, never its output.
 `POST /_hestia/cancel/<id>` ends a start in progress (D42) under the same rule; it
 can't stop a service that is up.
 """
@@ -31,6 +35,7 @@ import html
 import json
 import logging
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from starlette.requests import HTTPConnection, Request
@@ -44,6 +49,7 @@ from hestia.services.lifecycle_service import LifecycleState
 from hestia.services.runtime import Runtime
 from hestia.services.service_arguments import Choice
 from hestia.services.service_instance import ServiceInstance
+from hestia.services.service_options import OPTIONS_SHARED_S
 
 log = logging.getLogger(__name__)
 
@@ -114,6 +120,8 @@ def wake_page(rt: Runtime, inst: ServiceInstance) -> Response:
         rt.wake_soon(inst)
     elif lc.state is LifecycleState.UNKNOWN:
         rt.look_soon(inst)
+    elif inst.options is not None and _asking(rt, inst):
+        rt.options_soon(inst, OPTIONS_SHARED_S)
     sid = html.escape(inst.service.id, quote=True)
     body = (
         page.replace(_META, f'<meta name="hestia-service" content="{sid}" />', 1)
@@ -139,16 +147,27 @@ def _page(web_dir: Path) -> str | None:
         return None
 
 
+def _asks(inst: ServiceInstance) -> bool:
+    s = inst.service
+    # A single node leaves nothing to ask, unless a command has more to say.
+    several = len(s.nodes) > 1 or inst.options is not None
+    return (s.ask_node and several) or any(a.ask for a in s.arguments.values())
+
+
 def _asks_node(inst: ServiceInstance) -> bool:
-    return inst.service.ask_node and len(inst.service.nodes) > 1
+    s = inst.service
+    if len(s.nodes) < 2:
+        return False
+    return s.ask_node or (inst.options is not None and _asks(inst))
 
 
 def _asked_arguments(inst: ServiceInstance) -> list[str]:
-    return [name for name, a in inst.service.arguments.items() if a.ask]
-
-
-def _asks(inst: ServiceInstance) -> bool:
-    return _asks_node(inst) or bool(_asked_arguments(inst))
+    everything = inst.options is not None and _asks(inst)
+    return [
+        name
+        for name, a in inst.service.arguments.items()
+        if a.ask or (everything and a.choices)
+    ]
 
 
 def _asking(rt: Runtime, inst: ServiceInstance) -> bool:
@@ -218,6 +237,15 @@ def _choice(inst: ServiceInstance, body: object) -> Choice | Response:
     if not isinstance(body, dict):
         body = {}
     node = body.get("node")
+    how = "pin" if inst.options is None else "once"
+    offered = inst.options.last if inst.options is not None else None
+    if offered is not None and _asks(inst):
+        # One of the command's own options may leave the node open or set an
+        # argument without listed choices.
+        for option in offered.options:
+            c = option.choice
+            if c.node == node and c.arguments == body.get("arguments", {}):
+                return replace(c, how=how)
     if _asks_node(inst):
         if node not in inst.service.nodes:
             return error_response(400, "unknown_node", "not a node to choose here")
@@ -230,7 +258,7 @@ def _choice(inst: ServiceInstance, body: object) -> Choice | Response:
         for name, value in arguments.items()
     ):
         return error_response(400, "bad_argument", "not a value to choose here")
-    return Choice(node, arguments)
+    return Choice(node, arguments, how)
 
 
 def _same_host(request: Request) -> bool:
@@ -256,6 +284,35 @@ async def _small_body(request: Request) -> bytes:
     return body
 
 
+def _options(rt: Runtime, inst: ServiceInstance) -> dict | None:
+    """What the `choose` command offers, while the page asks (D43)."""
+    if inst.options is None or not _asking(rt, inst):
+        return None
+    # An answer from before it went down (again) is old news. Once per stay in
+    # this state: polling doesn't keep running the command.
+    rt.options_soon(inst, inst.lifecycle.state_for())
+    read = inst.options.last
+    checking = rt.reading_options(inst)
+    if checking or read is None:
+        return {"checking": checking, "failed": False, "note": None, "list": []}
+    return {
+        "checking": False,
+        "failed": read.error is not None,
+        "note": read.note,
+        "list": [
+            {
+                "label": o.label,
+                "node": o.choice.node,
+                "arguments": dict(o.choice.arguments),
+                "reason": o.reason,
+                # What it last started with: a failed one has to back off.
+                "same": not inst.lifecycle.changes(o.choice),
+            }
+            for o in read.options
+        ],
+    }
+
+
 async def status(request: HTTPConnection) -> Response:
     rt: Runtime = request.app.state.runtime
     sid = request.path_params["service_id"]
@@ -264,6 +321,10 @@ async def status(request: HTTPConnection) -> Response:
         return JSONResponse({"error": "unknown service"}, status_code=404)
     lc = inst.lifecycle
     error = lc.last_error
+    starting = lc.state is LifecycleState.STARTING
+    used = inst.options.used if inst.options is not None else None
+    # A `choose` command may still move it: no node to name yet.
+    undecided = starting and inst.options is not None and inst.options.deciding
     return JSONResponse(
         {
             "id": sid,
@@ -284,8 +345,16 @@ async def status(request: HTTPConnection) -> Response:
             # A stop ended the last start (D42): the page doesn't wake it again
             # by itself.
             "cancelled": lc.start_cancelled,
+            # What the `choose` command offers while the page asks, and what this
+            # start uses once it's decided (D43); without the reason.
+            "options": _options(rt, inst),
+            "chosen": used.label if used is not None and starting else None,
             # The node in use, and those to choose from if the page asks (D40).
-            "node": inst.nodes.current if inst.nodes and _asks_node(inst) else None,
+            "node": (
+                inst.nodes.current
+                if inst.nodes and _asks_node(inst) and not undecided
+                else None
+            ),
             "nodes": (
                 inst.service.nodes if _asks_node(inst) and _asking(rt, inst) else None
             ),

@@ -69,6 +69,7 @@
                   "node_in_use",
                   "bad_argument",
                   "arguments_in_use",
+                  "no_choose",
                   "start_cancelled"
                 ],
                 "type": "string"
@@ -739,6 +740,7 @@
               "container_not_found",
               "process_exited",
               "machine_unreachable",
+              "choose_failed",
               "start_timeout",
               "stop_unconfirmed"
             ],
@@ -785,6 +787,17 @@
       "OperationRecordView": {
         "description": "A finished start or stop (history, SSE `operation.finished`).",
         "properties": {
+          "choice": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OptionView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the `choose` command decided for this start, if it did."
+          },
           "duration_s": {
             "title": "Duration S",
             "type": "number"
@@ -850,7 +863,8 @@
           "outcome",
           "final_state",
           "error",
-          "force"
+          "force",
+          "choice"
         ],
         "title": "OperationRecordView",
         "type": "object"
@@ -919,6 +933,109 @@
         "title": "OperationResultView",
         "type": "object"
       },
+      "OptionView": {
+        "description": "A combination a `choose` command offers (D43).",
+        "properties": {
+          "arguments": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Arguments",
+            "type": "object"
+          },
+          "label": {
+            "description": "For people, e.g. `compute3, GPU 1`.",
+            "title": "Label",
+            "type": "string"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why, in the command's own words.",
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "label",
+          "node",
+          "arguments",
+          "reason"
+        ],
+        "title": "OptionView",
+        "type": "object"
+      },
+      "OptionsView": {
+        "description": "One answer of a service's `choose` command (D43).",
+        "properties": {
+          "age_s": {
+            "description": "Seconds since the command answered.",
+            "title": "Age S",
+            "type": "number"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationErrorView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the command failed."
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the command said about the answer as a whole.",
+            "title": "Note"
+          },
+          "options": {
+            "description": "Best first. An automatic start uses the first one.",
+            "items": {
+              "$ref": "#/components/schemas/OptionView"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "output": {
+            "description": "What a failed command printed. Plain text.",
+            "title": "Output",
+            "type": "string"
+          }
+        },
+        "required": [
+          "options",
+          "note",
+          "error",
+          "output",
+          "age_s"
+        ],
+        "title": "OptionsView",
+        "type": "object"
+      },
       "ResetEvent": {
         "description": "`event: reset` \u2014 final event before the server closes the stream:\nreconnect to get a fresh snapshot. (Sent when the client fell too far behind.)",
         "properties": {
@@ -951,6 +1068,39 @@
           }
         },
         "title": "RestartOptions",
+        "type": "object"
+      },
+      "ServiceChoice": {
+        "description": "Either `automatic`, or a node, arguments or both.",
+        "properties": {
+          "arguments": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Values by argument name. Arguments left out keep theirs.",
+            "title": "Arguments",
+            "type": "object"
+          },
+          "automatic": {
+            "default": false,
+            "description": "Let the service's `choose` command decide.",
+            "title": "Automatic",
+            "type": "boolean"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of the service's `nodes`.",
+            "title": "Node"
+          }
+        },
+        "title": "ServiceChoice",
         "type": "object"
       },
       "ServiceMetricsView": {
@@ -1104,6 +1254,28 @@
           "arguments_locked": {
             "title": "Arguments Locked",
             "type": "boolean"
+          },
+          "automatic": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Automatic"
+          },
+          "choice_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice Reason"
           },
           "cooldown_s": {
             "title": "Cooldown S",
@@ -1385,6 +1557,8 @@
           "node_locked",
           "arguments",
           "arguments_locked",
+          "automatic",
+          "choice_reason",
           "has_logs",
           "problems"
         ],
@@ -2533,7 +2707,7 @@
     },
     "/api/v1/services/{service_id}/arguments": {
       "put": {
-        "description": "The service's commands use these values from its next start on, whatever\nstarts it. They survive a restart of Hestia. While the service is up this returns\n409 `arguments_in_use`; a restart with `arguments` changes them.",
+        "description": "The service's commands use these values from its next start on, whatever\nstarts it. They survive a restart of Hestia, and pin the service if it has a\n`choose` command. While the service is up this returns\n409 `arguments_in_use`; a restart with `arguments` changes them.",
         "operationId": "set_service_arguments",
         "parameters": [
           {
@@ -2664,6 +2838,144 @@
           }
         ],
         "summary": "Choose the arguments of a service",
+        "tags": [
+          "services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}/choice": {
+      "put": {
+        "description": "Sets the node and arguments together, from the next start on. On a service with\na `choose` command this pins them, and `automatic` lets the command decide again.\nWithout the command, `automatic` returns 409 `no_choose`. While the service is up,\nother values return 409 `node_in_use` or `arguments_in_use`; a restart changes\nthem.",
+        "operationId": "set_service_choice",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceChoice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "Choose what a service starts with",
         "tags": [
           "services"
         ]
@@ -2847,7 +3159,7 @@
     },
     "/api/v1/services/{service_id}/node": {
       "put": {
-        "description": "The service uses this node from its next start on, whatever starts it. The\nchoice survives a restart of Hestia. While the service is up this returns 409\n`node_in_use`; a restart with `node` moves it.",
+        "description": "The service uses this node from its next start on, whatever starts it. The\nchoice survives a restart of Hestia, and pins the service if it has a `choose`\ncommand. While the service is up this returns 409 `node_in_use`; a restart with\n`node` moves it.",
         "operationId": "set_service_node",
         "parameters": [
           {
@@ -3070,6 +3382,106 @@
           }
         ],
         "summary": "List recent service operations",
+        "tags": [
+          "services"
+        ]
+      }
+    },
+    "/api/v1/services/{service_id}/options": {
+      "get": {
+        "description": "Runs the service's `choose` command and returns the options it offers. Leaves\nsleeping services asleep. Calls made while it runs share its answer. A failed command\nreturns 200 with `error` set. A service without the command gets 404\n`no_choose`; with `run=false`, one that was never asked gets 404 `no_options`.",
+        "operationId": "service_options",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "service_id",
+            "required": true,
+            "schema": {
+              "title": "Service Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "False returns the last answer without running the command.",
+            "in": "query",
+            "name": "run",
+            "required": false,
+            "schema": {
+              "default": true,
+              "description": "False returns the last answer without running the command.",
+              "title": "Run",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OptionsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "Hestia API key": []
+          }
+        ],
+        "summary": "List what a service could start with",
         "tags": [
           "services"
         ]

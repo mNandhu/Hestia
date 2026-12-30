@@ -6,7 +6,11 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
 
-from hestia.services.command_runner import CommandRunner, find_missing_executable
+from hestia.services.command_runner import (
+    CommandResult,
+    CommandRunner,
+    find_missing_executable,
+)
 from hestia.services.driver_base import (
     DriverDefaults,
     Observation,
@@ -14,6 +18,9 @@ from hestia.services.driver_base import (
     OperationError,
 )
 from hestia.services.registry import Service, fill_in
+
+# The `choose` command's time, within the start's (D43).
+CHOOSE_TIMEOUT_S = 15.0
 
 
 def command_env(service: Service, environ: Mapping[str, str]) -> dict[str, str]:
@@ -68,6 +75,22 @@ class CommandDriver(DriverDefaults):
 
     async def idle(self) -> None:
         await self._change("idle", None)
+
+    async def choose(
+        self, deadline: float | None, runner: CommandRunner | None = None
+    ) -> CommandResult:
+        """Run the `choose` command (D43), on another `runner` if given."""
+        argv = self._definition().choose
+        assert argv is not None
+        return await (runner or self._runner).run(
+            self.fill_in(argv),
+            env=self._env,
+            cwd=self._cwd,
+            timeout_s=CHOOSE_TIMEOUT_S,
+            purpose="choose",
+            deadline=deadline,
+            split_stderr=True,
+        )
 
     async def _change(
         self, purpose: Literal["start", "stop", "idle"], deadline: float | None
@@ -155,6 +178,7 @@ class CommandDriver(DriverDefaults):
         service = self._definition()
         missing = []
         for purpose, argv in (
+            ("choose", service.choose),
             ("start", service.start),
             ("stop", service.stop),
             ("status", service.status),

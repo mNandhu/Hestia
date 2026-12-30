@@ -43,6 +43,26 @@ export const logsQuery = (id: string) =>
     gcTime: 0,
   })
 
+/** `GET .../options`: runs the service's `choose` command (D43). Only when asked: once per opened panel. */
+export const optionsQuery = (id: string) =>
+  queryOptions({
+    queryKey: keys.options(id),
+    queryFn: ({ signal }) => unwrap(api.GET('/api/v1/services/{service_id}/options', { params: { path: { service_id: id } }, signal })),
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+  })
+
+/** What the `choose` command printed when it failed the start at `failedAt`. Doesn't run it. */
+export const lastOptionsQuery = (id: string, failedAt: number) =>
+  queryOptions({
+    queryKey: keys.lastOptions(id, failedAt),
+    queryFn: ({ signal }) => unwrap(api.GET('/api/v1/services/{service_id}/options', { params: { path: { service_id: id }, query: { run: false } }, signal })),
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+  })
+
 /** `GET /api/v1/metrics`: uptime and per-service counters (requests, wakes, stops). */
 export const metricsQuery = queryOptions({
   queryKey: keys.metrics,

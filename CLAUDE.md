@@ -41,6 +41,8 @@ Vite alone, using `HESTIA_ADMIN_URL` or `HESTIA_ADMIN_PORT` from env or root `.e
   `service_logs.py` + `Runtime.read_logs` (D39): the `logs:` command behind `GET .../logs`, on a runner of its own.
   `service_nodes.py` (D40): the node in use, `{node}` lookups (`locate`, `NodeDriver`). Only the lifecycle or its running operation changes the node.
   `service_arguments.py` (D41): `{name}` values for commands and `Choice` (node + arguments, applied together by the lifecycle).
+  `service_options.py` (D43): the `choose` command; `ServiceOptions` parses it and holds automatic/pinned, `NodeDriver` or `ChoosingDriver` run it before a start.
+  What it prints is never in `str(OperationError)`: its reason travels as `OperationError.reason`, for authenticated views.
   `registry.fill_in` puts both into an argv. `state_store.py`: `hestia.state.json` (`StateStore`), for both.
 - `core/` — settings, logging.
 - `main.py` — `create_app(settings, registry, transport)` returns the proxy app (owns the
@@ -66,7 +68,7 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
   first-read errors go to `SessionError.tsx` or `SetupError.tsx` via `setupError`.
 - `pages/` — one component per route (`router.tsx`), with config styles in `config.css`.
   `components/` — `configModel` (form data and errors), `configDraft` (the Config page's draft policy: reducer,
-  selectors, write body, 4xx mapping; 422 `issues` → field keys), `argv` (commands as one quoted line) and `duration` (seconds ↔ number and unit), `ConfigFields`, `CopyServiceUrl`,
+  selectors, write body, 4xx mapping; 422 `issues` → field keys), `argv` (commands as one quoted line) and `duration` (seconds ↔ number and unit), `ConfigFields`, `CopyServiceUrl`, `ServiceOptions` (the `choose` command's list),
   `useControl.ts` (actions, drain dialog, toasts), `ActionIcon`, `useKeys` / `actionForKey`, shared pieces (`Loading`, sprites, strips).
 - `lib/` — `state.ts` (tone, `stateLabel`, `can`, groups, `dur`, `own`), `history.ts` (the one place that merges stream and REST operations, dedupes, caps, decides `capped`, and feeds `strip.ts`; `HISTORY_MAX` / `SNAPSHOT_MAX` mirror the backend's limits and a test checks them; the stream cache in `live.tsx` goes through its `fromSnapshot` / `recordOperation`), `strip.ts` (6-hour strips),
   `changes.ts` (SSE state transitions), `look.ts` (reasons and counters), `clock.ts` (server time).

@@ -22,6 +22,9 @@ export const keys = {
   health: (id: string) => ['health', id] as const,
   /** A service's own log, while its panel is open. */
   logs: (id: string) => ['logs', id] as const,
+  /** What its `choose` command offers, while its panel is open; or that command's last answer. */
+  options: (id: string) => ['options', id] as const,
+  lastOptions: (id: string, failedAt: number) => ['options', id, failedAt] as const,
 }
 
 /** Which session this is: bumped whenever one ends. An action that outlives a session (a confirm dialog

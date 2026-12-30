@@ -25,9 +25,16 @@ export type WakeStatus = {
   nodes: string[] | null
   /** The arguments to choose (D41), likewise. */
   arguments: { name: string; label: string; value: string; choices: string[] }[] | null
+  /** What the service's `choose` command offers (D43), best first: set while the page is to ask, if it has one.
+   * `same`: what it last started with. */
+  options: { checking: boolean; failed: boolean; note: string | null; list: WakeOption[] } | null
+  /** What that command, or this page, decided for the start in progress: "compute3, GPU 1". */
+  chosen: string | null
   /** A stop ended the last start (D42). */
   cancelled: boolean
 }
+
+export type WakeOption = { label: string; node: string | null; arguments: Record<string, string>; reason: string | null; same: boolean }
 
 /** What was selected on this page, by argument name. */
 export type Picks = Record<string, string>
@@ -47,6 +54,10 @@ export type WakeView = Look & {
   nodes: { name: string; last: boolean; disabled: boolean }[] | null
   /** Offer these arguments, with what is selected. */
   arguments: { name: string; label: string; value: string; choices: string[] }[] | null
+  /** Offer these combinations; picking one starts the service with it. */
+  options: (WakeOption & { best: boolean; disabled: boolean })[] | null
+  /** Fold the nodes and arguments away: they are for what the options leave out. */
+  folded: boolean
   /** Offer "Start": there are arguments to select but no node to pick. */
   start: { disabled: boolean } | null
   /** Offer "Cancel start": it is starting. */
@@ -73,25 +84,48 @@ export const STALLED_MS = 4000
 /** `tookS`: how long the start took, if this page saw it through. */
 export function view(s: WakeStatus, tookS: number | null = null, picks: Picks = {}): WakeView {
   const v = viewFor(s, tookS)
-  if (s.nodes || s.arguments) return choice(s, v, picks)
+  if (s.nodes || s.arguments || s.options) return choice(s, v, picks)
   // One that was stopped on purpose stays down until someone asks.
   const stalled = !s.waking && !s.held && !s.cancelled && (s.state === 'cold' || s.state === 'unknown')
   return stalled ? { ...v, reloadAfterMs: STALLED_MS } : v
 }
 
 /** What the status will say once the pick is taken. */
-export const pickedStatus = (s: WakeStatus, node: string | null): WakeStatus => ({ ...s, state: 'starting', for_s: 0, error: null, retry_in_s: 0, waking: true, node, nodes: null, arguments: null })
+export const pickedStatus = (s: WakeStatus, node: string | null, chosen: string | null = null): WakeStatus => ({ ...s, chosen, options: null, state: 'starting', for_s: 0, error: null, retry_in_s: 0, waking: true, node, nodes: null, arguments: null })
 
 /** Waiting for a choice. A failed start is still explained; the same choice has to sit out the backoff. */
 function choice(s: WakeStatus, v: WakeView, picks: Picks): WakeView {
   const failed = s.state === 'failed'
   const args = s.arguments?.map(a => ({ ...a, value: own(picks, a.name) ?? a.value })) ?? null
   const same = !s.arguments?.some((a, i) => args![i].value !== a.value)
-  const backingOff = failed && same && s.retry_in_s > 0
-  const again = s.retry_in_s > 0 ? `available again in ${span(Math.ceil(s.retry_in_s))}` : ''
+  // When only the choosing failed, no choice was tried yet: none has to wait.
+  const waits = failed && s.retry_in_s > 0 && s.error?.kind !== 'choose_failed'
+  const backingOff = same && waits
+  const again = waits ? `available again in ${span(Math.ceil(s.retry_in_s))}` : ''
   const note = s.nodes
     ? `Last attempt on ${s.node}${again && `, ${again}`}. Select a node to try again.`
     : `The same options are ${again}.`
+  const offer = s.options
+  if (offer) {
+    const line = offer.checking ? 'Checking the available options'
+      : offer.failed ? (offer.note ?? 'The available options could not be determined')
+        : offer.list.length ? 'Select an option to start the service' : (offer.note ?? 'No options were suggested')
+    return {
+      ...v,
+      phase: failed ? 'fail' : 'wait',
+      title: `Select an option for ${s.id}`,
+      line: failed ? v.line : line,
+      note: failed ? (again ? `The same option is ${again}.` : offer.checking || !offer.list.length ? line : null) : offer.list.length ? offer.note : null,
+      progress: null,
+      reloadAfterMs: null,
+      retry: false,
+      options: offer.list.map((o, i) => ({ ...o, best: i === 0, disabled: o.same && waits })),
+      folded: offer.checking || offer.list.length > 0,
+      nodes: s.nodes?.map(name => ({ name, last: name === s.node, disabled: backingOff && name === s.node })) ?? null,
+      arguments: args,
+      start: s.nodes ? null : { disabled: backingOff },
+    }
+  }
   return {
     ...v,
     phase: failed ? 'fail' : 'wait',
@@ -108,7 +142,7 @@ function choice(s: WakeStatus, v: WakeView, picks: Picks): WakeView {
 }
 
 function viewFor(s: WakeStatus, tookS: number | null): WakeView {
-  const base = { progress: null, note: null, reloadAfterMs: null, retry: false, nodes: null, arguments: null, start: null, cancel: false }
+  const base = { progress: null, note: null, reloadAfterMs: null, retry: false, nodes: null, arguments: null, options: null, folded: false, start: null, cancel: false }
   if (s.held && (s.state === 'cold' || s.state === 'failed' || s.state === 'stopping'))
     return { ...base, phase: 'wait', title: `${s.id} is kept off`, line: 'This service is kept off', note: 'It can be started or resumed from the dashboard.' }
   if (s.cancelled && !s.waking && s.state === 'cold')
@@ -145,7 +179,7 @@ function viewFor(s: WakeStatus, tookS: number | null): WakeView {
         line: usual ? `${soFar}, usually takes ${span(Math.max(1, Math.round(usual)))}` : soFar,
         // short of full until it really is up
         progress: usual ? Math.min(0.97, elapsed / usual) : null,
-        note: s.node && `Starting on ${s.node}`,
+        note: s.chosen ? `Starting with ${s.chosen}` : s.node && `Starting on ${s.node}`,
       }
     }
   }
@@ -160,6 +194,7 @@ const ERRORS: Record<string, string> = {
   container_not_found: 'Its container does not exist',
   process_exited: 'It ended while starting',
   machine_unreachable: 'Its machine did not wake up',
+  choose_failed: 'The command that selects its options failed',
   start_timeout: "It started, but wasn't ready in time",
 }
 

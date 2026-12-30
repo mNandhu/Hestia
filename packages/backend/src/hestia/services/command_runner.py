@@ -6,15 +6,20 @@ import shutil
 import signal
 import stat
 import time
-from collections.abc import Callable, Sequence
-from contextlib import AsyncExitStack, nullcontext, suppress
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import (
+    AsyncExitStack,
+    asynccontextmanager,
+    nullcontext,
+    suppress,
+)
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Literal
 
 from hestia.services.driver_base import OperationError
 
-CommandPurpose = Literal["start", "stop", "status", "idle", "logs"]
+CommandPurpose = Literal["start", "stop", "status", "idle", "logs", "choose"]
 
 _TAIL_BYTES = 16 * 1024
 _DRAIN_S = 0.5
@@ -35,6 +40,8 @@ class CommandResult:
     duration_ms: float
     # The command printed more than the tail holds.
     truncated: bool = False
+    # With `split_stderr`; otherwise it is part of `output_tail`.
+    stderr_tail: str = ""
 
 
 def _missing(executable: str) -> OperationError:
@@ -121,6 +128,13 @@ class _OutputTail(asyncio.Protocol):
         return self._data.decode(errors="replace")
 
 
+_Pipe = tuple[BinaryIO, _OutputTail]
+
+
+async def _finish(pipes: Sequence[_Pipe]) -> list[str]:
+    return list(await asyncio.gather(*(output.finish() for _, output in pipes)))
+
+
 # A timed-out command gets SIGTERM, then this grace before SIGKILL (D20).
 KILL_GRACE_S = 5.0
 
@@ -154,6 +168,7 @@ class CommandRunner:
         purpose: CommandPurpose,
         deadline: float | None = None,
         tail_bytes: int = _TAIL_BYTES,
+        split_stderr: bool = False,
     ) -> CommandResult:
         """Run `argv` once a command slot is free, for at most `timeout_s`
         from getting the slot.
@@ -165,7 +180,10 @@ class CommandRunner:
         deadline (D21), a status look its look's deadline.
 
         A `command_timeout` with `spawned=False` means the command never ran
-        (no slot or no time left before it could be launched)."""
+        (no slot or no time left before it could be launched).
+
+        `split_stderr` keeps what the command prints to stderr apart, for one
+        whose stdout is read by Hestia."""
         async with AsyncExitStack() as slots:
             try:
                 async with _until(deadline):
@@ -182,7 +200,7 @@ class CommandRunner:
             end = time.monotonic() + timeout_s
             if deadline is not None:
                 end = min(end, deadline)
-            return await self._run(argv, env, cwd, end, tail_bytes)
+            return await self._run(argv, env, cwd, end, tail_bytes, split_stderr)
 
     async def _run(
         self,
@@ -191,35 +209,47 @@ class CommandRunner:
         cwd: Path,
         end: float,
         tail_bytes: int,
+        split_stderr: bool,
     ) -> CommandResult:
         started = time.monotonic()
         _check_time_left(end)
         executable = _resolve_executable(argv[0], env, cwd)
-        # asyncio's subprocess wait can wait for its output pipes to close.
-        # Own the pipe separately so descendants cannot delay command exit.
-        output = _OutputTail(tail_bytes)
-        transport: asyncio.ReadTransport | None = None
         try:
-            read_fd, write_fd = os.pipe()
-            read_pipe = os.fdopen(read_fd, "rb")
-            try:
-                with os.fdopen(write_fd, "wb") as write_pipe:
-                    loop = asyncio.get_running_loop()
-                    transport, _ = await loop.connect_read_pipe(
-                        lambda: output, read_pipe
+            async with AsyncExitStack() as stack:
+                pipes = [await stack.enter_async_context(self._pipe(tail_bytes))]
+                if split_stderr:
+                    pipes.append(
+                        await stack.enter_async_context(self._pipe(tail_bytes))
                     )
-                    exit_code, tail = await self._execute(
-                        argv, executable, env, cwd, end, write_pipe, output
-                    )
-            finally:
-                self._release_pipe(read_pipe, transport, output)
+                exit_code, tails = await self._execute(
+                    argv, executable, env, cwd, end, pipes
+                )
         except (OSError, ValueError) as exc:
             # Setup or spawn failed: nothing ran.
             raise OperationError(
                 "exec_failed", f"cannot execute {argv[0]!r}", spawned=False
             ) from exc
         duration_ms = (time.monotonic() - started) * 1000
-        return CommandResult(exit_code, tail, duration_ms, output.truncated)
+        return CommandResult(
+            exit_code, tails[0], duration_ms, pipes[0][1].truncated, "".join(tails[1:])
+        )
+
+    @asynccontextmanager
+    async def _pipe(self, tail_bytes: int) -> AsyncIterator[_Pipe]:
+        """The write end of a pipe for a command's output, and its tail."""
+        # asyncio's subprocess wait can wait for its output pipes to close.
+        # Own the pipe separately so descendants cannot delay command exit.
+        output = _OutputTail(tail_bytes)
+        transport: asyncio.ReadTransport | None = None
+        read_fd, write_fd = os.pipe()
+        read_pipe = os.fdopen(read_fd, "rb")
+        try:
+            with os.fdopen(write_fd, "wb") as write_pipe:
+                loop = asyncio.get_running_loop()
+                transport, _ = await loop.connect_read_pipe(lambda: output, read_pipe)
+                yield write_pipe, output
+        finally:
+            self._release_pipe(read_pipe, transport, output)
 
     def _release_pipe(
         self,
@@ -246,13 +276,16 @@ class CommandRunner:
         env: dict[str, str],
         cwd: Path,
         end: float,
-        write_pipe: BinaryIO,
-        output: _OutputTail,
-    ) -> tuple[int, str]:
+        pipes: Sequence[_Pipe],
+    ) -> tuple[int, list[str]]:
+        """The exit code and what each of `pipes` (stdout, then stderr if it
+        is kept apart) got."""
         _check_time_left(end)  # setup may have used it up: never launch then
         # `_spawn` checks `end` again when it runs: the loop may stall before
         # the task gets to create the process.
-        spawn = asyncio.create_task(_spawn(argv, executable, env, cwd, end, write_pipe))
+        spawn = asyncio.create_task(
+            _spawn(argv, executable, env, cwd, end, [write for write, _ in pipes])
+        )
         cleanup = None
         try:
             try:
@@ -267,10 +300,10 @@ class CommandRunner:
                 raise OperationError(
                     "command_timeout",
                     "command timed out",
-                    output_tail=await output.finish(),
+                    output_tail="".join(await _finish(pipes)),
                     spawned=_spawned(spawn),
                 ) from None
-            return exit_code, await output.finish()
+            return exit_code, await _finish(pipes)
         except asyncio.CancelledError:
             if cleanup is None and _exited(spawn):
                 # The command already finished (we were in the output drain):
@@ -341,9 +374,9 @@ async def _spawn(
     env: dict[str, str],
     cwd: Path,
     end: float,
-    write_pipe: BinaryIO,
+    write_pipes: Sequence[BinaryIO],
 ) -> asyncio.subprocess.Process:
-    with write_pipe:
+    with write_pipes[0], write_pipes[-1]:
         # No await between this check and the fork inside
         # `create_subprocess_exec`: past `end`, nothing is launched.
         _check_time_left(end)
@@ -353,7 +386,9 @@ async def _spawn(
             env=env,
             cwd=cwd,
             stdin=asyncio.subprocess.DEVNULL,
-            stdout=write_pipe,
-            stderr=asyncio.subprocess.STDOUT,
+            stdout=write_pipes[0],
+            stderr=(
+                write_pipes[1] if len(write_pipes) > 1 else asyncio.subprocess.STDOUT
+            ),
             start_new_session=True,
         )

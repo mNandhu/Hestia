@@ -100,7 +100,9 @@ export function eventText(o: OperationRecord): { what: string; why: string } {
     o.outcome === 'ok' ? `took ${secs(o.duration_s)}`
       : o.outcome === 'cancelled' ? `after ${secs(o.duration_s)}`
         : o.error ? errorLine(o.error) : 'failed'
-  return { what: WHAT[o.kind][o.outcome], why: `${WHY[o.trigger]}${o.force ? ', forced' : ''}, ${tail}` }
+  // What its `choose` command decided (D43): "compute3, GPU 1: 21.4 GB free"
+  const choice = o.choice ? `. ${o.choice.label}${o.choice.reason ? `: ${o.choice.reason}` : ''}` : ''
+  return { what: WHAT[o.kind][o.outcome], why: `${WHY[o.trigger]}${o.force ? ', forced' : ''}, ${tail}${choice}` }
 }
 
 /** The newest successful start's duration. */

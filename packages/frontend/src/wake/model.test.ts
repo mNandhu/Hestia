@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { pickedStatus, READY_MS, STALLED_MS, span, view, type WakeStatus } from './model'
 import { layoutName } from './nameLayout'
 
-const s = (over: Partial<WakeStatus>): WakeStatus => ({ id: 'comfyui', state: 'cold', held: false, for_s: 0, expected_s: null, error: null, retry_in_s: 0, waking: true, node: null, nodes: null, arguments: null, cancelled: false, ...over })
+const s = (over: Partial<WakeStatus>): WakeStatus => ({ id: 'comfyui', state: 'cold', held: false, for_s: 0, expected_s: null, error: null, retry_in_s: 0, waking: true, node: null, nodes: null, arguments: null, options: null, chosen: null, cancelled: false, ...over })
 
 describe('wake view', () => {
   it('measures a start against how long it usually takes', () => {
@@ -138,5 +138,44 @@ describe('choosing a node', () => {
     expect(v.nodes).toBeNull()
     expect(v.note).toBe('Starting on compute3')
     expect(view(pickedStatus(s({ state: 'cold', ...asking }), 'compute3')).note).toBe('Starting on compute3')
+  })
+})
+
+describe('options from the choose command', () => {
+  const opt = (label: string, node: string, gpu: string, same = false) => ({ label, node, arguments: { gpu }, reason: '21.4 GB free', same })
+  const list = [opt('c3, GPU 1', 'c3', '1'), opt('c2, GPU 0', 'c2', '0', true)]
+  const answer = { checking: false, failed: false, note: null, list }
+  const plain = { node: 'c2', nodes: ['c2', 'c3'], arguments: [{ name: 'gpu', label: 'GPU', value: '0', choices: ['0', '1'] }], waking: false }
+
+  it('offers them best first, the plain choices folded away', () => {
+    const v = view(s({ ...plain, options: answer }))
+    expect(v).toMatchObject({ title: 'Select an option for comfyui', line: 'Select an option to start the service', note: null, folded: true, reloadAfterMs: null })
+    expect(v.options!.map(o => [o.label, o.best, o.disabled])).toEqual([['c3, GPU 1', true, false], ['c2, GPU 0', false, false]])
+    expect(v.nodes).toHaveLength(2)
+  })
+
+  it('waits for the command, and falls back to the plain choices without it', () => {
+    const checking = view(s({ ...plain, options: { ...answer, checking: true, list: [] } }))
+    expect(checking).toMatchObject({ line: 'Checking the available options', folded: true })
+    const failed = view(s({ ...plain, options: { checking: false, failed: true, note: 'No GPU answered', list: [] } }))
+    expect(failed).toMatchObject({ line: 'No GPU answered', folded: false, phase: 'wait' })
+    expect(view(s({ ...plain, options: { checking: false, failed: false, note: null, list: [] } })).line).toBe('No options were suggested')
+  })
+
+  it('explains a failed start and holds back only the option that is backing off', () => {
+    const v = view(s({ ...plain, state: 'failed', error: { kind: 'command_failed', exit_code: 1 }, retry_in_s: 9, options: answer }))
+    expect(v).toMatchObject({ phase: 'fail', line: 'Its start command failed (exit code 1).', note: 'The same option is available again in 9s.' })
+    expect(v.options!.map(o => o.disabled)).toEqual([false, true])
+  })
+
+  it('holds nothing back when only the choosing failed', () => {
+    const v = view(s({ ...plain, state: 'failed', error: { kind: 'choose_failed', exit_code: 1 }, retry_in_s: 9, options: answer }))
+    expect(v).toMatchObject({ phase: 'fail', note: null })
+    expect([...v.options!, ...v.nodes!].some(o => o.disabled)).toBe(false)
+  })
+
+  it('names what it starts with', () => {
+    expect(view(s({ state: 'starting', chosen: 'c3, GPU 1', node: 'c3' })).note).toBe('Starting with c3, GPU 1')
+    expect(view(pickedStatus(s({ ...plain, options: answer }), 'c3', 'c3, GPU 1'))).toMatchObject({ note: 'Starting with c3, GPU 1', options: null })
   })
 })

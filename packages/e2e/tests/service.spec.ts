@@ -1,3 +1,5 @@
+import { writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { expect, test } from './fixtures'
 
 test('copies the proxy URL for an unmanaged service', async ({ page, context, hestia, signIn }) => {
@@ -134,4 +136,27 @@ test('an argument is chosen before a start, a start can be stopped, and changing
   await page.getByRole('button', { name: 'Restart', exact: true }).last().click()
   await expect(page.getByText('Awake', { exact: true })).toBeVisible({ timeout: 15_000 })
   await expect(speed).toHaveValue('fast')
+})
+
+test('the choose command decides until an option is pinned, and its failure is shown', async ({ page, hestia, signIn }) => {
+  await signIn('/services/picky')
+  await expect(page.getByText('Automatic. Last: alpha, GPU 0')).toBeVisible()
+  await page.getByRole('button', { name: 'Start', exact: true }).click()
+  await expect(page.getByText('Automatic: beta, GPU 1. 21.4 GB free')).toBeVisible()
+  await expect(page.getByText(/took .*\. beta, GPU 1: 21\.4 GB free/)).toBeVisible()
+
+  await page.getByRole('button', { name: 'Show options' }).click()
+  await page.getByRole('button', { name: 'Pin alpha, GPU 0' }).click()
+  await expect(page.getByText('It is running on beta, GPU 1.')).toBeVisible()
+  await page.getByRole('button', { name: 'Restart', exact: true }).last().click()
+  await expect(page.getByText('Pinned: alpha, GPU 0')).toBeVisible({ timeout: 15_000 })
+
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(page.getByText('Asleep', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Select', exact: true }).click()
+  await expect(page.getByText('picky selects its options automatically from the next start')).toBeVisible()
+  await writeFile(join(dirname(hestia.configPath), 'picky.options'), 'nonsense')
+  await page.getByRole('button', { name: 'Start', exact: true }).click()
+  await expect(page.getByText('Last start failed: choose_failed')).toBeVisible()
+  await expect(page.getByLabel('Output of the selection command')).toHaveText('nonsense')
 })

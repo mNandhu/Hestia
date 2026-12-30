@@ -78,6 +78,7 @@ DRIVER_OPTIONS = frozenset(
         "nodes",
         "ask_node",
         "arguments",
+        "choose",
     }
 )
 
@@ -99,6 +100,7 @@ ONLY_WITH_DRIVER: dict[str, tuple[DriverKind, ...]] = {
     "ask_node": ("command",),
     # Those that start it with a command line.
     "arguments": ("command", "process"),
+    "choose": ("command", "process"),
 }
 
 # Of those, the ones a `tunnel` or `logs` command on a `driver: none` service
@@ -158,6 +160,7 @@ FIELD_TIERS: dict[str, EditTier] = {
     "wake_on_lan": "exec",
     "nodes": "exec",
     "arguments": "exec",
+    "choose": "exec",
 }
 
 
@@ -419,6 +422,11 @@ class Service(BaseModel):
     # Values chosen before a start, by name (D41), e.g. which GPU to use:
     # `{gpu}` in the commands is the one chosen last, else its default.
     arguments: dict[str, Argument] = Field(default_factory=dict)
+    # Decides both before a start (D43): prints `node=...`, `<argument>=...` and
+    # optionally `reason=...` lines, a blank line between options, best first.
+    # The first is used, unless its owner pinned a choice; `ask_node` or an
+    # argument's `ask` makes the starting-up page offer them all instead.
+    choose: Argv | None = None
     # Names of env vars passed through to commands (values from Hestia's env).
     env: list[str] = Field(default_factory=list)
     # Pass SSH_AUTH_SOCK to commands (D16).
@@ -464,7 +472,9 @@ class Service(BaseModel):
             raise ValueError("must not contain control characters")
         return v if v.startswith("/") else "/" + v
 
-    @field_validator("start", "stop", "status", "idle_command", "tunnel", "logs", "run")
+    @field_validator(
+        "start", "stop", "status", "idle_command", "tunnel", "logs", "run", "choose"
+    )
     @classmethod
     def _nonempty_argv(cls, v: Argv | None) -> Argv | None:
         return _argv(v)
@@ -578,6 +588,7 @@ class Service(BaseModel):
             self._requests_and_waking()
         self._node_options()
         self._argument_options()
+        self._choose_options()
         if (self.idle_command is None) != (self.idle_command_after_s is None):
             raise ValueError("idle_command and idle_command_after_s go together")
         if (
@@ -637,6 +648,19 @@ class Service(BaseModel):
                     f"argument {name!r}: ask needs wake_page: that page asks"
                 )
 
+    def _choose_options(self) -> None:
+        if self.choose is None:
+            return
+        if not self.nodes and not self.arguments:
+            raise ValueError("choose needs nodes or arguments to choose")
+        if "reason" in self.arguments:
+            raise ValueError(
+                "with choose, no argument can be named 'reason': its output uses it"
+            )
+        if self.driver == "command" and self.status is None:
+            # Choosing for one that already runs would lose what it runs with.
+            raise ValueError("choose needs a status command")
+
     def _requests_and_waking(self) -> None:
         for name in ("start_request", "stop_request"):
             call: HttpCall | None = getattr(self, name)
@@ -695,6 +719,7 @@ class Service(BaseModel):
             self.wake_on_lan,
             tuple(self.nodes),
             self.arguments,
+            self.choose,
         )
 
     def changed_fields(self, other: "Service") -> list[str]:

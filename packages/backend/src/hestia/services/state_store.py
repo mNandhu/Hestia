@@ -1,5 +1,5 @@
 """What owners chose for their services, kept across restarts of Hestia: the
-node (D40) and the arguments (D41), in `hestia.state.json` next to the registry.
+node (D40), the arguments (D41) and whether they are pinned (D43), in `hestia.state.json` next to the registry.
 """
 
 import asyncio
@@ -21,6 +21,8 @@ class StateStore:
         self._path = path
         self._nodes: dict[str, str] = {}
         self._arguments: dict[str, dict[str, str]] = {}
+        # Services whose choice stands although a `choose` command could decide.
+        self._pinned: frozenset[str] = frozenset()
         self._dirty = False
         self._lock = threading.Lock()
 
@@ -32,12 +34,13 @@ class StateStore:
                 str(sid): {str(k): str(v) for k, v in values.items()}
                 for sid, values in state.get("arguments", {}).items()
             }
+            pinned = frozenset(str(sid) for sid in state.get("pinned", []))
         except FileNotFoundError:
             return
         except (OSError, ValueError, TypeError, AttributeError) as e:
             log.warning("cannot read %s, using the defaults: %r", self._path, e)
             return
-        self._nodes, self._arguments = nodes, arguments
+        self._nodes, self._arguments, self._pinned = nodes, arguments, pinned
 
     def node(self, service_id: str) -> str | None:
         return self._nodes.get(service_id)
@@ -61,6 +64,17 @@ class StateStore:
         self._dirty = True
         return True
 
+    def pinned(self, service_id: str) -> bool:
+        return service_id in self._pinned
+
+    def set_pinned(self, service_id: str, pinned: bool) -> bool:
+        """True if there is something to save."""
+        if pinned is self.pinned(service_id):
+            return False
+        self._pinned = self._pinned ^ {service_id}
+        self._dirty = True
+        return True
+
     async def save(self) -> None:
         if self._dirty:
             await asyncio.to_thread(self._write)
@@ -73,6 +87,8 @@ class StateStore:
             state: dict[str, object] = {"nodes": self._nodes}
             if self._arguments:
                 state["arguments"] = self._arguments
+            if self._pinned:
+                state["pinned"] = sorted(self._pinned)
             tmp = self._path.with_name(self._path.name + ".tmp")
             try:
                 with open(tmp, "w", encoding="utf-8") as f:

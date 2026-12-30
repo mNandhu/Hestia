@@ -10,7 +10,7 @@ start, and whenever Hestia assesses the service, the other nodes are asked too
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from hestia.services.driver_base import (
     Observation,
@@ -100,16 +100,26 @@ async def _first_true(looks: list[asyncio.Future[bool]]) -> asyncio.Future | Non
 
 class NodeDriver:
     """The command driver of a service with `nodes:`: a start takes over a
-    copy that already runs on any of them instead of launching a second."""
+    copy that already runs on any of them instead of launching a second.
+    `choose` (D43) picks the node of one that has to be launched."""
 
     manages_lifecycle = True
 
-    def __init__(self, nodes: ServiceNodes, commands: CommandDriver):
+    def __init__(
+        self,
+        nodes: ServiceNodes,
+        commands: CommandDriver,
+        choose: Callable[[float, bool], Awaitable[None]] | None = None,
+    ):
         self._nodes = nodes
         self._commands = commands
+        self._choose = choose
 
     async def start(self, deadline: float) -> None:
-        if await locate(self._nodes, self._commands, deadline):
+        running = await locate(self._nodes, self._commands, deadline)
+        if self._choose is not None:
+            await self._choose(deadline, running)
+        if running:
             return
         await self._commands.start(deadline)
 

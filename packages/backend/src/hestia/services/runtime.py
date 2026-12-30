@@ -25,7 +25,7 @@ from starlette.requests import HTTPConnection
 from hestia.core.config import Settings
 from hestia.services.command_runner import KILL_GRACE_S, CommandRunner
 from hestia.services.driver_base import OperationError
-from hestia.services.driver_command import command_env
+from hestia.services.driver_command import CHOOSE_TIMEOUT_S, command_env
 from hestia.services.driver_process import ProcessTable
 from hestia.services.events import ActionRecord, ControlAction, EventBus
 from hestia.services.history import History
@@ -50,6 +50,7 @@ from hestia.services.service_logs import (
     LogRead,
     readable,
 )
+from hestia.services.service_options import OptionsRead, SharedReads
 from hestia.services.state_store import StateStore
 
 log = logging.getLogger(__name__)
@@ -75,8 +76,13 @@ class NoLogsError(LookupError):
     """The service has no `logs` command."""
 
 
-# Concurrent `logs` commands, plus the one slot the runner keeps for stops.
-# They have a runner of their own: reading a log never delays a start.
+class NoChooseError(LookupError):
+    """The service has no `choose` command."""
+
+
+# Concurrent `logs` commands and looks at the options (D43), plus the one slot
+# the runner keeps for stops. They have a runner of their own: reading never
+# delays a start.
 LOG_COMMANDS = 4
 
 # How long a released instance's own upstream client (`tls_ca`) stays open.
@@ -152,6 +158,8 @@ class Runtime:
         # the command as it runs.
         self._log_reads: dict[object, asyncio.Task[LogRead]] = {}
         self.log_timeout_s = LOG_TIMEOUT_S
+        # `choose` commands run to show the options (D43).
+        self._option_reads = SharedReads(self._spawn)
 
     @property
     def registry(self) -> Registry:
@@ -222,6 +230,10 @@ class Runtime:
             argument_values=self.choices.arguments(service.id),
             arguments_chosen=lambda values: self._save_choices(
                 self.choices.set_arguments(service.id, values)
+            ),
+            pinned=self.choices.pinned(service.id),
+            pin_changed=lambda pinned: self._save_choices(
+                self.choices.set_pinned(service.id, pinned)
             ),
         )
 
@@ -297,6 +309,11 @@ class Runtime:
             except AdmissionError as e:
                 # Cooldown, queue full, shutting down: the page shows the state.
                 log.debug("%s: wake for the page refused: %s", inst.service.id, e.kind)
+            finally:
+                if inst.options is not None:
+                    # The start took it; one that didn't come about must not
+                    # leave it to a later request's.
+                    inst.options.forget_pick()
 
         self._for_page(inst, wake)
 
@@ -311,9 +328,11 @@ class Runtime:
 
     async def _pick(self, inst: ServiceInstance, choice: Choice) -> None:
         lc = inst.lifecycle
-        if lc.held or not lc.changes(choice):
+        changes = lc.changes(choice)
+        # With a `choose` command the same values are news too: it isn't asked.
+        if lc.held or not (changes or inst.options is not None):
             return  # kept off since the pick, or nothing to change
-        if lc.state is LifecycleState.FAILED and lc.choice_locked:
+        if changes and lc.state is LifecycleState.FAILED and lc.choice_locked:
             # Up but never ready: end it there first.
             await lc.stop(choice=choice)
         else:
@@ -389,6 +408,41 @@ class Runtime:
         return LogRead(
             readable(output, truncated), truncated, error, time.monotonic() - started
         )
+
+    # --- the `choose` command's options (D43) ---
+
+    async def read_options(
+        self, service_id: str, run: bool = True
+    ) -> OptionsRead | None:
+        """What the service could start with, whatever its state; wakes
+        nothing. Readers that come while the command runs share the answer. Without `run`: the
+        last answer, a start's included, if there is one. Raises
+        UnknownServiceError, NoChooseError; a command that fails is a result."""
+        inst = self.instance(service_id)
+        if inst is None:
+            raise UnknownServiceError(service_id)
+        if inst.options is None:
+            raise NoChooseError(service_id)
+        if run and (task := self.options_soon(inst, 0)) is not None:
+            # A reader that goes away leaves it to the others (it is bounded).
+            return await asyncio.shield(task)
+        return inst.options.last
+
+    def options_soon(
+        self, inst: ServiceInstance, max_age_s: float
+    ) -> asyncio.Task[OptionsRead] | None:
+        """Ask the command in the background, unless its last answer is recent
+        enough. Returns the look in progress, if any."""
+        options = inst.options
+        assert options is not None
+        recent = options.last is not None and options.last.age_s < max_age_s
+        if self._closed or (recent and not self._option_reads.running(options)):
+            return None
+        assert self.log_runner is not None
+        return self._option_reads.begin(options, self.log_runner, CHOOSE_TIMEOUT_S)
+
+    def reading_options(self, inst: ServiceInstance) -> bool:
+        return inst.options is not None and self._option_reads.running(inst.options)
 
     async def _prune_retired(self) -> None:
         while True:

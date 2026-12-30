@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Wordmark } from '../pixel/Wordmark'
 import { useReducedMotion } from '../ui/motion'
-import { pickedStatus, STALLED_MS, view, type Picks, type WakeStatus } from './model'
+import { pickedStatus, STALLED_MS, view, type Picks, type WakeOption, type WakeStatus } from './model'
 import { playScene, type Look } from './scene'
 
 const POLL_MS = 1000
@@ -26,7 +26,7 @@ export function Wake({ id }: { id: string }) {
   const [now, setNow] = useState(() => performance.now())
   const [lost, setLost] = useState(false)
   // The pick on its way: a node, or null when only arguments were to choose.
-  const [picked, setPicked] = useState<{ node: string | null } | null>(null)
+  const [picked, setPicked] = useState<{ node: string | null; label: string | null } | null>(null)
   const [cancelling, setCancelling] = useState(false)
   const [picks, setPicks] = useState<Picks>({})
 
@@ -65,10 +65,10 @@ export function Wake({ id }: { id: string }) {
     return () => clearInterval(timer)
   }, [])
 
-  async function pick(node: string | null) {
+  async function pick(node: string | null, option?: WakeOption) {
     if (picked) return
-    setPicked({ node })
-    const args = v?.arguments && Object.fromEntries(v.arguments.map(a => [a.name, a.value]))
+    setPicked({ node, label: option?.label ?? null })
+    const args = option ? option.arguments : v?.arguments && Object.fromEntries(v.arguments.map(a => [a.name, a.value]))
     try {
       // 409: it was started or stopped meanwhile. Either way the next status says what is going on.
       await fetch(`/_hestia/start/${encodeURIComponent(id)}`, {
@@ -95,7 +95,7 @@ export function Wake({ id }: { id: string }) {
   }
 
   // A pick shows at once, before the next status has it.
-  const status = seen && picked && (seen.status.nodes || seen.status.arguments) ? pickedStatus(seen.status, picked.node) : seen?.status
+  const status = seen && picked && (seen.status.nodes || seen.status.arguments || seen.status.options) ? pickedStatus(seen.status, picked.node, picked.label) : seen?.status
   const v = seen && status ? view({ ...status, for_s: status === seen.status ? Math.max(0, now - seen.since) / 1000 : 0 }, seen.tookS, picks) : null
   const reloadAfter = v?.reloadAfterMs ?? null
   useEffect(() => {
@@ -117,18 +117,9 @@ export function Wake({ id }: { id: string }) {
   const still = useReducedMotion()
   useEffect(() => (canvas.current ? playScene(canvas.current, id, () => look.current, still) : undefined), [id, still])
 
-  return (
-    <main className="wake">
-      <Wordmark height={40} className="wake-mark" />
-      <h1 className="sr-only" aria-live="polite">{title}</h1>
-      <div className="wake-scene" aria-hidden="true">
-        <canvas ref={canvas} />
-      </div>
-      {progress != null && (
-        <div className="sr-only" role="progressbar" aria-label="Start progress against how long it usually takes" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)} />
-      )}
-      <p className="wake-line">{lost ? "Can't reach Hestia. Retrying." : (v?.line ?? "Checking if it's already running")}</p>
-      {v?.note && !lost && <p className="wake-note">{v.note}</p>}
+  // Each node and argument by itself: all there is to choose from, or what the options leave out.
+  const plain = (
+    <>
       {v?.arguments && !lost && (
         <div className="wake-args">
           {v.arguments.map(a => (
@@ -154,6 +145,37 @@ export function Wake({ id }: { id: string }) {
           ))}
         </div>
       )}
+    </>
+  )
+
+  return (
+    <main className="wake">
+      <Wordmark height={40} className="wake-mark" />
+      <h1 className="sr-only" aria-live="polite">{title}</h1>
+      <div className="wake-scene" aria-hidden="true">
+        <canvas ref={canvas} />
+      </div>
+      {progress != null && (
+        <div className="sr-only" role="progressbar" aria-label="Start progress against how long it usually takes" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)} />
+      )}
+      <p className="wake-line">{lost ? "Can't reach Hestia. Retrying." : (v?.line ?? "Checking if it's already running")}</p>
+      {v?.note && !lost && <p className="wake-note">{v.note}</p>}
+      {!!v?.options?.length && !lost && (
+        <div className="wake-options" role="group" aria-label="Options">
+          {v.options.map(o => (
+            <button key={o.label} className={`btn notch${o.best ? ' ink' : ''}`} disabled={o.disabled} onClick={() => void pick(o.node, o)}>
+              <span>{o.label}{o.best && <> <small>Best match</small></>}</span>{' '}
+              {o.reason && <small>{o.reason}</small>}
+            </button>
+          ))}
+        </div>
+      )}
+      {v?.folded && !lost && (v.nodes || v.arguments) ? (
+        <details className="wake-more">
+          <summary>Other options</summary>
+          {plain}
+        </details>
+      ) : plain}
       {v?.cancel && !picked && !lost && (
         <button className="btn notch" disabled={cancelling} onClick={() => void cancel()}>Cancel start</button>
       )}

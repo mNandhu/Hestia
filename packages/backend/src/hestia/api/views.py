@@ -33,6 +33,7 @@ from hestia.services.lifecycle_service import (
 )
 from hestia.services.registry import DriverKind, ReadinessMode
 from hestia.services.service_instance import ServiceInstance
+from hestia.services.service_options import Option, OptionsRead
 from hestia.services.upstream_tunnel import Tunnel
 
 
@@ -97,6 +98,29 @@ class ArgumentView(BaseModel):
     )
 
 
+class OptionView(BaseModel):
+    """A combination a `choose` command offers (D43)."""
+
+    label: str = Field(description="For people, e.g. `compute3, GPU 1`.")
+    node: str | None
+    arguments: dict[str, str]
+    reason: str | None = Field(description="Why, in the command's own words.")
+
+
+class OptionsView(BaseModel):
+    """One answer of a service's `choose` command (D43)."""
+
+    options: list[OptionView] = Field(
+        description="Best first. An automatic start uses the first one."
+    )
+    note: str | None = Field(
+        description="What the command said about the answer as a whole."
+    )
+    error: OperationErrorView | None = Field(description="Why the command failed.")
+    output: str = Field(description="What a failed command printed. Plain text.")
+    age_s: float = Field(description="Seconds since the command answered.")
+
+
 class ServiceView(BaseModel):
     id: str
     upstream: str
@@ -142,6 +166,11 @@ class ServiceView(BaseModel):
     # to change them.
     arguments: list[ArgumentView]
     arguments_locked: bool
+    # With a `choose` command (D43): whether it decides node and arguments at
+    # each start, or the owner pinned them. None without one.
+    automatic: bool | None
+    # Why it runs, or last started, where it did, as that command put it.
+    choice_reason: str | None
     # It has a `logs` command (D39): `GET .../logs` answers.
     has_logs: bool
     problems: list[ServiceProblemView]
@@ -183,7 +212,7 @@ def error_view(e: OperationError | None) -> OperationErrorView | None:
     if e is None:
         return None
     return OperationErrorView(
-        kind=e.kind, message=str(e), exit_code=e.exit_code, hint=e.hint
+        kind=e.kind, message=e.reason or str(e), exit_code=e.exit_code, hint=e.hint
     )
 
 
@@ -216,6 +245,25 @@ def argument_views(inst: ServiceInstance) -> list[ArgumentView]:
         )
         for name, a in inst.arguments.definitions.items()
     ]
+
+
+def option_view(option: Option) -> OptionView:
+    return OptionView(
+        label=option.label,
+        node=option.choice.node,
+        arguments=dict(option.choice.arguments),
+        reason=option.reason,
+    )
+
+
+def options_view(read: OptionsRead) -> OptionsView:
+    return OptionsView(
+        options=[option_view(o) for o in read.options],
+        note=read.note,
+        error=error_view(read.error),
+        output=read.output,
+        age_s=round(read.age_s, 1),
+    )
 
 
 def service_view(inst: ServiceInstance, history: History) -> ServiceView:
@@ -251,6 +299,8 @@ def service_view(inst: ServiceInstance, history: History) -> ServiceView:
         node_locked=inst.nodes is not None and lc.choice_locked,
         arguments=argument_views(inst),
         arguments_locked=inst.arguments is not None and lc.choice_locked,
+        automatic=None if inst.options is None else inst.options.automatic,
+        choice_reason=None if inst.options is None else inst.options.reason,
         has_logs=s.logs is not None,
         problems=[
             ServiceProblemView(
@@ -273,6 +323,9 @@ class OperationRecordView(BaseModel):
     final_state: LifecycleState
     error: OperationErrorView | None
     force: bool
+    choice: OptionView | None = Field(
+        description="What the `choose` command decided for this start, if it did."
+    )
 
 
 def operation_record_view(rec: OperationRecord) -> OperationRecordView:
@@ -286,6 +339,7 @@ def operation_record_view(rec: OperationRecord) -> OperationRecordView:
         final_state=LifecycleState(rec.final_state),
         error=error_view(rec.error),
         force=rec.force,
+        choice=None if rec.choice is None else option_view(rec.choice),
     )
 
 

@@ -89,6 +89,14 @@ services:
   #   #     default: 1                   # default: the first choice
   #   #     ask: true                    # also ask on the starting-up page
   #   # start: [ssh, gpu-box, "cd ComfyUI && tmux new-session -d -s comfyui './run.sh {gpu}'"]
+  #   # A command that decides node and arguments before each start (D43), at most 15 s. It
+  #   # prints name=value lines, best option first, a blank line between options:
+  #   #   node=gpu-box-2
+  #   #   gpu=1
+  #   #   reason=21.4 GB free          # optional, shown in the dashboard
+  #   # Nothing printed: keep the last choice. A failure fails the start. With ask_node or
+  #   # an argument's ask, the starting-up page lists the options instead of taking the first.
+  #   # choose: [examples/choose-gpu.sh, gpu-box-1, gpu-box-2]
 
   # A container on an Engine Hestia can reach directly (D36). It must exist
   # already. Access to the Engine is root on its host: see deploy/README.md.

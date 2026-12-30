@@ -279,6 +279,19 @@ td.num.warn { color: var(--change-t); }
 .logs pre:focus-visible { outline-offset: -2px; }
 .logs-note { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 20px; color: var(--ink-3); }
 .logs-note.bad { color: var(--fail-t); font-weight: 600; }
+.opts { margin-top: 12px; }
+.opts .ch { gap: 12px; }
+.opts .ch p { margin: 0; flex: 1; min-width: 0; color: var(--ink-2); font-size: 13px; overflow-wrap: anywhere; }
+.opts ul { list-style: none; margin: 0; padding: 6px 0; }
+.opts li { display: flex; align-items: center; gap: 12px; padding: 8px 20px; }
+.opts li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.opts li b { font-weight: 600; margin-right: 8px; }
+.opts li .why { color: var(--ink-3); font-size: 12.5px; }
+.opts li .btn { height: 30px; }
+.opts .hrow { flex-wrap: wrap; }
+.opts-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.opts-out { margin: 8px 0 0; padding: 10px 12px; max-height: 220px; overflow: auto; background: var(--sunk); font: 12px/1.55 var(--mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+.opts > .opts-out { margin: 0 20px 14px; }
 .next-read { display: inline-flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
 .fuse { display: inline-flex; gap: 3px; }
 .fuse i { position: relative; width: 6px; height: 6px; background: var(--ink-2); }

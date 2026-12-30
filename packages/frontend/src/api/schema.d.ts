@@ -163,10 +163,35 @@ export interface paths {
         /**
          * Choose the arguments of a service
          * @description The service's commands use these values from its next start on, whatever
-         *     starts it. They survive a restart of Hestia. While the service is up this returns
+         *     starts it. They survive a restart of Hestia, and pin the service if it has a
+         *     `choose` command. While the service is up this returns
          *     409 `arguments_in_use`; a restart with `arguments` changes them.
          */
         put: operations["set_service_arguments"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{service_id}/choice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Choose what a service starts with
+         * @description Sets the node and arguments together, from the next start on. On a service with
+         *     a `choose` command this pins them, and `automatic` lets the command decide again.
+         *     Without the command, `automatic` returns 409 `no_choose`. While the service is up,
+         *     other values return 409 `node_in_use` or `arguments_in_use`; a restart changes
+         *     them.
+         */
+        put: operations["set_service_choice"];
         post?: never;
         delete?: never;
         options?: never;
@@ -228,8 +253,9 @@ export interface paths {
         /**
          * Choose the node of a service
          * @description The service uses this node from its next start on, whatever starts it. The
-         *     choice survives a restart of Hestia. While the service is up this returns 409
-         *     `node_in_use`; a restart with `node` moves it.
+         *     choice survives a restart of Hestia, and pins the service if it has a `choose`
+         *     command. While the service is up this returns 409 `node_in_use`; a restart with
+         *     `node` moves it.
          */
         put: operations["set_service_node"];
         post?: never;
@@ -252,6 +278,29 @@ export interface paths {
          *     when the service is removed.
          */
         get: operations["service_operations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services/{service_id}/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List what a service could start with
+         * @description Runs the service's `choose` command and returns the options it offers. Leaves
+         *     sleeping services asleep. Calls made while it runs share its answer. A failed command
+         *     returns 200 with `error` set. A service without the command gets 404
+         *     `no_choose`; with `run=false`, one that was never asked gets 404 `no_options`.
+         */
+        get: operations["service_options"];
         put?: never;
         post?: never;
         delete?: never;
@@ -420,7 +469,7 @@ export interface components {
              * Refused
              * @description Set if the lifecycle refused the action (e.g. `state_unknown`).
              */
-            refused: ("no_driver" | "state_unknown" | "closed" | "reconfigured" | "unknown_node" | "node_in_use" | "bad_argument" | "arguments_in_use" | "start_cancelled") | null;
+            refused: ("no_driver" | "state_unknown" | "closed" | "reconfigured" | "unknown_node" | "node_in_use" | "bad_argument" | "arguments_in_use" | "no_choose" | "start_cancelled") | null;
             /** Service Id */
             service_id: string;
         };
@@ -730,7 +779,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "executable_not_found" | "exec_failed" | "command_failed" | "command_timeout" | "request_failed" | "request_timeout" | "container_not_found" | "process_exited" | "machine_unreachable" | "start_timeout" | "stop_unconfirmed";
+            kind: "executable_not_found" | "exec_failed" | "command_failed" | "command_timeout" | "request_failed" | "request_timeout" | "container_not_found" | "process_exited" | "machine_unreachable" | "choose_failed" | "start_timeout" | "stop_unconfirmed";
             /** Message */
             message: string;
         };
@@ -750,6 +799,8 @@ export interface components {
          * @description A finished start or stop (history, SSE `operation.finished`).
          */
         OperationRecordView: {
+            /** @description What the `choose` command decided for this start, if it did. */
+            choice: components["schemas"]["OptionView"] | null;
             /** Duration S */
             duration_s: number;
             error: components["schemas"]["OperationErrorView"] | null;
@@ -813,6 +864,56 @@ export interface components {
             service_id: string;
         };
         /**
+         * OptionView
+         * @description A combination a `choose` command offers (D43).
+         */
+        OptionView: {
+            /** Arguments */
+            arguments: {
+                [key: string]: string;
+            };
+            /**
+             * Label
+             * @description For people, e.g. `compute3, GPU 1`.
+             */
+            label: string;
+            /** Node */
+            node: string | null;
+            /**
+             * Reason
+             * @description Why, in the command's own words.
+             */
+            reason: string | null;
+        };
+        /**
+         * OptionsView
+         * @description One answer of a service's `choose` command (D43).
+         */
+        OptionsView: {
+            /**
+             * Age S
+             * @description Seconds since the command answered.
+             */
+            age_s: number;
+            /** @description Why the command failed. */
+            error: components["schemas"]["OperationErrorView"] | null;
+            /**
+             * Note
+             * @description What the command said about the answer as a whole.
+             */
+            note: string | null;
+            /**
+             * Options
+             * @description Best first. An automatic start uses the first one.
+             */
+            options: components["schemas"]["OptionView"][];
+            /**
+             * Output
+             * @description What a failed command printed. Plain text.
+             */
+            output: string;
+        };
+        /**
          * ResetEvent
          * @description `event: reset` — final event before the server closes the stream:
          *     reconnect to get a fresh snapshot. (Sent when the client fell too far behind.)
@@ -835,6 +936,30 @@ export interface components {
             arguments?: {
                 [key: string]: string;
             };
+        };
+        /**
+         * ServiceChoice
+         * @description Either `automatic`, or a node, arguments or both.
+         */
+        ServiceChoice: {
+            /**
+             * Arguments
+             * @description Values by argument name. Arguments left out keep theirs.
+             */
+            arguments?: {
+                [key: string]: string;
+            };
+            /**
+             * Automatic
+             * @description Let the service's `choose` command decide.
+             * @default false
+             */
+            automatic: boolean;
+            /**
+             * Node
+             * @description One of the service's `nodes`.
+             */
+            node?: string | null;
         };
         /** ServiceMetricsView */
         ServiceMetricsView: {
@@ -898,6 +1023,10 @@ export interface components {
             arguments: components["schemas"]["ArgumentView"][];
             /** Arguments Locked */
             arguments_locked: boolean;
+            /** Automatic */
+            automatic: boolean | null;
+            /** Choice Reason */
+            choice_reason: string | null;
             /** Cooldown S */
             cooldown_s: number;
             /** Current Operation */
@@ -1825,6 +1954,113 @@ export interface operations {
             };
         };
     };
+    set_service_choice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                service_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ServiceChoice"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     service_health: {
         parameters: {
             query?: never;
@@ -2084,6 +2320,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OperationRecordView"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    service_options: {
+        parameters: {
+            query?: {
+                /** @description False returns the last answer without running the command. */
+                run?: boolean;
+            };
+            header?: never;
+            path: {
+                service_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OptionsView"];
                 };
             };
             /** @description Unauthorized */

@@ -9,6 +9,7 @@ import { useHistory, useServerStart } from '../api/history'
 import { opKey } from '../lib/history'
 import { idleNow, serving, useConnection, useNow, useService, type LiveService } from '../api/liveState'
 import { healthQuery, useConfig, useMetrics } from '../api/queries'
+import { FailedOptions, ServiceOptions } from '../components/ServiceOptions'
 import { ACTIONS, useControl } from '../components/useControl'
 import { ActionIcon } from '../components/ActionIcon'
 import { CopyServiceUrl } from '../components/CopyServiceUrl'
@@ -87,7 +88,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
           </div>
           <div className="acts">
             <CopyServiceUrl id={s.id} ownPort={s.port} port={config?.proxy_port} domain={config?.service_domain} />
-            <Choices key={s.id} s={s} {...control.choices(s)} />
+            {s.automatic === null && <Choices key={s.id} s={s} {...control.choices(s)} />}
             {isManaged &&
               ACTIONS.map(a => (
                 <button key={a} {...control.button(s, a, `btn notch${a === 'start' && can(s, 'start') ? ' ink' : ''}`)}>
@@ -128,6 +129,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
             <b>{s.last_error.kind === 'process_exited' && s.state === 'cold' ? 'The process ended by itself' : `Last ${failedOp?.kind === 'stop' ? 'stop' : 'start'} failed: ${s.last_error.kind}`}{s.last_error.exit_code != null && ` (exit ${s.last_error.exit_code})`}</b>
             <p>{s.last_error.message}{s.last_error.hint && ` ${s.last_error.hint}`}</p>
             {cooldown > 0 && <p>Backing off for {dur(cooldown)}: requests get 503 until then. Starting it here skips the wait.</p>}
+            {s.last_error.kind === 'choose_failed' && failedOp && <FailedOptions id={s.id} failedAt={failedOp.started_at} />}
           </div>
         </div>
       )}
@@ -147,6 +149,12 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
           </div>
         </div>
       ))}
+
+      {s.automatic !== null && (
+        <ServiceOptions key={s.id} s={s} {...control.choices(s)}>
+          <Choices s={s} {...control.choices(s)} />
+        </ServiceOptions>
+      )}
 
       <div className="panel stats">
         <div className="stat"><div className="k">In flight</div><div className="v">{serving(s, now)}</div></div>
@@ -206,7 +214,7 @@ function Choices({ s, disabled, choose }: ChoicesProps) {
         <Select label="Node" value={s.node ?? ''} values={s.nodes} disabled={disabled} title={hint(s.node_locked)} choose={node => choose({ node })} />
       )}
       {s.arguments.map(a => {
-        const props = { label: a.label, value: a.value, disabled, title: hint(s.arguments_locked), choose: (value: string) => choose({ argument: a.name, value }) }
+        const props = { label: a.label, value: a.value, disabled, title: hint(s.arguments_locked), choose: (value: string) => choose({ arguments: { [a.name]: value } }) }
         return a.choices.length ? <Select key={a.name} {...props} values={a.choices} /> : <Text key={a.name} {...props} />
       })}
     </>

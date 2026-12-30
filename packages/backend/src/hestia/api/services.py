@@ -17,7 +17,7 @@ record. Every action's outcome is this response or, after a 202, the SSE
 """
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from hestia.api.errors import ApiError, errors
 from hestia.api.views import (
@@ -25,9 +25,11 @@ from hestia.api.views import (
     LogsView,
     OperationErrorView,
     OperationRecordView,
+    OptionsView,
     ServiceView,
     error_view,
     operation_record_view,
+    options_view,
     service_view,
 )
 from hestia.services.driver_base import Observation
@@ -35,6 +37,7 @@ from hestia.services.health_check import PROBE_TIMEOUT_S, observe_endpoint
 from hestia.services.lifecycle_service import LifecycleError
 from hestia.services.runtime import (
     ControlAction,
+    NoChooseError,
     NoLogsError,
     Runtime,
     UnknownServiceError,
@@ -54,6 +57,7 @@ _LIFECYCLE_STATUS = {
     "node_in_use": 409,
     "bad_argument": 400,
     "arguments_in_use": 409,
+    "no_choose": 409,
     "start_cancelled": 409,
 }
 
@@ -303,8 +307,9 @@ async def set_service_node(
     service_id: str, choice: NodeChoice, rt: Runtime = Depends(get_runtime)
 ):
     """The service uses this node from its next start on, whatever starts it. The
-    choice survives a restart of Hestia. While the service is up this returns 409
-    `node_in_use`; a restart with `node` moves it."""
+    choice survives a restart of Hestia, and pins the service if it has a `choose`
+    command. While the service is up this returns 409 `node_in_use`; a restart with
+    `node` moves it."""
     return await _choose(rt, service_id, Choice(choice.node))
 
 
@@ -318,9 +323,84 @@ async def set_service_arguments(
     service_id: str, choice: ArgumentChoice, rt: Runtime = Depends(get_runtime)
 ):
     """The service's commands use these values from its next start on, whatever
-    starts it. They survive a restart of Hestia. While the service is up this returns
+    starts it. They survive a restart of Hestia, and pin the service if it has a
+    `choose` command. While the service is up this returns
     409 `arguments_in_use`; a restart with `arguments` changes them."""
     return await _choose(rt, service_id, Choice(arguments=choice.arguments))
+
+
+class ServiceChoice(BaseModel):
+    """Either `automatic`, or a node, arguments or both."""
+
+    automatic: bool = Field(
+        False, description="Let the service's `choose` command decide."
+    )
+    node: str | None = Field(None, description="One of the service's `nodes`.")
+    arguments: dict[str, str] = Field(
+        default_factory=dict,
+        description="Values by argument name. Arguments left out keep theirs.",
+    )
+
+    @model_validator(mode="after")
+    def _one_or_the_other(self):
+        if self.automatic == (self.node is not None or bool(self.arguments)):
+            raise ValueError("give either automatic, or a node or arguments")
+        return self
+
+
+@router.put(
+    "/{service_id}/choice",
+    summary="Choose what a service starts with",
+    response_model=ServiceView,
+    responses=errors(400, 403, 404, 409, 415, 503),
+)
+async def set_service_choice(
+    service_id: str, choice: ServiceChoice, rt: Runtime = Depends(get_runtime)
+):
+    """Sets the node and arguments together, from the next start on. On a service with
+    a `choose` command this pins them, and `automatic` lets the command decide again.
+    Without the command, `automatic` returns 409 `no_choose`. While the service is up,
+    other values return 409 `node_in_use` or `arguments_in_use`; a restart changes
+    them."""
+    return await _choose(
+        rt,
+        service_id,
+        Choice(how="automatic")
+        if choice.automatic
+        else Choice(choice.node, choice.arguments),
+    )
+
+
+@router.get(
+    "/{service_id}/options",
+    summary="List what a service could start with",
+    response_model=OptionsView,
+    responses=errors(404),
+)
+async def service_options(
+    service_id: str,
+    response: Response,
+    run: bool = Query(
+        True, description="False returns the last answer without running the command."
+    ),
+    rt: Runtime = Depends(get_runtime),
+):
+    """Runs the service's `choose` command and returns the options it offers. Leaves
+    sleeping services asleep. Calls made while it runs share its answer. A failed command
+    returns 200 with `error` set. A service without the command gets 404
+    `no_choose`; with `run=false`, one that was never asked gets 404 `no_options`."""
+    try:
+        read = await rt.read_options(service_id, run)
+    except UnknownServiceError:
+        raise _unknown(service_id) from None
+    except NoChooseError:
+        raise ApiError(
+            404, "no_choose", f"service {service_id!r} has no choose command"
+        ) from None
+    if read is None:
+        raise ApiError(404, "no_options", "the choose command has not run yet")
+    response.headers["Cache-Control"] = "no-store"
+    return options_view(read)
 
 
 async def _choose(rt: Runtime, service_id: str, choice: Choice) -> ServiceView:

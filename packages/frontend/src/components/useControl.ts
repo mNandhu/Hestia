@@ -21,8 +21,8 @@ import { useToast } from '../ui/toastContext'
 
 // `now`: a "Stop now" / "Restart now" override of a waiting stop, locked apart from the run it overrides.
 type Vars = { id: string; action: Action; force: boolean; epoch: number; now?: boolean; cancel?: boolean; hold?: boolean; change?: Change }
-/** Another node, or a value for one argument. */
-type Change = { node: string } | { argument: string; value: string }
+/** Another node, values for arguments, or both; `automatic` lets the service's `choose` command decide (D43). */
+export type Change = { node?: string; arguments?: Record<string, string>; automatic?: true }
 type Result = Schemas['OperationResultView']
 
 // Services with an action asked for or running, taken synchronously before the confirm and the POST: two quick
@@ -39,8 +39,8 @@ function call({ id, action, force, hold, change }: Vars): Promise<Result> {
   if (action === 'start') return unwrap(api.POST('/api/v1/services/{service_id}/start', { params: { path } }))
   if (action === 'stop') return unwrap(api.POST('/api/v1/services/{service_id}/stop', { params: { path, query: { force, hold } } }))
   return unwrap(api.POST('/api/v1/services/{service_id}/restart', {
-    params: { path, query: { force, node: change && 'node' in change ? change.node : undefined } },
-    body: change && 'argument' in change ? { arguments: { [change.argument]: change.value } } : undefined,
+    params: { path, query: { force, node: change?.node } },
+    body: change?.arguments && { arguments: change.arguments },
   }))
 }
 
@@ -50,17 +50,29 @@ const STILL = { start: 'Still waking', stop: 'Still putting', restart: 'Still re
 function outcome(r: Result, { id, action, hold, change }: Vars): string {
   if (hold && r.ok) return `${id} is kept off`
   if (r.pending) return action === 'stop' ? `${STILL.stop} ${id} to sleep. The page updates when it's done.` : `${STILL[action]} ${id}. The page updates when it's done.`
-  if (r.ok && change) return `${id} restarted ${'node' in change ? 'on' : 'with'} ${changeText(r.service, change)} in ${secs(r.duration_s)}`
+  if (r.ok && change) return `${id} restarted ${change.node ? 'on' : 'with'} ${changeText(r.service, change)} in ${secs(r.duration_s)}`
   if (r.ok) return action === 'stop' ? `${id} ${DONE.stop}` : `${id} ${DONE[action]} in ${secs(r.duration_s)}`
   return `${id} didn't ${action}: ${r.error ? errorLine(r.error) : 'it failed'}`
 }
 
 const labelOf = (s: ServiceView, name: string) => s.arguments.find(a => a.name === name)?.label ?? name
-/** "compute2", "GPU 1". */
-const changeText = (s: ServiceView, c: Change) => ('node' in c ? c.node : `${labelOf(s, c.argument)} ${c.value}`)
-/** What the change replaces. */
-const current = (s: ServiceView, c: Change) => ('node' in c ? s.node : s.arguments.find(a => a.name === c.argument)?.value)
-const locks = (s: ServiceView, c: Change) => ('node' in c ? s.node_locked : s.arguments_locked)
+/** "compute2", "GPU 1", "compute2, GPU 1". */
+export const changeText = (s: ServiceView, c: Change) =>
+  [c.node, ...Object.entries(c.arguments ?? {}).map(([name, value]) => `${labelOf(s, name)} ${value}`)].filter(Boolean).join(', ')
+/** What the change replaces: the same names with the values in use. */
+const replaced = (s: ServiceView, c: Change): Change => ({
+  node: c.node && (s.node ?? undefined),
+  arguments: c.arguments && Object.fromEntries(s.arguments.filter(a => Object.hasOwn(c.arguments!, a.name)).map(a => [a.name, a.value])),
+})
+const current = (s: ServiceView, c: Change) => {
+  const now = replaced(s, c)
+  return now.node ? changeText(s, now) : Object.values(now.arguments ?? {}).join(', ')
+}
+/** Whether these values are in use already. */
+export const same = (s: ServiceView, c: Change) =>
+  (!c.node || c.node === s.node) &&
+  Object.entries(c.arguments ?? {}).every(([name, value]) => s.arguments.find(a => a.name === name)?.value === value)
+const locks = (s: ServiceView, c: Change) => (!!c.node && s.node_locked) || (!!c.arguments && s.arguments_locked)
 
 export function useControl() {
   const conn = useConnection()
@@ -93,13 +105,14 @@ export function useControl() {
     onError: (e, v) => v.epoch === sessionEpoch() && toast(e instanceof ApiError ? `${v.id}: ${e.kind}: ${e.message}` : `${v.id}: ${e.message}`),
   })
   const choosing = useMutation({
-    mutationFn: ({ id, change }: { id: string; change: Change; epoch: number }) => {
-      const params = { path: { service_id: id } }
-      return unwrap('node' in change
-        ? api.PUT('/api/v1/services/{service_id}/node', { params, body: { node: change.node } })
-        : api.PUT('/api/v1/services/{service_id}/arguments', { params, body: { arguments: { [change.argument]: change.value } } }))
-    },
-    onSuccess: (r, v) => v.epoch === sessionEpoch() && toast(`${v.id} starts ${'node' in v.change ? 'on' : 'with'} ${changeText(r, v.change)} from now on`),
+    mutationFn: ({ id, change }: { id: string; change: Change; epoch: number }) =>
+      unwrap(api.PUT('/api/v1/services/{service_id}/choice', {
+        params: { path: { service_id: id } },
+        body: { automatic: change.automatic ?? false, node: change.node, arguments: change.arguments ?? {} },
+      })),
+    onSuccess: (r, v) => v.epoch === sessionEpoch() && toast(v.change.automatic
+      ? `${v.id} selects its options automatically from the next start`
+      : `${v.id} starts ${v.change.node ? 'on' : 'with'} ${changeText(r, v.change)} from now on`),
     onError: (e, v) => v.epoch === sessionEpoch() && toast(e instanceof ApiError ? `${v.id}: ${e.kind}: ${e.message}` : `${v.id}: ${e.message}`),
   })
   const running = (id: string, action?: Action, now?: boolean) =>
@@ -198,13 +211,15 @@ export function useControl() {
   }
 
   /** The node (D40) and the arguments (D41): a service that is down uses the choice from its next start on, one
-   * that is up, or starting, is restarted with it. */
+   * that is up, or starting, is restarted with it. With a `choose` command (D43) that pins it, so what is in use
+   * can be chosen too, and `automatic` counts from the next start on. */
   const choices = (s: ServiceView) => ({
     disabled: conn !== 'live' || taken(s, 'restart') || choosing.isPending || !canChange(s),
     choose: (change: Change) => {
-      const now = current(s, change)
-      if (now === undefined || now === ('node' in change ? change.node : change.value)) return
-      if (locks(s, change)) void run(s, 'restart', false, change)
+      const keeps = !!change.automatic || same(s, change)
+      if (keeps && s.automatic === (change.automatic ?? false)) return
+      if (keeps && s.automatic === null) return
+      if (!keeps && locks(s, change)) void run(s, 'restart', false, change)
       else choosing.mutate({ id: s.id, change, epoch: sessionEpoch() })
     },
   })
@@ -237,7 +252,7 @@ function drainQuestion(s: ServiceView, action: Exclude<Action, 'start'>, hold: b
   const queued = s.waiting && action === 'stop' ? (hold || starting ? ' Queued requests are refused.' : ' Queued requests keep waiting and wake it again.') : ''
   const until = s.open_sockets && requests ? 'they end' : s.open_sockets ? 'they close' : 'they finish'
   return {
-    text: `${verb} *${s.id}*${change ? ` ${'node' in change ? 'on' : 'with'} *${changeText(s, change)}*` : ''}${hold ? ' and keep it off' : ''}?${change ? ` It is ${starting ? 'starting' : 'running'} ${'node' in change ? `on ${s.node}` : `with ${current(s, change)}`}.` : ''}${what && ` It has ${what}.`}${sockets}${flight}${queued}`,
+    text: `${verb} *${s.id}*${change ? ` ${change.node ? 'on' : 'with'} *${changeText(s, change)}*` : ''}${hold ? ' and keep it off' : ''}?${change ? ` It is ${starting ? 'starting' : 'running'} ${change.node ? 'on' : 'with'} ${current(s, change)}.` : ''}${what && ` It has ${what}.`}${sockets}${flight}${queued}`,
     buttons: [
       { label: s.in_flight ? `${verb} when ${until}` : verb, value: 'drain', primary: true },
       ...(s.in_flight ? [{ label: `${verb} now`, value: 'force' }] : []),

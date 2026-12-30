@@ -190,7 +190,21 @@ ${commandService(join(home, 'broken.up'), 'exit 1')}
     stop: [rm, -f, '${join(home, 'tunable.up')}']
     status: [test, -e, '${join(home, 'tunable.up')}']
     stopped_exit_codes: [1]
+  picky:
+    upstream: ${upstreamUrl}
+    driver: command
+    readiness: command
+    nodes: [alpha, beta]
+    ask_node: true
+    arguments:
+      gpu: {label: GPU, choices: [0, 1]}
+    choose: [cat, '${join(home, 'picky.options')}']
+    start: [sh, -c, 'sleep 0.7; touch "$1"', sh, '${join(home, 'picky.{node}')}', '{gpu}']
+    stop: [rm, -f, '${join(home, 'picky.{node}')}']
+    status: [test, -e, '${join(home, 'picky.{node}')}']
+    stopped_exit_codes: [1]
 `)
+    await writeFile(join(home, 'picky.options'), 'node=beta\ngpu=1\nreason=21.4 GB free\n\nnode=alpha\ngpu=0\nreason=9.8 GB free\n')
     let current = await launch(home, apiKey, '0', '0')
     server = current
     const { adminUrl, proxyUrl } = current
