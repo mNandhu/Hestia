@@ -31,7 +31,6 @@ import html
 import json
 import logging
 import re
-import statistics
 from pathlib import Path
 
 from starlette.requests import HTTPConnection, Request
@@ -56,8 +55,6 @@ _META = '<meta name="hestia-service" content="" />'
 _ASSET_CACHE = "public, max-age=31536000, immutable"
 # The page polls once a second; a client honouring Retry-After comes back soon.
 _RETRY_AFTER_S = 2
-# "Usually takes" is the median of this many recent good starts.
-_USUAL_STARTS = 5
 
 # Shown when the dashboard (and so the page) isn't built: plain, and it reloads.
 _FALLBACK = """<!doctype html>
@@ -267,18 +264,13 @@ async def status(request: HTTPConnection) -> Response:
         return JSONResponse({"error": "unknown service"}, status_code=404)
     lc = inst.lifecycle
     error = lc.last_error
-    starts = [
-        r.duration_s
-        for r in rt.history.operations(sid)
-        if r.kind == "start" and r.outcome == "ok"
-    ][-_USUAL_STARTS:]
     return JSONResponse(
         {
             "id": sid,
             "state": lc.state.value if lc.manages_lifecycle else None,
             "held": lc.held,
             "for_s": round(lc.state_for(), 1),
-            "expected_s": round(statistics.median(starts), 1) if starts else None,
+            "expected_s": rt.history.usual_start_s(sid),
             "error": (
                 {"kind": error.kind, "exit_code": error.exit_code}
                 if error is not None and lc.state is LifecycleState.FAILED

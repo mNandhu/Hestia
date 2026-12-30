@@ -96,9 +96,9 @@ build: web-build
 image target="runtime":
     docker build --target {{target}} -t hestia:{{ if target == "runtime" { "latest" } else { target } }} .
 
-# Run the gateway as in production
-serve:
-    uv run --project {{backend}} hestia serve
+# Run the gateway as in production; extra args go to `hestia serve` (--host, --port, --admin-port)
+serve *args:
+    uv run --project {{backend}} hestia serve {{args}}
 
 # Validate hestia.yml
 check:

@@ -955,6 +955,8 @@ export interface components {
             tunnel: components["schemas"]["TunnelView"] | null;
             /** Upstream */
             upstream: string;
+            /** Usual Start S */
+            usual_start_s: number | null;
             /** Waiting */
             waiting: number;
         };

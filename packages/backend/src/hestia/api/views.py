@@ -20,6 +20,7 @@ from hestia.services.driver_base import (
 from hestia.services.events import ActionRecord, ControlAction
 from hestia.services.history import (
     ConfigChangeRecord,
+    History,
     OperationOutcome,
     OperationRecord,
     OperationTrigger,
@@ -118,6 +119,8 @@ class ServiceView(BaseModel):
     idle_timeout_s: float | None
     idle_command: IdleCommandView | None
     start_timeout_s: float | None
+    # Median of the recent good starts; None before the first one.
+    usual_start_s: float | None
     max_waiting: int | None
     readiness: ReadinessMode
     # `ready` came from readiness `none`: nothing was checked (D22).
@@ -215,7 +218,7 @@ def argument_views(inst: ServiceInstance) -> list[ArgumentView]:
     ]
 
 
-def service_view(inst: ServiceInstance) -> ServiceView:
+def service_view(inst: ServiceInstance, history: History) -> ServiceView:
     s, lc = inst.service, inst.lifecycle
     return ServiceView(
         id=s.id,
@@ -233,6 +236,7 @@ def service_view(inst: ServiceInstance) -> ServiceView:
         idle_timeout_s=s.idle_timeout_s if s.has_driver else None,
         idle_command=idle_command_view(inst),
         start_timeout_s=s.start_timeout_s if s.has_driver else None,
+        usual_start_s=history.usual_start_s(s.id) if s.has_driver else None,
         max_waiting=s.max_waiting if s.has_driver else None,
         readiness=s.readiness_mode,
         ready_assumed=lc.ready_assumed,

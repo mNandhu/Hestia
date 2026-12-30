@@ -93,7 +93,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd")
     serve = sub.add_parser("serve", help="run the gateway (default)")
     serve.add_argument("--host")
-    serve.add_argument("--port", type=int)
+    serve.add_argument("--port", type=int, help="proxy port")
+    serve.add_argument("--admin-port", type=int, help="dashboard and API port")
     sub.add_parser("check", help="validate the registry file and exit")
     openapi = sub.add_parser("openapi", help="export the management API schema")
     openapi.add_argument(
@@ -128,6 +129,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"hestia: {error}", file=sys.stderr)
         return 2
 
+    admin_port = getattr(args, "admin_port", None)
+    if admin_port is not None:
+        # In the settings, so the runtime reserves the port in use (D32).
+        settings = settings.model_copy(update={"admin_port": admin_port})
     port = getattr(args, "port", None)
     proxy_port = settings.port if port is None else port
     # A service port on the dashboard's would take it first (D32): refuse.

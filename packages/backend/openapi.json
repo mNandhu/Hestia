@@ -1338,6 +1338,17 @@
             "title": "Upstream",
             "type": "string"
           },
+          "usual_start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usual Start S"
+          },
           "waiting": {
             "title": "Waiting",
             "type": "integer"
@@ -1359,6 +1370,7 @@
           "idle_timeout_s",
           "idle_command",
           "start_timeout_s",
+          "usual_start_s",
           "max_waiting",
           "readiness",
           "ready_assumed",

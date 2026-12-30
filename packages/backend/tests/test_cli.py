@@ -23,6 +23,27 @@ def test_proxy_port_uses_cli_override(tmp_path, monkeypatch, args, expected):
     assert chosen_ports == [expected]
 
 
+@pytest.mark.parametrize(
+    "args, expected",
+    [(["serve"], 8112), (["serve", "--admin-port", "8113"], 8113)],
+)
+def test_admin_port_uses_cli_override(tmp_path, monkeypatch, args, expected):
+    config = tmp_path / "hestia.yml"
+    config.write_text("services: {}\n")
+    monkeypatch.setenv("HESTIA_CONFIG_FILE", str(config))
+    monkeypatch.setenv("HESTIA_ADMIN_PORT", "8112")
+    monkeypatch.setenv("HESTIA_API_KEY", "test-key")
+    chosen = []
+
+    async def serve(app, *, proxy, admin):
+        reserved = app.state.runtime.reserved_ports()
+        chosen.append((admin[1], reserved[admin[1]]))
+
+    monkeypatch.setattr(cli, "serve_listeners", serve)
+    assert cli.main(args) == 0
+    assert chosen == [(expected, "the dashboard")]
+
+
 def test_trusted_proxies_setting_parses_ips_and_networks(monkeypatch):
     from ipaddress import ip_network
 

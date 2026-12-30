@@ -120,13 +120,13 @@ async def _control(
         pending=r.pending,
         error=error_view(r.error),
         duration_s=round(r.duration_s, 3),
-        service=service_view(r.instance),
+        service=service_view(r.instance, rt.history),
     )
 
 
 @router.get("", summary="List services", response_model=list[ServiceView])
 async def list_services(rt: Runtime = Depends(get_runtime)):
-    return [service_view(i) for i in rt.instances.values()]
+    return [service_view(i, rt.history) for i in rt.instances.values()]
 
 
 @router.get(
@@ -136,7 +136,7 @@ async def list_services(rt: Runtime = Depends(get_runtime)):
     responses=errors(404),
 )
 async def get_service(service_id: str, rt: Runtime = Depends(get_runtime)):
-    return service_view(_instance(rt, service_id))
+    return service_view(_instance(rt, service_id), rt.history)
 
 
 @router.get(
@@ -244,7 +244,7 @@ async def resume_service(service_id: str, rt: Runtime = Depends(get_runtime)):
     """Ends a hold without starting the service: the next proxied request can wake
     it. Has no effect on a service that is not held."""
     try:
-        return service_view(rt.resume(service_id))
+        return service_view(rt.resume(service_id), rt.history)
     except UnknownServiceError:
         raise _unknown(service_id) from None
     except LifecycleError as e:
@@ -325,7 +325,7 @@ async def set_service_arguments(
 
 async def _choose(rt: Runtime, service_id: str, choice: Choice) -> ServiceView:
     try:
-        return service_view(await rt.choose(service_id, choice))
+        return service_view(await rt.choose(service_id, choice), rt.history)
     except UnknownServiceError:
         raise _unknown(service_id) from None
     except LifecycleError as e:

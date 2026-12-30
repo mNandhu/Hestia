@@ -101,7 +101,7 @@ def snapshot_frame(rt: Runtime, seq: int) -> bytes:
     payload = SnapshotEvent(
         v=EVENTS_VERSION,
         seq=seq,
-        services=[service_view(i) for i in rt.instances.values()],
+        services=[service_view(i, rt.history) for i in rt.instances.values()],
         operations={
             sid: [
                 operation_record_view(r)
@@ -128,7 +128,9 @@ def delta_frame(rt: Runtime, event: Event) -> bytes | None:
                 return None
             if event.binding is not None and event.binding is not inst.binding:
                 return None
-            payload = ServiceUpdatedEvent(v=v, seq=seq, service=service_view(inst))
+            payload = ServiceUpdatedEvent(
+                v=v, seq=seq, service=service_view(inst, rt.history)
+            )
         case "service.removed":
             payload = ServiceRemovedEvent(
                 v=v, seq=seq, service_id=event.service_id or ""

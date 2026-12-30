@@ -49,8 +49,12 @@ export function reason(s: LiveService, { now }: ReasonCtx): string | null {
       if (s.ready_assumed) return '*No readiness check, so assumed awake'
       return serving(s, now) ? `Serving ${serving(s, now)}` : `Idle ${dur(idleNow(s, now))}`
     case 'starting': {
-      if (s.start_timeout_s == null) return null
       const age = stateAgeNow(s, now)
+      if (s.usual_start_s != null) {
+        const usual = `usually ${dur(Math.max(1, s.usual_start_s))}`
+        return age == null ? `Usually ${dur(Math.max(1, s.usual_start_s))}` : `${dur(age)}, ${usual}`
+      }
+      if (s.start_timeout_s == null) return null
       const timeout = dur(s.start_timeout_s)
       return age == null ? `Up to ${timeout}` : `${dur(age)} of ${timeout}`
     }

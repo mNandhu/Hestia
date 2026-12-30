@@ -20,6 +20,7 @@ const starting: LiveService = {
   idle_timeout_s: null,
   idle_command: null,
   start_timeout_s: 90,
+  usual_start_s: null,
   max_waiting: 7,
   readiness: 'command',
   ready_assumed: false,
@@ -90,6 +91,11 @@ describe('reason', () => {
   it('shows elapsed start time on the first snapshot and advances it between updates', () => {
     expect(reason(starting, { now: starting.at })).toBe('22s of 1m 30s')
     expect(reason(starting, { now: starting.at + 1500 })).toBe('24s of 1m 30s')
+  })
+
+  it('measures against the usual start once there is one', () => {
+    expect(reason({ ...starting, usual_start_s: 120 }, { now: starting.at })).toBe('22s, usually 2m')
+    expect(reason({ ...starting, usual_start_s: 0.2 }, { now: starting.at })).toBe('22s, usually 1s')
   })
 
   it('keeps the server age when the last timer tick was before the view arrived', () => {

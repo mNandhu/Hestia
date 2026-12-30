@@ -354,7 +354,7 @@ async def test_a_stop_waits_for_open_sockets_until_forced(hops):
     from hestia.api.views import service_view
 
     rt = hops.app.state.runtime
-    view = lambda: service_view(rt.instance("woken"))  # noqa: E731
+    view = lambda: service_view(rt.instance("woken"), rt.history)  # noqa: E731
     async with connect(hops.url + "/woken", open_timeout=DEADLINE_S) as ws:
         await ws.recv()
         assert (view().open_sockets, view().in_flight, view().draining) == (1, 1, None)
@@ -395,7 +395,7 @@ async def test_a_waiting_restart_is_reported_as_such(hops):
     from hestia.api.views import service_view
 
     rt = hops.app.state.runtime
-    view = lambda: service_view(rt.instance("woken"))  # noqa: E731
+    view = lambda: service_view(rt.instance("woken"), rt.history)  # noqa: E731
     async with connect(hops.url + "/woken", open_timeout=DEADLINE_S) as ws:
         await ws.recv()
         restart = asyncio.create_task(rt.control("woken", "restart"))

@@ -2,6 +2,7 @@
 service and recent config changes. Lost on restart by design.
 """
 
+import statistics
 from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
@@ -13,6 +14,8 @@ if TYPE_CHECKING:
     from hestia.services.lifecycle_service import LifecycleState
 
 HISTORY_LIMIT = 50
+# "Usually takes" is the median of this many recent good starts.
+USUAL_STARTS = 5
 
 # Who asked: a proxied request (wake), the idle monitor, or the control API.
 OperationTrigger = Literal["request", "idle", "manual"]
@@ -60,6 +63,15 @@ class History:
     def operations(self, service_id: str) -> list[OperationRecord]:
         """Oldest first."""
         return list(self._ops.get(service_id, ()))
+
+    def usual_start_s(self, service_id: str) -> float | None:
+        """How long a good start usually takes, or None before the first one."""
+        starts = [
+            r.duration_s
+            for r in self._ops.get(service_id, ())
+            if r.kind == "start" and r.outcome == "ok"
+        ][-USUAL_STARTS:]
+        return round(statistics.median(starts), 1) if starts else None
 
     def forget(self, service_id: str) -> None:
         """A service left the registry."""
