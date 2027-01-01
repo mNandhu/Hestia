@@ -89,6 +89,9 @@ Spec: `docs/design/README.md`; reference: `docs/design/prototype.html`.
   gateway with the built dashboard, a temporary registry and a fake upstream. It runs the
   venv's `hestia` directly (global setup syncs it once) and uses `setpriv --pdeathsig`
   where available. Global setup also removes temp homes of dead workers.
+  `development.spec.ts` runs on React's development build (`build:dev` → `packages/e2e/.web-dev`) and fails on any
+  console error. It uses the `everything` service, which has every option that shows on the service page: a new
+  feature with its own panel or state joins it there, as well as having a service of its own.
 
 ## Invariants
 

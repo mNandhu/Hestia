@@ -1,11 +1,12 @@
 import { expect, test as base, type Page } from '@playwright/test'
-import { createHarness } from './harness'
+import { createHarness, productionBuild } from './harness'
 
 type Harness = Awaited<ReturnType<typeof createHarness>>
 
-export const test = base.extend<{ hestia: Harness; signIn: (path?: string) => Promise<void> }>({
-  hestia: [async ({}, use, testInfo) => {
-    const hestia = await createHarness()
+export const test = base.extend<{ webDir: string; hestia: Harness; signIn: (path?: string) => Promise<void> }>({
+  webDir: [productionBuild, { option: true }],
+  hestia: [async ({ webDir }, use, testInfo) => {
+    const hestia = await createHarness(webDir)
     try {
       await use(hestia)
     } finally {

@@ -11,6 +11,7 @@ dist/
 node_modules/
 packages/e2e/playwright-report/
 packages/e2e/test-results/
+packages/e2e/.web-dev/
 
 # Local config & secrets — hestia.example.yml is the committed template
 hestia.yml

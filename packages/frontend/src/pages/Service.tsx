@@ -44,7 +44,7 @@ export default function Service() {
         <Link className="btn ink notch" to="/services">Back to Services</Link>
       </EmptyState>
     )
-  return <Detail s={s} control={control} />
+  return <Detail key={s.id} s={s} control={control} />
 }
 
 function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof useControl> }) {
@@ -88,7 +88,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
           </div>
           <div className="acts">
             <CopyServiceUrl id={s.id} ownPort={s.port} port={config?.proxy_port} domain={config?.service_domain} />
-            {s.automatic === null && <Choices key={s.id} s={s} {...control.choices(s)} />}
+            {s.automatic === null && <Choices s={s} {...control.choices(s)} />}
             {isManaged &&
               ACTIONS.map(a => (
                 <button key={a} {...control.button(s, a, `btn notch${a === 'start' && can(s, 'start') ? ' ink' : ''}`)}>
@@ -151,7 +151,7 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
       ))}
 
       {s.automatic !== null && (
-        <ServiceOptions key={s.id} s={s} {...control.choices(s)}>
+        <ServiceOptions s={s} {...control.choices(s)}>
           <Choices s={s} {...control.choices(s)} />
         </ServiceOptions>
       )}
@@ -195,10 +195,10 @@ function Detail({ s, control }: { s: LiveService; control: ReturnType<typeof use
             <dt>Start timeout</dt><dd>{s.start_timeout_s != null ? dur(s.start_timeout_s) : 'None'}</dd>
             <dt>Queue limit</dt><dd>{s.max_waiting ?? 'None'}</dd>
           </dl>
-          <HealthCheck key={s.id} id={s.id} />
+          <HealthCheck id={s.id} />
         </section>
       </div>
-      {s.has_logs && <ServiceLogs key={s.id} id={s.id} />}
+      {s.has_logs && <ServiceLogs id={s.id} />}
     </>
   )
 }

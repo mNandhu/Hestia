@@ -13,7 +13,9 @@ const host = '127.0.0.1'
 export const HOME_PREFIX = 'hestia-e2e-'
 export const OWNER = 'owner.pid'
 export const backend = fileURLToPath(new URL('../../backend/', import.meta.url))
-const defaultWebDir = join(backend, 'src/hestia/web')
+export const productionBuild = join(backend, 'src/hestia/web')
+/** With React's development build, which reports mistakes such as duplicate keys to the console. */
+export const developmentBuild = fileURLToPath(new URL('../.web-dev/', import.meta.url))
 // The venv's own entry point, synced once by global-setup.ts: no `uv run` per test (it may sync, racing other
 // workers) and no uv → python grandchild between the harness and the server.
 const hestiaBin = join(backend, '.venv/bin/hestia')
@@ -58,7 +60,7 @@ class LaunchError extends Error {
   }
 }
 
-async function launch(home: string, apiKey: string, proxyPort: string, adminPort: string) {
+async function launch(webDir: string, home: string, apiKey: string, proxyPort: string, adminPort: string) {
   const env = Object.fromEntries(passEnv.flatMap(name => (process.env[name] === undefined ? [] : [[name, process.env[name]]])))
   const [command, args] = serveCommand()
   const child = spawn(command, args, {
@@ -72,7 +74,7 @@ async function launch(home: string, apiKey: string, proxyPort: string, adminPort
       HESTIA_HOST: host,
       HESTIA_PORT: proxyPort,
       HESTIA_ADMIN_PORT: adminPort,
-      HESTIA_WEB_DIR: defaultWebDir,
+      HESTIA_WEB_DIR: webDir,
     },
   })
   const exited = new Promise<void>(resolve => child.once('close', () => resolve()))
@@ -120,7 +122,7 @@ async function launch(home: string, apiKey: string, proxyPort: string, adminPort
   }
 }
 
-export async function createHarness() {
+export async function createHarness(webDir: string) {
   const hold = new Set<ServerResponse>()
   const upstream = createServer((request, response) => {
     if (request.url === '/hold') {
@@ -203,9 +205,32 @@ ${commandService(join(home, 'broken.up'), 'exit 1')}
     stop: [rm, -f, '${join(home, 'picky.{node}')}']
     status: [test, -e, '${join(home, 'picky.{node}')}']
     stopped_exit_codes: [1]
+  # Every option that puts something on the service page, together. A new one goes here too.
+  everything:
+    upstream: ${upstreamUrl}
+    health_path: /health
+    tunnel: [sleep, infinity]
+    driver: command
+    readiness: command
+    nodes: [alpha, beta]
+    ask_node: true
+    arguments:
+      gpu: {label: GPU, choices: [0, 1], ask: true}
+      model: {label: Model, default: small}
+    choose: [cat, '${join(home, 'everything.options')}']
+    start: [sh, -c, 'sleep 0.7; touch "$1"', sh, '${join(home, 'everything.{node}')}', '{gpu}', '{model}']
+    stop: [rm, -f, '${join(home, 'everything.{node}')}']
+    status: [test, -e, '${join(home, 'everything.{node}')}']
+    stopped_exit_codes: [1]
+    logs: [seq, -f, 'line %g', '1', '400']
+    idle_timeout_s: 300
+    idle_command: ['true']
+    idle_command_after_s: 200
+    max_waiting: 5
 `)
+    await writeFile(join(home, 'everything.options'), 'node=beta\ngpu=1\nreason=21.4 GB free\n\nnode=alpha\ngpu=0\nreason=9.8 GB free\n\nreason=gamma did not answer\n')
     await writeFile(join(home, 'picky.options'), 'node=beta\ngpu=1\nreason=21.4 GB free\n\nnode=alpha\ngpu=0\nreason=9.8 GB free\n')
-    let current = await launch(home, apiKey, '0', '0')
+    let current = await launch(webDir, home, apiKey, '0', '0')
     server = current
     const { adminUrl, proxyUrl } = current
     return {
@@ -218,7 +243,7 @@ ${commandService(join(home, 'broken.up'), 'exit 1')}
       stop: () => current.stop(),
       restart: async () => {
         // Same ports, so the page reconnects; once more if another socket took one meanwhile.
-        const launchOnSamePorts = () => launch(home, apiKey, new URL(proxyUrl).port, new URL(adminUrl).port)
+        const launchOnSamePorts = () => launch(webDir, home, apiKey, new URL(proxyUrl).port, new URL(adminUrl).port)
         let firstFailure: LaunchError | undefined
         const next = await launchOnSamePorts().catch(async first => {
           if (!(first instanceof LaunchError) || !first.bindConflict) throw first

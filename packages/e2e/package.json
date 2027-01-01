@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "test": "pnpm --dir ../frontend build && playwright test",
+    "test": "pnpm --dir ../frontend build && pnpm --dir ../frontend build:dev && playwright test",
     "test:built": "playwright test"
   },
   "devDependencies": {

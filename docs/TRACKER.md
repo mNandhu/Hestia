@@ -205,6 +205,7 @@ regression test before the squash.
 - [x] **B21** `X-Forwarded-For`: no trusted-hop handling; the incoming chain is appended to as is. `HESTIA_TRUSTED_PROXIES` (D28); `hestia serve` runs the proxy listener with uvicorn `proxy_headers=False`. ("Trust forwarding headers only from declared proxies")
 - [x] **B22** CI failed at `hestia openapi --check` from 2026-12-05 and skipped the backend tests: CI runs Python 3.14, which words the default 422 description differently from 3.12. `errors()` now sets it ("Fix the 422 description so the schema matches on every Python")
 - [x] **B23** On a service's own port (or host name) the browser's automatic `/favicon.ico` request woke the service while the starting-up page was still asking for a node. The page now has its own icon, and icon requests browsers send unprompted get 503 `asleep` from a sleeping service instead of waking it ("Choose arguments for a service's commands; stop a start in progress")
+- [x] **B24** The "Start options" panel was added again every second on the page of a service with both `choose` and `logs`: two sibling panels had the same React key. The end-to-end tests now have a service with every option and a run on React's development build that fails on console errors ("Stop the service page repeating a panel")
 
 ## Open questions
 
